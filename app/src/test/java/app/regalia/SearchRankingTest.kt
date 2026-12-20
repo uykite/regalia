@@ -57,6 +57,37 @@ class SearchRankingTest {
         assertEquals("егор крид пей",normalized("ЕГОР КРИД — ПЕЙ"))
         assertEquals("beyonce halo",normalized("Beyoncé – Halo"))
     }
+    @Test fun youtubeArtistIncludesCollaborationsAndFiltersVideoNoise() {
+        val release=music.copy(id="yt:kai_track",artist="9mice & Kai Angel",title="1 more",verified=false)
+        val unrelated=official.copy(id="yt:other",artist="News",title="Kai Angel",plays=600000000)
+        val interview=official.copy(id="yt:interview",artist="Kai Angel",title="Интервью с Kai Angel",plays=9000000)
+        val short=official.copy(id="yt:clip",artist="Kai Angel",title="1 more #shorts",duration=18000)
+        val copy=official.copy(id="yt:fan",artist="Fan videos",title="Kai Angel 1 more")
+        val tracks=listOf(interview,short,unrelated,copy,release)
+        for (request in listOf("Kai Angel","KaiAngel","Kai Angel - Topic","Kai Angel 1 more","1 more — Kai Angel")) {
+            assertEquals(request,release,rankTracks(request,tracks).first())
+            assertTrue(request,hasGoodResult(request,listOf(release)))
+        }
+        assertEquals(interview,rankTracks("Kai Angel интервью",tracks).first())
+    }
+
+    @Test fun youtubeArtistSpellingToleranceDoesNotAuthorizeAutomaticSubstitution() {
+        val reel=official.copy(id="yt:teaser",title="2holis",artist="Music news",plays=900000000)
+        for (request in listOf("2holis","2 hollis","2holis human after all","Human After All 2holis")) {
+            assertEquals(request,music,rankTracks(request,listOf(reel,music)).first())
+            assertTrue(request,hasGoodResult(request,listOf(music)))
+        }
+        assertTrue(matches(original,listOf(music.copy(artist="2holis - Topic"))).isEmpty())
+    }
+
+    @Test fun sameYoutubeVideoPrefersMusicMetadataWithoutHidingOtherVersions() {
+        val video=official.copy(id=music.id,plays=800000000)
+        val edit=music.copy(id="yt:remix_id",title="Human After All (remix)")
+        for (cards in listOf(listOf(video,edit,music),listOf(music,edit,video))) {
+            assertEquals(listOf(music,edit),rankTracks("2hollis Human After All",cards))
+        }
+        assertEquals(video,rankTracks("2hollis",listOf(video,music.copy(artist="",duration=0))).single())
+    }
     @Test fun oneLetterNamesAndWordsThatArePartOfATitle() {
         for (title in listOf("X","Beat It","Live Forever","The Beat Goes On","Я","Кино и я")) {
             val a=original.copy(title=title,artist="A")
@@ -77,5 +108,75 @@ class SearchRankingTest {
         assertFalse(first.copy(recording="{").validFor(original,false))
         assertFalse(first.validFor(original.copy(artist="Another artist"),false))
         assertFalse(first.copy(alternate=false,recording=null).validFor(original,true))
+    }
+
+    @Test fun soundCloudArtistRankingFiltersEmptyClonesAndPrioritizesVerified() {
+        val verified = Hit("256335704","2hollis","","","https://soundcloud.com/2hollis",
+            Source.SC,Kind.ARTIST,verified=true,followers=183735,trackCount=102,artistId="256335704")
+        val clone1 = Hit("1539113384","2holis","","","https://soundcloud.com/2holis-1",
+            Source.SC,Kind.ARTIST,followers=46,trackCount=0,artistId="1539113384")
+        val clone2 = Hit("1602586020","2holis","","","https://soundcloud.com/2holis-2",
+            Source.SC,Kind.ARTIST,followers=0,trackCount=0,artistId="1602586020")
+        val unrelated = Hit("472407597","Nor Cholis","Nor Cholis","","https://soundcloud.com/nor-cholis",
+            Source.SC,Kind.ARTIST,followers=508,trackCount=4,artistId="472407597")
+        val fan = Hit("1642116629","2hollis*","","","https://soundcloud.com/2hollis-star",
+            Source.SC,Kind.ARTIST,followers=51,trackCount=5,artistId="1642116629")
+
+        val ranked = rankArtists("2holis", listOf(clone1, clone2, unrelated, fan, verified))
+        assertEquals("256335704", ranked.first().id)
+        assertTrue(ranked.none { it.trackCount == 0L })
+        assertTrue(ranked.none { it.name == "Nor Cholis" })
+        assertTrue(hasStrongArtistResult("2holis", ranked))
+    }
+
+    @Test fun kaiAngelRankingPrefersActiveProfilesOverEmptyClones() {
+        val collab = Hit("1023668788","Kai Angel & 9mice","","","https://soundcloud.com/kaiangel9mice",
+            Source.SC,Kind.ARTIST,followers=102379,trackCount=272,artistId="1023668788")
+        val solo = Hit("1043731018","kai angel","","","https://soundcloud.com/kai-angel",
+            Source.SC,Kind.ARTIST,followers=40469,trackCount=255,artistId="1043731018")
+        val empty = Hit("1760706669","kai angel","","","https://soundcloud.com/kai-empty",
+            Source.SC,Kind.ARTIST,followers=1,trackCount=0,artistId="1760706669")
+        val small = Hit("738352411","Kai Angel","","","https://soundcloud.com/kai-small",
+            Source.SC,Kind.ARTIST,followers=53,trackCount=24,artistId="738352411")
+
+        val ranked = rankArtists("Kai Angel", listOf(empty, small, collab, solo))
+        assertEquals(listOf("1043731018", "1023668788"), ranked.take(2).map { it.id })
+        assertTrue(ranked.none { it.id == "1760706669" })
+    }
+
+    @Test fun youtubeArtistEntriesWithSameChannelIdAreMerged() {
+        val musicArtist = Hit("UC1234567890","2hollis","","","https://www.youtube.com/channel/UC1234567890",
+            Source.YT,Kind.ARTIST,verified=true,musicArtist=true,artistId="UC1234567890")
+        val channel = Hit("UC1234567890","2hollis - Topic","","https://img.example/a.jpg",
+            "https://www.youtube.com/channel/UC1234567890",
+            Source.YT,Kind.ARTIST,followers=550000,trackCount=80,artistId="UC1234567890")
+
+        val ranked = rankArtists("2hollis", listOf(channel, musicArtist))
+        assertEquals(1, ranked.size)
+        val merged = ranked.single()
+        assertTrue(merged.musicArtist)
+        assertTrue(merged.verified)
+        assertEquals(550000L, merged.followers)
+        assertEquals(80L, merged.trackCount)
+        assertEquals("https://img.example/a.jpg", merged.art)
+    }
+
+    @Test fun artistMatchesHandlesTopicSuffixAndCollaborations() {
+        assertTrue(artistMatches("Kai Angel", "9mice & Kai Angel"))
+        assertTrue(artistMatches("Kai Angel - Topic", "Kai Angel"))
+        assertTrue(artistMatches("2hollis - Topic", "2hollis"))
+        assertFalse(artistMatches("2hollis", "Nor Cholis"))
+    }
+
+    @Test fun looseYoutubeMatchesAllowsCleanReuploadAndRejectsEdits() {
+        val ytOrig = Track("yt:orig1", "Another High", "Snow Strippers",
+            "https://www.youtube.com/watch?v=orig1", duration = 139_000)
+        val cleanFan = Track("yt:fan1", "Snow Strippers - Another High (Audio)", "random uploader",
+            "https://www.youtube.com/watch?v=fan1", duration = 140_500, verified = false)
+        val slowed = cleanFan.copy(id = "yt:slow", title = "Snow Strippers - Another High (slowed + reverb)")
+        val remix = cleanFan.copy(id = "yt:rmx", title = "Snow Strippers - Another High (Remix)")
+        val wrongLen = cleanFan.copy(id = "yt:len", duration = 160_000)
+        assertTrue(matches(ytOrig, listOf(cleanFan)).isEmpty())
+        assertEquals(listOf(cleanFan), looseYoutubeMatches(ytOrig, listOf(slowed, remix, wrongLen, cleanFan)))
     }
 }

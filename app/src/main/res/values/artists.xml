@@ -1,0 +1,15 @@
+<resources>
+    <string name="artist_verified">Verified artist</string>
+    <plurals name="artist_followers">
+        <item quantity="one">%1$,d follower</item>
+        <item quantity="other">%1$,d followers</item>
+    </plurals>
+    <plurals name="artist_subscribers">
+        <item quantity="one">%1$,d subscriber</item>
+        <item quantity="other">%1$,d subscribers</item>
+    </plurals>
+    <plurals name="artist_tracks">
+        <item quantity="one">%1$,d track</item>
+        <item quantity="other">%1$,d tracks</item>
+    </plurals>
+</resources>

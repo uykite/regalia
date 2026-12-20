@@ -195,13 +195,21 @@ class PlayerService : MediaSessionService(), Player.Listener {
         val song = current ?: return
         if (!recovery && audio.online() && failure.errorCode in listOf(
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
-                PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE)) {
+                PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) {
             recovery = true
+            if (!song.sc) audio.useAlternate(song.id)
             reload(song,player.currentPosition)
         } else {
-            val missing = generateSequence<Throwable>(failure) { it.cause }.take(12).any { it is NoRecordingException }
+            runCatching { android.util.Log.w("RegaliaYT", "Player error code=${failure.errorCode} song=${song.id}", failure) }
+            val causes = generateSequence<Throwable>(failure) { it.cause }.take(12).toList()
+            val ytAccess = causes.filterIsInstance<YoutubeAccessException>().firstOrNull()
+            val missing = causes.any { it is NoRecordingException }
             error = when {
                 !audio.online() -> R.string.offline
+                ytAccess?.botCheck == true -> R.string.yt_bot_error
+                ytAccess?.ageRestricted == true -> R.string.yt_age_error
                 song.preview || missing -> R.string.alternate_error
                 else -> R.string.play_error
             }

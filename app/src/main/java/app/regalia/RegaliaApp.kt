@@ -6,8 +6,14 @@ import androidx.room.Room
 import app.regalia.data.KeyStore
 import app.regalia.data.ExcerptDecoder
 import app.regalia.data.AndroidExcerptDecoder
+import app.regalia.data.AndroidYoutubeJsSolver
+import app.regalia.data.AndroidYoutubeWebResolver
 import app.regalia.data.MusicDb
+import app.regalia.data.PrefsYoutubeAuth
 import app.regalia.data.STREAM_IDENTITY_MIGRATION
+import app.regalia.data.YoutubeAuth
+import app.regalia.data.YoutubeJsSolver
+import app.regalia.data.YoutubeWebResolver
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -29,6 +35,15 @@ object AppModule {
             .addMigrations(STREAM_IDENTITY_MIGRATION).build()
 
     @Provides @Singleton fun excerptDecoder(): ExcerptDecoder = AndroidExcerptDecoder
+
+    @Provides @Singleton fun youtubeAuth(@ApplicationContext context: Context): YoutubeAuth =
+        PrefsYoutubeAuth(context)
+
+    @Provides @Singleton fun youtubeWebResolver(@ApplicationContext context: Context): YoutubeWebResolver =
+        AndroidYoutubeWebResolver(context)
+
+    @Provides @Singleton fun youtubeJsSolver(@ApplicationContext context: Context): YoutubeJsSolver =
+        AndroidYoutubeJsSolver(context)
 
     @Provides @Singleton fun client(): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(9,TimeUnit.SECONDS).readTimeout(20,TimeUnit.SECONDS)

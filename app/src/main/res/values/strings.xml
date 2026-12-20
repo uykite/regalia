@@ -99,6 +99,15 @@
     <string name="network_error">Could not reach the music service</string>
     <string name="play_error">Cannot play this recording. Check the connection or try another track.</string>
     <string name="alternate_error">Could not find an exact full recording</string>
+    <string name="yt_bot_error">YouTube asked to verify you\'re not a bot (common on VPN). Sign in to YouTube or choose another version.</string>
+    <string name="yt_age_error">This track is age-restricted on YouTube. Sign in to YouTube or choose another version.</string>
+    <string name="yt_account">YouTube account</string>
+    <string name="yt_sign_in">Sign in to YouTube</string>
+    <string name="yt_sign_in_info">Helps with VPN bot checks and age-restricted tracks</string>
+    <string name="yt_signed_in">Signed in</string>
+    <string name="yt_sign_out">Sign out of YouTube</string>
+    <string name="yt_sign_in_done">YouTube account connected</string>
+    <string name="yt_signed_out">Signed out of YouTube</string>
     <string name="retry">Retry</string>
     <string name="lyrics">Lyrics</string>
     <string name="no_lyrics">No lyrics found on LRCLIB</string>

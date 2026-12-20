@@ -87,9 +87,11 @@ import app.regalia.domain.*
             key(term,if(term) state.kind else null,if(term) state.source else null) {
                 val list=rememberLazyListState()
                 val visibleKey=state.hits.firstOrNull()?.id
+                var shownKey by rememberSaveable { mutableStateOf<String?>(null) }
                 val reveal=remember { Animatable(1f) }
                 LaunchedEffect(visibleKey) {
-                    if (visibleKey!=null) {
+                    if (visibleKey!=null && visibleKey!=shownKey) {
+                        shownKey=visibleKey
                         list.scrollToItem(0)
                         if (motion) {
                             reveal.snapTo(0f)
@@ -130,14 +132,22 @@ import app.regalia.domain.*
                                 }
                             }
                         }
-                        else -> items(state.hits) { hit ->
+                        else -> items(state.hits, key = Hit::id) { hit ->
                             Row(Modifier.padding(horizontal=16.dp,vertical=4.dp).fillMaxWidth()
-                                .frost(16.dp).clickable { focus.clearFocus(); model.open(hit); nav.go("remote") }
+                                .frost(16.dp).pressClick(.98f) {
+                                    focus.clearFocus()
+                                    model.rememberSearch()
+                                    model.open(hit)
+                                    nav.go("remote")
+                                }
                                 .padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Cover(hit.art,Modifier.size(54.dp),if(hit.kind==Kind.ARTIST) 28.dp else 10.dp)
+                                Cover(hit.art,Modifier.size(54.dp),if(hit.kind==Kind.ARTIST) 28.dp else 10.dp,hit.id)
                                 Column(Modifier.weight(1f).padding(horizontal=13.dp)) {
-                                    Label(hit.name,16,weight=FontWeight.SemiBold)
-                                    if(hit.by.isNotBlank()) Label(hit.by,13,Quiet)
+                                    if(hit.kind == Kind.ARTIST) ArtistIdentity(hit)
+                                    else {
+                                        Label(hit.name,16,weight=FontWeight.SemiBold)
+                                        if(hit.by.isNotBlank()) Label(hit.by,13,Quiet)
+                                    }
                                 }
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet)
                             }

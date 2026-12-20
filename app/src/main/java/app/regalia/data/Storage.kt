@@ -23,7 +23,10 @@ data class MixRow(@PrimaryKey val id: String, val name: String, val entries: Str
 @kotlinx.serialization.Serializable
 data class Recording(val track: Track,val speed: Float=1f,val acoustic: Boolean=false) {
     fun matchesSource(song: Track): Boolean {
-        if(!acoustic) return speed==1f && matches(song,listOf(track)).isNotEmpty()
+        if(!acoustic) return speed==1f && (
+            matches(song,listOf(track)).isNotEmpty() ||
+                (!song.sc && !track.sc && looseYoutubeMatches(song,listOf(track)).isNotEmpty())
+        )
         if(speed !in .85f..1.16f || !mayCompareAudio(song,track)) return false
         return kotlin.math.abs(track.duration/speed.toDouble()-song.duration)<song.duration*.005
     }

@@ -46,13 +46,17 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
     val nav=actions
     val player=vm.player
     if(now.error!=null) {
+        val needsLogin = now.error==R.string.yt_bot_error || now.error==R.string.yt_age_error
         Row(Modifier.fillMaxWidth().padding(vertical=5.dp).frost(17.dp).padding(start=13.dp,end=3.dp),
             verticalAlignment=Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).clip(CircleShape).pressClick(.97f) {
-                nav.overlay(Overlay.Versions(song))
-            }.padding(vertical=9.dp,horizontal=6.dp)) {
-                Label(stringResource(now.error),13,White,FontWeight.Medium,3)
-                Label(stringResource(R.string.choose_version),13,Lilac,FontWeight.Bold)
+            Column(Modifier.weight(1f).padding(vertical=9.dp,horizontal=6.dp)) {
+                Label(stringResource(now.error),13,White,FontWeight.Medium,4)
+                Row(horizontalArrangement=Arrangement.spacedBy(14.dp),modifier=Modifier.padding(top=4.dp)) {
+                    if(needsLogin) Label(stringResource(R.string.yt_sign_in),13,Lilac,FontWeight.Bold,
+                        modifier=Modifier.clip(CircleShape).pressClick(.97f) { nav.overlay(Overlay.YoutubeLogin) })
+                    Label(stringResource(R.string.choose_version),13,if(needsLogin) Quiet else Lilac,FontWeight.Bold,
+                        modifier=Modifier.clip(CircleShape).pressClick(.97f) { nav.overlay(Overlay.Versions(song)) })
+                }
             }
             Action(Icons.Rounded.Refresh,R.string.retry,Quiet) { player.toggle() }
         }

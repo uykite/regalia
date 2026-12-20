@@ -48,6 +48,7 @@ internal sealed interface Overlay {
     data object Queue : Overlay
     data object Timer : Overlay
     data object Eq : Overlay
+    data object YoutubeLogin : Overlay
 }
 
 internal class Actions(val go: (String) -> Unit, val back: () -> Unit, val expand: (Boolean) -> Unit,
@@ -60,6 +61,10 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
     var full by rememberSaveable { mutableStateOf(false) }
     var layer by remember { mutableStateOf<Overlay?>(null) }
     val screen by nav.currentBackStackEntryAsState()
+    LaunchedEffect(screen) {
+        val entry = screen ?: return@LaunchedEffect
+        if (entry.destination.route != "remote") model.cancelRemoteLoad()
+    }
     val now by model.player.now.collectAsStateWithLifecycle()
     val messages = remember { SnackbarHostState() }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -87,11 +92,20 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         model.messages.collect { res ->
             messages.currentSnackbarData?.dismiss()
             val song=latestNow.track
+            val ytLogin=res==R.string.yt_bot_error || res==R.string.yt_age_error
             val choose=res==R.string.alternate_error && song!=null
+            val actionLabel=when {
+                ytLogin -> context.getString(R.string.yt_sign_in)
+                choose -> context.getString(R.string.choose_version)
+                else -> null
+            }
             val result=messages.showSnackbar(context.getString(res),
-                actionLabel=if(choose) context.getString(R.string.choose_version) else null,
-                duration=if(choose) SnackbarDuration.Long else SnackbarDuration.Short)
-            if(result==SnackbarResult.ActionPerformed && song!=null && latestNow.track?.id==song.id) layer=Overlay.Versions(song)
+                actionLabel=actionLabel,
+                duration=if(choose || ytLogin) SnackbarDuration.Long else SnackbarDuration.Short)
+            if(result==SnackbarResult.ActionPerformed) {
+                if(ytLogin) layer=Overlay.YoutubeLogin
+                else if(song!=null && latestNow.track?.id==song.id) layer=Overlay.Versions(song)
+            }
         }
     }
     LaunchedEffect(now.track) {

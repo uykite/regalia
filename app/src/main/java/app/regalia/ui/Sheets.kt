@@ -1,5 +1,9 @@
 package app.regalia.ui
 
+import android.annotation.SuppressLint
+import android.webkit.CookieManager
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
@@ -18,9 +22,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
 import app.regalia.data.Tone
+import app.regalia.data.hasYoutubeAuthCookies
 import app.regalia.domain.*
 import kotlin.math.*
 
@@ -30,6 +38,7 @@ import kotlin.math.*
     val model = vm
     val close = { nav.overlay(null) }
     when (layer) {
+        Overlay.YoutubeLogin -> YoutubeLoginDialog(onDone={ cookie -> model.saveYoutubeCookies(cookie); close() }, onClose=close)
         Overlay.Import, is Overlay.Edit -> {
             val edit = layer as? Overlay.Edit
             val mix = edit?.mix
@@ -281,5 +290,59 @@ import kotlin.math.*
         Label(stringResource(R.string.bass) + "  ·  ${tone.bass/10}%",15,Lilac,FontWeight.Medium,
             modifier=Modifier.padding(top=9.dp))
         Slider(tone.bass.toFloat(),{ save(tone.copy(enabled=true,bass=it.roundToInt())) },valueRange=0f..1000f)
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable private fun YoutubeLoginDialog(onDone: (String) -> Unit, onClose: () -> Unit) {
+    var captured by remember { mutableStateOf(false) }
+    val latestDone by rememberUpdatedState(onDone)
+    Dialog(onDismissRequest=onClose, properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Column(Modifier.fillMaxSize().background(Ink).statusBarsPadding().navigationBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp, vertical=6.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                Action(Icons.Rounded.Close, R.string.close) { onClose() }
+                Label(stringResource(R.string.yt_sign_in), 19, White, FontWeight.Bold,
+                    modifier=Modifier.weight(1f).padding(start=8.dp))
+            }
+            AndroidView(
+                modifier=Modifier.fillMaxWidth().weight(1f),
+                factory={ ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        val cm = CookieManager.getInstance()
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                        fun checkCookies() {
+                            if (captured) return
+                            val ytCookie = cm.getCookie("https://www.youtube.com").orEmpty()
+                            val musicCookie = cm.getCookie("https://music.youtube.com").orEmpty()
+                            val chosen = when {
+                                hasYoutubeAuthCookies(musicCookie) -> musicCookie
+                                hasYoutubeAuthCookies(ytCookie) -> ytCookie
+                                else -> ""
+                            }
+                            if (chosen.isNotEmpty()) {
+                                captured = true
+                                cm.flush()
+                                latestDone(chosen)
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) { checkCookies() }
+                            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) { checkCookies() }
+                        }
+                        loadUrl("https://accounts.google.com/ServiceLogin?service=youtube&continue=https%3A%2F%2Fmusic.youtube.com%2F")
+                    }
+                },
+                onRelease={ view ->
+                    runCatching {
+                        view.stopLoading()
+                        view.destroy()
+                    }
+                }
+            )
+        }
     }
 }

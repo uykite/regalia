@@ -99,6 +99,15 @@
     <string name="network_error">Сервис музыки недоступен</string>
     <string name="play_error">Не удалось включить запись. Проверь сеть или выбери другой трек.</string>
     <string name="alternate_error">Не нашли точную полную версию</string>
+    <string name="yt_bot_error">YouTube просит подтвердить, что вы не бот (часто из-за VPN). Войди в YouTube или выбери другую версию.</string>
+    <string name="yt_age_error">Этот трек помечен 18+ на YouTube. Войди в YouTube или выбери другую версию.</string>
+    <string name="yt_account">Аккаунт YouTube</string>
+    <string name="yt_sign_in">Войти в YouTube</string>
+    <string name="yt_sign_in_info">Помогает при проверке на бота (VPN) и треках 18+</string>
+    <string name="yt_signed_in">Вход выполнен</string>
+    <string name="yt_sign_out">Выйти из YouTube</string>
+    <string name="yt_sign_in_done">Аккаунт YouTube подключён</string>
+    <string name="yt_signed_out">Выход из YouTube выполнен</string>
     <string name="retry">Повторить</string>
     <string name="lyrics">Текст</string>
     <string name="no_lyrics">В LRCLIB нет текста для этой записи</string>

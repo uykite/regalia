@@ -38,7 +38,11 @@ fun webHost(url: String, base: String): Boolean = runCatching {
 }.getOrDefault(false)
 
 data class Hit(val id: String, val name: String, val by: String, val art: String,
-               val url: String, val source: Source, val kind: Kind, val track: Track? = null)
+               val url: String, val source: Source, val kind: Kind, val track: Track? = null,
+               val verified: Boolean = false, val followers: Long = -1, val trackCount: Long = -1,
+               val musicArtist: Boolean = false, val artistId: String = "")
+private val topicSuffix=Regex("""(?i)\s+[-–—]\s+(?:topic|тема)\s*$""")
+internal fun youtubeArtistName(name: String): String = name.trim().replace(topicSuffix,"").trim()
 data class CollectionPage(val title: String, val tracks: List<Track>)
 data class Line(val time: Long, val words: String)
 data class Lyrics(val lines: List<Line> = emptyList(), val plain: String = "")

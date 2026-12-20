@@ -97,16 +97,41 @@ private fun oneTypo(a: String,b: String): Boolean {
         short.substring(i+2)==long.substring(i+2)
 }
 
+private val nonSongVideo = Regex("""(?:^| )(?:shorts|interviews?|podcasts?|documentary|full concert|интервью|подкаст|документальный фильм)(?= |$)""")
+
 private data class Query(val text: String) {
     val tokens = text.split(' ').filter(String::isNotEmpty).distinct().take(24)
     val wanted = versions(text)
+    private val compact = text.removeSuffix(" topic").replace(" ","")
+
+    // A named artist can be one of several credits. Compare the complete credit, never a
+    // substring of a channel name. Spelling tolerance belongs to discovery only.
+    private fun youtubeCredit(track: Track, artist: String, title: String): Int {
+        if (track.sc || compact.isEmpty()) return 0
+        val song = title.replace(" ","")
+        val trusted = track.musicCatalog || track.verified || track.artist.endsWith(" - Topic",true)
+        val credits = sequenceOf(artist) + artistSeparator.splitToSequence(track.artist).take(8).map(::artistName)
+        return credits.filter(String::isNotEmpty).distinct().maxOfOrNull { name ->
+            val credit = name.replace(" ","")
+            when {
+                compact==credit -> 40
+                compact==credit+song || compact==song+credit -> 51
+                !trusted || credit.length<5 -> 0
+                oneTypo(compact,credit) -> 34
+                oneTypo(compact,credit+song) || oneTypo(compact,song+credit) -> 43
+                else -> 0
+            }
+        } ?: 0
+    }
 
     fun score(track: Track): Double {
         val artist = artistName(track.artist)
         val title = plainTitle(track.title, mainArtist(track.artist))
         val full = "$artist $title".trim()
-        val words = (full+" "+normalized(track.title)).split(' ').distinct().take(90)
-        val coverage = tokens.sumOf { token ->
+        val rawTitle = normalized(track.title)
+        val credit = youtubeCredit(track,artist,title)
+        val words = (full+" "+rawTitle).split(' ').distinct().take(90)
+        val coverage = if (credit>0) 1.0 else tokens.sumOf { token ->
             when {
                 token in words -> 1.0
                 token.length>=3 && words.any { it.startsWith(token) } -> .84
@@ -121,7 +146,7 @@ private data class Query(val text: String) {
             else -> 0
         }
         // "Live Forever" and "Beat It" are titles. Do not penalise a word present in the request.
-        val variants = versions(normalized(track.title))
+        val variants = versions(rawTitle)
         val mismatch = (variants - wanted).size.coerceAtMost(2) * 32 +
             (wanted - variants).size.coerceAtMost(2) * 34
         val trust = (if(track.musicCatalog) 9 else 0) + (if(track.verified) 6 else 0) +
@@ -129,16 +154,28 @@ private data class Query(val text: String) {
             (if(track.artist.endsWith(" - Topic",true)) 5 else 0)
         val popularity = ln(1.0+track.plays.coerceAtLeast(0)).coerceAtMost(22.0) * .22
         val lengthPenalty = if (track.duration > 1_200_000 && text!=title && text!=full) 18 else 0
-        return coverage*100 + exact + trust*coverage + popularity - mismatch - lengthPenalty
+        val videoPenalty = when {
+            track.sc || track.musicCatalog || text==title || text==full -> 0
+            nonSongVideo.containsMatchIn(rawTitle) && !nonSongVideo.containsMatchIn(text) -> 45
+            track.duration in 1L..45_000L -> 18
+            else -> 0
+        }
+        return coverage*100 + maxOf(exact,credit) + trust*coverage + popularity - mismatch - lengthPenalty - videoPenalty
     }
 }
 
 internal fun rankTracks(term: String, tracks: List<Track>): List<Track> {
     val query = Query(normalized(term))
     if (query.tokens.isEmpty()) return tracks.distinctBy(Track::id)
-    // Keep the provider's ranking as a tie breaker, particularly for genre and mood searches.
-    return tracks.mapIndexed { i,t -> t to (query.score(t) - i.coerceAtMost(50)*.24) }
-        .sortedByDescending { it.second }.distinctBy { it.first.id }.map { it.first }
+    // One video can have a music entry and an ordinary video card. Keep the actual
+    // catalogue entry, including its artist metadata, at the earliest provider position.
+    val music = tracks.asSequence().filter { !it.sc && it.musicCatalog &&
+        it.artist.isNotBlank() && it.title.isNotBlank() && it.duration>0 }.associateBy(Track::id)
+    // Keep distinct video IDs selectable, including edits and separately uploaded versions.
+    return tracks.mapIndexed { i,card ->
+        val track=music[card.id] ?: card
+        track to (query.score(track) - i.coerceAtMost(50)*.24)
+    }.sortedByDescending { it.second }.distinctBy { it.first.id }.map { it.first }
 }
 internal fun hasGoodResult(term: String, tracks: List<Track>): Boolean {
     val q = Query(normalized(term))
@@ -181,6 +218,35 @@ fun matches(original: Track, candidates: List<Track>): List<Track> = candidates.
     identityScore(original,item)?.let { item to it }
 }.sortedByDescending { it.second }.distinctBy { it.first.id }.map { it.first }
 
+/** Relaxed fallback for YouTube when the original video ID fails: allow unverified clean reuploads
+ * with exact artist, title, edition qualifiers, and duration within ~4-5s. */
+internal fun looseYoutubeMatches(original: Track, candidates: List<Track>): List<Track> {
+    if (original.sc) return emptyList()
+    val artist = mainArtist(original.artist)
+    if (artist.isBlank()) return emptyList()
+    val expected = plainTitle(original.title, artist)
+    if (expected.isBlank()) return emptyList()
+    val wantedVersions = versions(normalized(original.title))
+    val maxDelta = if (original.duration > 0) (original.duration * .027).toLong().coerceIn(2_000, 5_000) else 0L
+    return candidates.mapNotNull { item ->
+        if (item.sc || item.id == original.id || item.preview || item.duration <= 0) return@mapNotNull null
+        val delta = if (original.duration > 0) abs(item.duration - original.duration) else 0L
+        if (original.duration > 0 && delta > maxDelta) return@mapNotNull null
+        if (plainTitle(item.title, artist) != expected) return@mapNotNull null
+        val artistOk = artistMatches(artist, item.artist) ||
+            " ${normalized(item.title)} ".contains(" $artist ")
+        if (!artistOk) return@mapNotNull null
+        if (versions(normalized(item.title)) != wantedVersions) return@mapNotNull null
+        if (item.uploader.isNotBlank() && versions(normalized(item.uploader)).minus(versions(artist)).isNotEmpty())
+            return@mapNotNull null
+        val score = (if (item.musicCatalog) 55.0 else 0.0) +
+            (if (item.artist.endsWith(" - Topic", true)) 25.0 else 0.0) +
+            (if (item.verified) 18.0 else 0.0) -
+            delta / 500.0 + ln(1.0 + item.plays.coerceAtLeast(0)) * .12
+        item to score
+    }.sortedByDescending { it.second }.distinctBy { it.first.id }.map { it.first }
+}
+
 /** Different edits can be chosen explicitly. Weed out unrelated radio shows and accidental keyword hits. */
 internal fun versionOptions(original: Track, results: List<Track>): List<Track> {
     val artist = mainArtist(original.artist)
@@ -197,4 +263,121 @@ internal fun versionOptions(original: Track, results: List<Track>): List<Track> 
     }
     val automatic = matches(original,eligible).map { it.id }.toSet()
     return rankTracks(recordingQuery(original),eligible).sortedByDescending { it.id in automatic }.take(12)
+}
+
+internal fun artistMatches(artist: String, candidate: String): Boolean {
+    val expected = normalized(youtubeArtistName(artist))
+    if (expected.isEmpty()) return false
+    val expectedCompact = expected.replace(" ", "")
+    val clean = youtubeArtistName(candidate)
+    val full = normalized(clean)
+    if (full == expected || full.replace(" ", "") == expectedCompact) return true
+    return artistSeparator.splitToSequence(clean).map { normalized(it) }.filter(String::isNotEmpty).any { credit ->
+        credit == expected || credit.replace(" ", "") == expectedCompact
+    }
+}
+
+private data class ArtistScore(val hit: Hit, val nameScore: Double, val total: Double)
+
+private fun sameCharClassTypo(a: String, b: String): Boolean {
+    if (!oneTypo(a, b)) return false
+    if (a.length == b.length) {
+        val i = a.indices.firstOrNull { a[it] != b[it] } ?: return true
+        // Reject single digit↔letter substitutions (e.g. "2holis" vs "cholis").
+        if (a[i].isDigit() != b[i].isDigit()) return false
+    }
+    return true
+}
+
+private fun artistNameScore(query: String, compact: String, tokens: List<String>, hit: Hit): Double {
+    val clean = if (hit.source == Source.YT) youtubeArtistName(hit.name) else hit.name
+    val n = normalized(clean)
+    val compactName = n.replace(" ", "")
+    val by = normalized(hit.by)
+    val credits = artistSeparator.splitToSequence(clean).map(::artistName).filter(String::isNotEmpty).toList()
+    return when {
+        n == query || compactName == compact -> 100.0
+        credits.any { it == query || it.replace(" ", "") == compact } -> 92.0
+        sameCharClassTypo(compact, compactName) || credits.any { sameCharClassTypo(compact, it.replace(" ", "")) } -> 88.0
+        else -> {
+            val words = "$n $by".split(' ').filter(String::isNotEmpty).distinct().take(48)
+            val coverage = tokens.sumOf { token ->
+                when {
+                    token in words -> 1.0
+                    token.length >= 3 && words.any { it.startsWith(token) } -> .84
+                    words.any { sameCharClassTypo(token, it) } -> .78
+                    else -> 0.0
+                }
+            } / tokens.size.coerceAtLeast(1)
+            coverage * 68.0 - (if (coverage < 0.5) 45.0 else 0.0)
+        }
+    }
+}
+
+private fun mergeArtist(a: Hit, b: Hit): Hit = Hit(
+    id = if (a.musicArtist) a.id else b.id.ifBlank { a.id },
+    name = if (a.musicArtist) a.name else b.name.ifBlank { a.name },
+    by = a.by.ifBlank { b.by },
+    art = a.art.ifBlank { b.art },
+    url = if (a.musicArtist) a.url else b.url.ifBlank { a.url },
+    source = a.source,
+    kind = Kind.ARTIST,
+    track = null,
+    verified = a.verified || b.verified,
+    followers = maxOf(a.followers, b.followers),
+    trackCount = maxOf(a.trackCount, b.trackCount),
+    musicArtist = a.musicArtist || b.musicArtist,
+    artistId = a.artistId.ifBlank { b.artistId }
+)
+
+internal fun rankArtists(term: String, hits: List<Hit>): List<Hit> {
+    val deduped = linkedMapOf<String, Hit>()
+    for (hit in hits) {
+        val key = if (hit.source == Source.SC) hit.id else hit.artistId.ifBlank { hit.id }
+        val existing = deduped[key]
+        deduped[key] = if (existing == null) hit else mergeArtist(existing, hit)
+    }
+    val unique = deduped.values.toList()
+    val query = normalized(term)
+    if (query.isEmpty()) return unique
+    val compact = query.removeSuffix(" topic").replace(" ", "")
+    val tokens = query.split(' ').filter(String::isNotEmpty).distinct().take(24)
+    val wanted = versions(query)
+
+    val scored = unique.mapIndexed { index, hit ->
+        val clean = if (hit.source == Source.YT) youtubeArtistName(hit.name) else hit.name
+        val n = normalized(clean)
+        val nameScore = artistNameScore(query, compact, tokens, hit)
+        val versionPenalty = if (versions(n).any { it !in wanted }) 25.0 else 0.0
+        val auth = (if (hit.verified) 36.0 else 0.0) +
+            (if (hit.musicArtist) 28.0 else 0.0) +
+            (if (hit.followers > 0) ln(1.0 + hit.followers).coerceAtMost(18.0) * 3.8 else 0.0) +
+            (if (hit.trackCount > 0) ln(1.0 + hit.trackCount).coerceAtMost(10.0) * 3.0 else 0.0) -
+            (if (hit.trackCount == 0L) 65.0 else 0.0)
+        val total = nameScore + auth - versionPenalty - index.coerceAtMost(40) * 0.15
+        ArtistScore(hit, nameScore, total)
+    }.sortedByDescending { it.total }
+
+    val hasNonEmpty = scored.any { it.hit.trackCount != 0L }
+    val nonEmpty = if (hasNonEmpty) scored.filter { it.hit.trackCount != 0L } else scored
+    val topScore = nonEmpty.firstOrNull()?.total ?: return emptyList()
+    val filtered = if (topScore >= 130.0) {
+        nonEmpty.filter { entry ->
+            val lowSignal = entry.hit.followers in 0L..100L && !entry.hit.verified && !entry.hit.musicArtist
+            entry.nameScore >= 35.0 && !(lowSignal && entry.total < topScore - 75.0)
+        }
+    } else nonEmpty
+    return filtered.ifEmpty { nonEmpty }.take(25).map { it.hit }
+}
+
+internal fun hasStrongArtistResult(term: String, hits: List<Hit>): Boolean {
+    val query = normalized(term)
+    if (query.isEmpty()) return false
+    val compact = query.removeSuffix(" topic").replace(" ", "")
+    val tokens = query.split(' ').filter(String::isNotEmpty).distinct().take(24)
+    return hits.take(3).any { hit ->
+        val strongName = artistNameScore(query, compact, tokens, hit) >= 88.0
+        val real = hit.verified || hit.musicArtist || hit.followers >= 500 || hit.trackCount >= 5
+        strongName && real
+    }
 }

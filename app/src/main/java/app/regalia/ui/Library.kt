@@ -98,6 +98,7 @@ import app.regalia.domain.*
     val progress by model.audio.progress.collectAsStateWithLifecycle()
     val style = look
     val mix = lib.mixes.find { it.id == key }
+    val collection = remote.takeIf { key == "remote" }
     val (title,songs) = when (key) {
         "daily" -> stringResource(R.string.daily) to daily
         "chart" -> stringResource(R.string.popular_now) to feed.items
@@ -107,7 +108,7 @@ import app.regalia.domain.*
         "history" -> stringResource(R.string.history) to lib.recent
         "frequent" -> stringResource(R.string.frequent) to lib.frequent
         "similar" -> stringResource(R.string.similar) to similar
-        "remote" -> remote?.hit?.name.orEmpty() to remote?.items.orEmpty()
+        "remote" -> collection?.title.orEmpty() to collection?.items.orEmpty()
         else -> mix?.name.orEmpty() to lib.entries(key)
     }
     Column(Modifier.fillMaxSize()) {
@@ -125,9 +126,9 @@ import app.regalia.domain.*
         }
         LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=LocalBottom.current + 18.dp)) {
             when {
-                key == "remote" && remote?.loading == true -> item { Loading() }
-                key == "remote" && remote?.issue != null -> item {
-                    Notice(Icons.Rounded.CloudOff,remote!!.issue!!) { model.open(remote!!.hit) }
+                collection?.loading == true -> item { Loading() }
+                collection?.issue != null -> item {
+                    Notice(Icons.Rounded.CloudOff,collection.issue) { model.open(collection.hit) }
                 }
                 songs.isEmpty() -> item {
                     Notice(Icons.Rounded.MusicNote,when (key) {
@@ -142,9 +143,13 @@ import app.regalia.domain.*
                     item {
                         if (mix != null || key == "remote") {
                             Row(Modifier.padding(horizontal=20.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                                MixCover(songs,Modifier.size(105.dp))
-                                Column(Modifier.padding(start=16.dp)) {
-                                    Label(title,21,weight=FontWeight.Bold,lines=3)
+                                val artist=collection?.hit?.takeIf { it.kind == Kind.ARTIST }
+                                if (artist != null && artist.art.isNotBlank())
+                                    Cover(artist.art,Modifier.size(105.dp),53.dp,artist.id)
+                                else MixCover(songs,Modifier.size(105.dp))
+                                Column(Modifier.weight(1f).padding(start=16.dp)) {
+                                    if (artist != null) ArtistIdentity(artist,title,large=true)
+                                    else Label(title,21,weight=FontWeight.Bold,lines=3)
                                     Label(stringResource(R.string.count,songs.size),14,Quiet,modifier=Modifier.padding(top=6.dp))
                                 }
                             }
@@ -201,6 +206,19 @@ import app.regalia.domain.*
                 }) { nav.overlay(Overlay.Eq) }
                 MenuLine(Icons.Rounded.AllInclusive,stringResource(R.string.radio),stringResource(R.string.radio_info),
                     end={ Switch(prefs.radio,{ model.edit { radio(it) } }) }) { model.edit { radio(!prefs.radio) } }
+            }
+            PanelGroup(R.string.yt_account,Icons.Rounded.SmartDisplay) {
+                val ytSignedIn by model.youtubeSignedIn.collectAsStateWithLifecycle()
+                if (ytSignedIn) {
+                    MenuLine(Icons.AutoMirrored.Rounded.Logout,stringResource(R.string.yt_sign_out),stringResource(R.string.yt_signed_in)) {
+                        model.signOutYoutube()
+                    }
+                } else {
+                    MenuLine(Icons.AutoMirrored.Rounded.Login,stringResource(R.string.yt_sign_in),stringResource(R.string.yt_sign_in_info),
+                        end={ Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet) }) {
+                        nav.overlay(Overlay.YoutubeLogin)
+                    }
+                }
             }
             PanelGroup(R.string.cache,Icons.Rounded.Storage) {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=14.dp).padding(top=14.dp),verticalAlignment=Alignment.CenterVertically,

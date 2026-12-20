@@ -1,0 +1,21 @@
+<resources>
+    <string name="artist_verified">Подтверждённый артист</string>
+    <plurals name="artist_followers">
+        <item quantity="one">%1$,d подписчик</item>
+        <item quantity="few">%1$,d подписчика</item>
+        <item quantity="many">%1$,d подписчиков</item>
+        <item quantity="other">%1$,d подписчика</item>
+    </plurals>
+    <plurals name="artist_subscribers">
+        <item quantity="one">%1$,d подписчик</item>
+        <item quantity="few">%1$,d подписчика</item>
+        <item quantity="many">%1$,d подписчиков</item>
+        <item quantity="other">%1$,d подписчика</item>
+    </plurals>
+    <plurals name="artist_tracks">
+        <item quantity="one">%1$,d трек</item>
+        <item quantity="few">%1$,d трека</item>
+        <item quantity="many">%1$,d треков</item>
+        <item quantity="other">%1$,d трека</item>
+    </plurals>
+</resources>

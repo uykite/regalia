@@ -29,7 +29,7 @@ data class Feed(val genre: String = "all-music", val items: List<Track> = emptyL
 data class SearchState(val query: String = "", val source: Source = Source.SC, val kind: Kind = Kind.TRACK,
                        val hits: List<Hit> = emptyList(), val loading: Boolean = false, val issue: Int? = null)
 data class RemoteState(val hit: Hit, val items: List<Track> = emptyList(),
-                       val loading: Boolean = true, val issue: Int? = null)
+                       val loading: Boolean = true, val issue: Int? = null, val title: String = hit.displayTitle())
 data class Words(val lyrics: Lyrics? = null, val error: Boolean = false)
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -62,6 +62,7 @@ class MusicViewModel @Inject constructor(
     val importing = MutableStateFlow(false)
     val cache = MutableStateFlow(0L)
     val words = MutableStateFlow(Words())
+    val youtubeSignedIn = MutableStateFlow(catalog.youtubeSignedIn)
     suspend fun waveformFor(song: Track): List<Float> = try { catalog.wave(song) }
         catch (e: Exception) { currentCoroutineContext().ensureActive(); waveform(emptyList(),song.id) }
     val wave = player.now.map { it.track }.distinctUntilChanged().transformLatest { song ->
@@ -234,13 +235,20 @@ class MusicViewModel @Inject constructor(
     }
     fun clearSearch() { scope.launch { store.dao.clearQueries() } }
     fun open(hit: Hit) {
-        rememberSearch()
         remoteJob?.cancel()
         remote.value = RemoteState(hit)
         remoteJob = scope.launch {
-            try { remote.value = RemoteState(hit,catalog.open(hit).tracks,false) }
+            try {
+                val page = catalog.open(hit)
+                ensureActive()
+                remote.value = RemoteState(hit,page.tracks,false,title=hit.displayTitle(page.title.ifBlank { hit.name }))
+            }
             catch (e: Exception) { ensureActive(); remote.value = RemoteState(hit,loading=false,issue=problem()) }
         }
+    }
+    fun cancelRemoteLoad() {
+        remoteJob?.cancel()
+        remoteJob = null
     }
     fun lyrics(song: Track, retry: Boolean = false) {
         if (lyricId == song.id && !retry) return
@@ -313,5 +321,23 @@ class MusicViewModel @Inject constructor(
         if (clear) { audio.clear(); notify(R.string.cache_done) }
         cache.value = audio.used()
     } }
+    fun saveYoutubeCookies(cookie: String) {
+        catalog.saveYoutubeCookies(cookie)
+        youtubeSignedIn.value = catalog.youtubeSignedIn
+        audio.clearForced()
+        val current = player.now.value
+        val track = current.track
+        scope.launch {
+            if (track != null && !track.sc) store.dao.forget(track.id)
+            notify(R.string.yt_sign_in_done)
+            if (current.error != null && track != null && !track.sc) player.toggle()
+        }
+    }
+    fun signOutYoutube() {
+        catalog.clearYoutubeAuth()
+        youtubeSignedIn.value = false
+        audio.clearForced()
+        notify(R.string.yt_signed_out)
+    }
     fun edit(block: suspend Settings.() -> Unit) { scope.launch { settings.block() } }
 }

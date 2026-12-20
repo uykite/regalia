@@ -15,11 +15,13 @@ import androidx.media3.exoplayer.offline.*
 import app.regalia.R
 import app.regalia.data.*
 import app.regalia.domain.Track
+import app.regalia.domain.webHost
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import okhttp3.OkHttpClient
+import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 import java.io.File
 import java.util.TreeSet
 import java.util.concurrent.ConcurrentHashMap
@@ -57,6 +59,69 @@ private class SizedLru : CacheEvictor {
     }
 }
 
+internal const val ANDROID_VR_UA =
+    "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+internal const val IOS_UA =
+    "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+internal const val MOBILE_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
+internal const val SAFARI_UA =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15"
+private const val DESKTOP_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+
+internal fun youtubeStreamRequest(request: okhttp3.Request): okhttp3.Request {
+    val url = request.url.toString()
+    val client = request.url.queryParameter("c")?.uppercase(java.util.Locale.ROOT).orEmpty()
+    val isGoogleVideo = webHost(url, "googlevideo.com")
+    val path = request.url.encodedPath
+    val isWebPath = isGoogleVideo && (
+        "/c/WEB/" in url || "/c/WEB_REMIX/" in url || "/c/WEB_EMBEDDED" in url ||
+            "/api/manifest/hls_" in path || "/videoplayback/id/" in path
+    )
+    return when {
+        YoutubeParsingHelper.isVisionOsStreamingUrl(url) || client == "VISIONOS" ||
+            (isGoogleVideo && "/c/VISIONOS/" in url) ->
+            request.newBuilder().header("User-Agent", YoutubeParsingHelper.getVisionOsUserAgent(null)).build()
+        client == "IOS" || "/c/IOS/" in url ->
+            request.newBuilder().header("User-Agent", IOS_UA).build()
+        client == "MWEB" || "/c/MWEB/" in url ->
+            request.newBuilder()
+                .header("User-Agent", MOBILE_UA)
+                .header("Origin", "https://m.youtube.com")
+                .header("Referer", "https://m.youtube.com/")
+                .build()
+        isWebPath ->
+            request.newBuilder()
+                .header("User-Agent", SAFARI_UA)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Site", "cross-site")
+                .build()
+        YoutubeParsingHelper.isWebStreamingUrl(url) || (isGoogleVideo && client.startsWith("WEB")) ->
+            request.newBuilder()
+                .header("User-Agent", DESKTOP_UA)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com")
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Site", "cross-site")
+                .build()
+        client == "ANDROID_VR" || "&c=ANDROID_VR" in url || "/c/ANDROID_VR/" in url ->
+            request.newBuilder().header("User-Agent", ANDROID_VR_UA).build()
+        client.startsWith("TVHTML5") || client == "WEB_EMBEDDED_PLAYER" ||
+            "&c=TVHTML5" in url || "/c/TVHTML5/" in url || "&c=WEB_EMBEDDED" in url ->
+            request.newBuilder()
+                .header("User-Agent", DESKTOP_UA)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com")
+                .build()
+        else -> request
+    }
+}
+
 @Singleton
 class AudioStore @Inject constructor(
     @ApplicationContext private val context: Context, http: OkHttpClient,
@@ -67,8 +132,24 @@ class AudioStore @Inject constructor(
     private val lru = SizedLru()
     private val transient = SimpleCache(File(context.cacheDir,"listening"),lru,database)
     private val pinned = SimpleCache(File(context.filesDir,"offline"),NoOpCacheEvictor(),database)
-    private val upstream = OkHttpDataSource.Factory(http.newBuilder().callTimeout(0,java.util.concurrent.TimeUnit.MILLISECONDS).build())
-        .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36")
+    private val upstream = OkHttpDataSource.Factory(
+        http.newBuilder()
+            .callTimeout(0,java.util.concurrent.TimeUnit.MILLISECONDS)
+            .addInterceptor { chain ->
+                val req = youtubeStreamRequest(chain.request())
+                val res = chain.proceed(req)
+                if (res.code >= 400 && webHost(req.url.toString(), "googlevideo.com")) {
+                    runCatching {
+                        android.util.Log.w(
+                            "RegaliaYT",
+                            "gv HTTP ${res.code} host=${req.url.host} path=${req.url.encodedPath.take(90)} c=${req.url.queryParameter("c")} hasN=${"/n/" in req.url.encodedPath || req.url.queryParameter("n") != null} ua=${req.header("User-Agent")?.take(30)}"
+                        )
+                    }
+                }
+                res
+            }
+            .build()
+    ).setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36")
     private val streaming = CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(upstream)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     val data = CacheDataSource.Factory().setCache(pinned).setCacheWriteDataSinkFactory(null)
@@ -140,6 +221,9 @@ class AudioStore @Inject constructor(
     suspend fun clear() = withContext(Dispatchers.IO) { transient.keys.toList().forEach(transient::removeResource) }
 
     fun useAlternate(id: String) { forced.add(id) }
+    fun clearForced(id: String? = null) {
+        if (id == null) forced.clear() else forced.remove(id)
+    }
     suspend fun address(song: Track, forDownload: Boolean = false): Address = withContext(Dispatchers.IO) {
         val alternate = forced.contains(song.id)
         val stored = library.dao.stream(song.id)
