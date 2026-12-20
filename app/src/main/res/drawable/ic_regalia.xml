@@ -1,0 +1,7 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="72dp" android:height="72dp" android:viewportWidth="72" android:viewportHeight="72">
+    <path android:fillColor="@color/regalia_halo"
+        android:pathData="M36,0 A36,36 0,1 0,36 72 A36,36 0,1 0,36 0 Z" />
+    <path android:fillColor="@color/regalia_porcelain" android:fillType="evenOdd"
+        android:pathData="@string/regalia_monogram_path" />
+</vector>

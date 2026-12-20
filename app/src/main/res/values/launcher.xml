@@ -1,0 +1,6 @@
+<resources>
+    <color name="regalia_porcelain">#FBFBFD</color>
+    <!-- A single 72-unit drawing for the launcher, themed mask, profile and notification.
+         The leg of the R and the slash share an outline. Its open centre survives tinting. -->
+    <string name="regalia_monogram_path" translatable="false">M11.5,15.5 H23.7 C29.8,15.5 33.25,18.9 33.25,24.15 C33.25,28.7 30.55,32.05 25.95,32.9 L29.6,38.2 L44.4,14 H48.2 L31.61,41.1 L41.35,55.25 H33.15 L27.7,47.38 L21.35,57.75 H17.55 L25.7,44.45 L17.85,33.05 H15.1 V45.25 H11.5 Z M15.1,18.75 V29.8 H23.45 C27.4,29.8 29.6,27.7 29.6,24.2 C29.6,20.8 27.35,18.75 23.45,18.75 Z M20.62,32.95 L33.98,52.35 H36.37 L23.01,32.95 Z M40.45,44.05 C40.45,36.75 44.9,31.8 51.45,31.8 C58,31.8 62,36.7 62,43.6 V45.15 H44 C44.4,50.2 47.15,53.15 51.7,53.15 C54.95,53.15 57.15,51.6 58.2,48.95 H61.75 C60.45,53.55 56.9,56.35 51.55,56.35 C44.9,56.35 40.45,51.55 40.45,44.05 Z M44.1,42.15 H58.45 C58.05,37.7 55.55,34.95 51.4,34.95 C47.5,34.95 44.8,37.75 44.1,42.15 Z</string>
+</resources>

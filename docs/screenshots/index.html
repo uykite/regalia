@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regalia · Экраны Android</title>
+<link rel="icon" href="launcher.png">
+<style>
+  *{box-sizing:border-box}
+  body{margin:0;color:#fafafa;background:radial-gradient(ellipse at 12% 0%,#38190f 0,transparent 45rem),#09090c;font:16px/1.5 system-ui,sans-serif}
+  main{max-width:1220px;margin:auto;padding:28px clamp(16px,4vw,48px) 72px}
+  header{display:flex;align-items:center;gap:12px}
+  header a{margin-left:auto;color:#ff9a68;text-decoration:none}
+  header img{width:44px;height:44px;border-radius:50%}
+  h1{font-size:26px;letter-spacing:-1px;margin:0}
+  p{margin:16px 0 24px;color:#c8c3c1;max-width:64ch}
+  nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
+  button{font:inherit;font-weight:500;cursor:pointer;background:#ffffff09;color:#ddd;border:1px solid #ffffff24;border-radius:28px;padding:8px 17px}
+  button[aria-pressed=true]{color:white;background:#f502;border-color:#f507}
+  section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,284px),1fr));gap:26px}
+  figure{margin:0;max-width:384px;justify-self:center;width:100%}
+  img{border-radius:21px;display:block;width:100%;height:auto;box-shadow:0 12px 40px #0006;outline:1px solid #ffffff24}
+  figcaption{font-size:15px;margin-bottom:12px;font-weight:600}
+  a:focus-visible,button:focus-visible{outline:2px solid #ff7b32;outline-offset:4px}
+  footer{color:#aaa;font-size:13px;margin-top:26px}
+</style>
+<main>
+  <header>
+    <img src="launcher.png" alt="" width="44" height="44">
+    <h1>Regalia</h1>
+    <a href="../../app/build/outputs/apk/debug/app-debug.apk" download>Скачать APK ↓</a>
+  </header>
+  <p>На карточке микса и в плеере показана обложка первого трека. Нажмите на изображение, чтобы открыть его в полном размере.</p>
+  <nav aria-label="Разделы"></nav>
+  <section aria-live="polite"></section>
+  <footer>Снимки интерфейса Android получены в Robolectric с данными SoundCloud. На телефоне аппаратное свечение может выглядеть иначе.</footer>
+</main>
+<script>
+const screens={
+  'Плеер':[['home','Главная'],['player','Плеер'],['scrolled','Размытие при прокрутке']],
+  'Поиск записи':[['match','Лучшее совпадение'],['versions','Выбор версии'],['results','Результаты SoundCloud']],
+  'Жанры':[['mixes','Подборки'],['genre','Треки жанра'],['search-list','Вид списком']],
+  'Поиск':[['search','SoundCloud'],['search-artists','Фильтры YouTube'],['search-list','Жанры списком']],
+  'Волна':[['filters','Настройки станции'],['playing','Очередь и мини-плеер'],['spotify','Стиль Spotify']],
+  'Значок':[['launcher','Монограмма R/e',360,360],['launcher-masks','Маски и системная тема',900,280],['launcher-sizes','Размеры от 84 до 24 пикселей',360,112]]
+}
+const nav=document.querySelector('nav'),stage=document.querySelector('section')
+for(const [label,items] of Object.entries(screens)){
+  const button=document.createElement('button')
+  button.textContent=label
+  button.onclick=()=>{
+    for(const node of nav.children) node.setAttribute('aria-pressed',String(node===button))
+    stage.replaceChildren()
+    for(const [id,title,width=618,height=1338] of items){
+      const figure=document.createElement('figure'),caption=document.createElement('figcaption')
+      const link=document.createElement('a'),img=document.createElement('img')
+      caption.textContent=title
+      img.src=link.href=id+'.png'
+      img.alt=title
+      img.width=width
+      img.height=height
+      if(id==='launcher') img.style.borderRadius='50%'
+      link.append(img)
+      figure.append(caption,link)
+      stage.append(figure)
+    }
+  }
+  nav.append(button)
+}
+nav.firstElementChild.click()
+</script>
+</html>
