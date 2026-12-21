@@ -629,7 +629,7 @@ class CatalogLookupTest {
         assertEquals("https://www.youtube.com", out.header("Origin"))
         assertEquals("https://www.youtube.com/", out.header("Referer"))
 
-        val segNoC = Request.Builder().url("https://rr4---sn-u15hn5-5n.googlevideo.com/videoplayback/id/5b44e477a21274f8/itag/96/source/youtube/expire/1797791807/ei/abc").build()
+        val segNoC = Request.Builder().url("https://rr4---sn-example.googlevideo.com/videoplayback/id/5b44e477a21274f8/itag/96/source/youtube/expire/1797791807/ei/abc").build()
         val outNoC = youtubeStreamRequest(segNoC)
         assertEquals(SAFARI_UA, outNoC.header("User-Agent"))
         assertEquals("https://www.youtube.com", outNoC.header("Origin"))

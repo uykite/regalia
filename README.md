@@ -1,14 +1,47 @@
 # Regalia
 
+Android 8.0+ · Kotlin & Jetpack Compose · GPL-3.0
+
 ## [Скачать APK для Android](https://github.com/uykite/regalia/releases/latest/download/regalia.apk)
 
-Android 8.0 и новее · [Все версии и контрольные суммы](https://github.com/uykite/regalia/releases)
+[Все версии и контрольные суммы](https://github.com/uykite/regalia/releases) · [Страница загрузки и галерея](docs/index.html) · [Отчёт о проверке](docs/QA-2026-12-21.md)
 
 Откройте скачанный файл `regalia.apk` на телефоне и подтвердите установку.
 
 Regalia — музыкальный клиент для Android. Интерфейс на Kotlin и Jetpack Compose, воспроизведение через Media3. Локальная библиотека хранится в Room, оформление и настройки — в DataStore. Для получения музыки приложение обращается к внешним сервисам напрямую.
 
-[Главная](docs/screenshots/home.png) · [Поиск](docs/screenshots/search.png) · [Плеер](docs/screenshots/player.png) · [Значок приложения](docs/screenshots/launcher-masks.png)
+## Скриншоты
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/home.png" width="180" alt="Главная"><br><sub><b>Главная</b></sub></td>
+    <td align="center"><img src="docs/screenshots/wave.png" width="180" alt="Аура"><br><sub><b>Аура</b></sub></td>
+    <td align="center"><img src="docs/screenshots/player.png" width="180" alt="Плеер"><br><sub><b>Плеер</b></sub></td>
+    <td align="center"><img src="docs/screenshots/search.png" width="180" alt="Поиск и жанры"><br><sub><b>Поиск и жанры</b></sub></td>
+    <td align="center"><img src="docs/screenshots/library.png" width="180" alt="Медиатека"><br><sub><b>Медиатека</b></sub></td>
+  </tr>
+</table>
+
+<details>
+<summary>Ещё экраны: Spotify, темы, жанры и значок</summary>
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/spotify-import.png" width="180" alt="Импорт из Spotify"><br><sub><b>Импорт из Spotify</b></sub></td>
+    <td align="center"><img src="docs/screenshots/spotify.png" width="180" alt="Стиль Spotify"><br><sub><b>Стиль Spotify</b></sub></td>
+    <td align="center"><img src="docs/screenshots/appearance.png" width="180" alt="Оформление"><br><sub><b>Оформление</b></sub></td>
+    <td align="center"><img src="docs/screenshots/genre.png" width="180" alt="Страница жанра"><br><sub><b>Страница жанра</b></sub></td>
+    <td align="center"><img src="docs/screenshots/results.png" width="180" alt="Результаты поиска"><br><sub><b>Результаты поиска</b></sub></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="docs/screenshots/launcher-masks.png" width="520" alt="Адаптивный значок Regalia">
+</p>
+
+</details>
+
+Полная интерактивная галерея доступна локально в [docs/index.html](docs/index.html) и [docs/screenshots/index.html](docs/screenshots/index.html).
 
 ## Сборка для Windows
 
@@ -23,7 +56,7 @@ Regalia — музыкальный клиент для Android. Интерфей
 - Отладочный APK — `app/build/outputs/apk/debug/app-debug.apk`.
 - Release APK — `app/build/outputs/apk/release/app-release-unsigned.apk`. Перед установкой его нужно подписать.
 - Отчёт о тестах — `app/build/reports/tests/testDebugUnitTest/index.html`.
-- Снимки из Robolectric — `app/build/screenshots`. Готовую [галерею экранов](docs/screenshots/index.html) можно открыть локально в браузере.
+- Снимки из Robolectric — `app/build/screenshots`.
 
 Для проверки интерфейса с актуальными треками SoundCloud и реальными сетевыми запросами выполните отдельную команду.
 
@@ -33,7 +66,7 @@ Regalia — музыкальный клиент для Android. Интерфей
 
 Для всех интеграционных проверок используйте `.\gradlew.bat testDebugUnitTest '-Dregalia.online=true'`. Их результат зависит от доступности SoundCloud, YouTube, открытых плейлистов Spotify, LRCLIB, Deezer и iTunes. Для сравнения звука в сетевом тесте `fullRecordingForPreview` нужен FFmpeg в PATH. На Android работают системные MediaExtractor и MediaCodec. Тесты Robolectric не подтверждают работу аудиовыхода, Bluetooth или аппаратных графических эффектов конкретного телефона.
 
-В обычном прогоне сетевые сценарии пропускаются. В тесте потери соединения меняется только состояние сети виртуального Android внутри Robolectric. Подробные результаты и ограничения приведены в [отчёте о проверке](docs/QA-2026-12-21.md).
+В обычном прогоне сетевые сценарии и генератор скриншотов `ShowcaseScreenshotsTest` пропускаются. Подробные результаты и ограничения приведены в [отчёте о проверке](docs/QA-2026-12-21.md).
 
 ## Оформление
 
@@ -46,6 +79,17 @@ Regalia — музыкальный клиент для Android. Интерфей
 
 Для переноса библиотеки используйте отдельный экспорт JSON в настройках. Аудиофайлы в него не входят.
 
-## Источники
+## Источники и лицензии
 
-Оформление и шейдер «Волны» адаптированы по [SoundCloud Desktop](https://github.com/zxcloli666/SoundCloud-Desktop/tree/0db4164c8bb90fd9e0c75d75c5eabc978d8bef63). [Лицензия MIT](docs/SoundCloud-Desktop-MIT.txt) и лицензии шрифтов находятся в `docs` и включены в APK. На Android 13 и новее используется RuntimeShader при доступном аппаратном Canvas. На предыдущих версиях и при программной отрисовке свечение строится из кривых Compose.
+Проект распространяется под лицензией **GNU GPL v3.0** — см. [LICENSE](LICENSE) (копия также включена в APK в `assets/licenses/GPL-3.0.txt`).
+
+Используемые компоненты и лицензии:
+
+- [NewPipeExtractor](https://github.com/TeamNewPipe/NewPipeExtractor) (`v0.27.2`) — **GPL-3.0-or-later** ([уведомление](docs/NewPipeExtractor-GPLv3.txt)).
+- [yt-dlp/ejs](https://github.com/yt-dlp/ejs) — **Unlicense** ([уведомление](docs/yt-dlp-ejs-Unlicense.txt)); встроенные библиотеки `astring` (MIT) и `meriyah` (ISC) сохраняют оригинальные заголовки лицензий в `app/src/main/assets/yt.solver.lib.min.js`.
+- [SoundCloud Desktop](https://github.com/zxcloli666/SoundCloud-Desktop/tree/0db4164c8bb90fd9e0c75d75c5eabc978d8bef63) — **MIT** ([лицензия](docs/SoundCloud-Desktop-MIT.txt)). Оформление и шейдер «Волны» адаптированы по этому проекту. На Android 13+ используется RuntimeShader при доступном аппаратном Canvas; на более старых версиях свечение строится из кривых Compose.
+- Шрифты **Inter**, **Manrope**, **Nunito** и **Onest** — **SIL Open Font License 1.1** (файлы `*-OFL.txt` в `docs` и `assets/licenses`).
+
+## Дисклеймер
+
+Regalia — независимый некоммерческий клиент с открытым исходным кодом. Проект не связан, не одобрен и не спонсируется SoundCloud, YouTube/Google или Spotify. Приложение не хранит и не распространяет аудиофайлы — все сетевые запросы выполняются напрямую с устройства пользователя.

@@ -1,0 +1,10 @@
+NewPipeExtractor (v0.27.2)
+https://github.com/TeamNewPipe/NewPipeExtractor
+
+Copyright (C) TeamNewPipe and contributors.
+
+NewPipeExtractor is licensed under the GNU General Public License v3.0 or later
+(GPL-3.0-or-later).
+
+The full text of the GNU General Public License v3.0 is included in this
+repository as LICENSE and bundled in the APK at assets/licenses/GPL-3.0.txt.

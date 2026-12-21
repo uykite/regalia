@@ -1,71 +1,318 @@
 <!doctype html>
 <html lang="ru">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Regalia · Экраны Android</title>
-<link rel="icon" href="launcher.png">
-<style>
-  *{box-sizing:border-box}
-  body{margin:0;color:#fafafa;background:radial-gradient(ellipse at 12% 0%,#38190f 0,transparent 45rem),#09090c;font:16px/1.5 system-ui,sans-serif}
-  main{max-width:1220px;margin:auto;padding:28px clamp(16px,4vw,48px) 72px}
-  header{display:flex;align-items:center;gap:12px}
-  header a{margin-left:auto;color:#ff9a68;text-decoration:none}
-  header img{width:44px;height:44px;border-radius:50%}
-  h1{font-size:26px;letter-spacing:-1px;margin:0}
-  p{margin:16px 0 24px;color:#c8c3c1;max-width:64ch}
-  nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:20px}
-  button{font:inherit;font-weight:500;cursor:pointer;background:#ffffff09;color:#ddd;border:1px solid #ffffff24;border-radius:28px;padding:8px 17px}
-  button[aria-pressed=true]{color:white;background:#f502;border-color:#f507}
-  section{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,284px),1fr));gap:26px}
-  figure{margin:0;max-width:384px;justify-self:center;width:100%}
-  img{border-radius:21px;display:block;width:100%;height:auto;box-shadow:0 12px 40px #0006;outline:1px solid #ffffff24}
-  figcaption{font-size:15px;margin-bottom:12px;font-weight:600}
-  a:focus-visible,button:focus-visible{outline:2px solid #ff7b32;outline-offset:4px}
-  footer{color:#aaa;font-size:13px;margin-top:26px}
-</style>
-<main>
-  <header>
-    <img src="launcher.png" alt="" width="44" height="44">
-    <h1>Regalia</h1>
-    <a href="https://github.com/uykite/regalia/releases/latest/download/regalia.apk">Скачать APK ↓</a>
-  </header>
-  <p>На карточке микса и в плеере показана обложка первого трека. Нажмите на изображение, чтобы открыть его в полном размере.</p>
-  <nav aria-label="Разделы"></nav>
-  <section aria-live="polite"></section>
-  <footer>Снимки интерфейса Android получены в Robolectric с данными SoundCloud. На телефоне аппаратное свечение может выглядеть иначе.</footer>
-</main>
-<script>
-const screens={
-  'Плеер':[['home','Главная'],['player','Плеер'],['scrolled','Размытие при прокрутке']],
-  'Поиск записи':[['match','Лучшее совпадение'],['versions','Выбор версии'],['results','Результаты SoundCloud']],
-  'Жанры':[['mixes','Подборки'],['genre','Треки жанра'],['search-list','Вид списком']],
-  'Поиск':[['search','SoundCloud'],['search-artists','Фильтры YouTube'],['search-list','Жанры списком']],
-  'Волна':[['filters','Настройки станции'],['playing','Очередь и мини-плеер'],['spotify','Стиль Spotify']],
-  'Значок':[['launcher','Монограмма R/e',360,360],['launcher-masks','Маски и системная тема',900,280],['launcher-sizes','Размеры от 84 до 24 пикселей',360,112]]
-}
-const nav=document.querySelector('nav'),stage=document.querySelector('section')
-for(const [label,items] of Object.entries(screens)){
-  const button=document.createElement('button')
-  button.textContent=label
-  button.onclick=()=>{
-    for(const node of nav.children) node.setAttribute('aria-pressed',String(node===button))
-    stage.replaceChildren()
-    for(const [id,title,width=618,height=1338] of items){
-      const figure=document.createElement('figure'),caption=document.createElement('figcaption')
-      const link=document.createElement('a'),img=document.createElement('img')
-      caption.textContent=title
-      img.src=link.href=id+'.png'
-      img.alt=title
-      img.width=width
-      img.height=height
-      if(id==='launcher') img.style.borderRadius='50%'
-      link.append(img)
-      figure.append(caption,link)
-      stage.append(figure)
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Regalia — галерея экранов Android</title>
+  <meta name="description" content="Скриншоты и скачивание Regalia 1.1 для Android.">
+  <meta name="theme-color" content="#08080c">
+  <link rel="icon" href="launcher.png">
+  <style>
+    :root {
+      --bg: #08080c;
+      --surface: rgba(20, 20, 28, 0.72);
+      --line: rgba(255, 255, 255, 0.10);
+      --line-strong: rgba(255, 255, 255, 0.18);
+      --text: #f7f7fa;
+      --muted: #a4a2b0;
+      --accent: #ff5a1f;
+      --accent-soft: #ff925e;
+      --max: 1180px;
     }
-  }
-  nav.append(button)
-}
-nav.firstElementChild.click()
-</script>
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(ellipse 68rem 40rem at 14% -4%, rgba(255, 90, 31, 0.22), transparent 62%),
+        radial-gradient(ellipse 56rem 36rem at 88% 8%, rgba(177, 124, 255, 0.18), transparent 60%),
+        var(--bg);
+      font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      min-height: 100vh;
+    }
+    a { color: inherit; }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: rgba(8, 8, 12, 0.72);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    }
+    .topbar-inner {
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: 12px clamp(16px, 4vw, 32px);
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-decoration: none;
+      font-weight: 800;
+      font-size: 19px;
+      letter-spacing: -0.03em;
+    }
+    .brand img { width: 34px; height: 34px; border-radius: 50%; }
+    .nav-cta {
+      margin-left: auto;
+      padding: 8px 16px;
+      border-radius: 999px;
+      background: linear-gradient(135deg, #ff6c2c, #ff471a);
+      color: #fff;
+      text-decoration: none;
+      font-weight: 600;
+      font-size: 13px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      box-shadow: 0 6px 22px rgba(255, 85, 0, 0.32);
+    }
+
+    main {
+      max-width: var(--max);
+      margin: 0 auto;
+      padding: clamp(28px, 4vw, 48px) clamp(16px, 4vw, 32px) 64px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: clamp(28px, 3.6vw, 40px);
+      letter-spacing: -0.035em;
+    }
+    .sub {
+      margin: 0 0 24px;
+      color: var(--muted);
+      max-width: 64ch;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 22px;
+    }
+    .tab {
+      font: inherit;
+      font-size: 13.5px;
+      font-weight: 600;
+      color: #c8c5d4;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 8px 16px;
+      cursor: pointer;
+    }
+    .tab[aria-pressed="true"] {
+      color: #fff;
+      background: rgba(255, 90, 31, 0.18);
+      border-color: rgba(255, 110, 50, 0.56);
+    }
+    .gallery {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(236px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      margin: 0;
+      padding: 14px;
+      border-radius: 24px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      cursor: pointer;
+      transition: transform 0.2s ease, border-color 0.2s ease;
+    }
+    .card:hover { transform: translateY(-3px); border-color: var(--line-strong); }
+    .shot-frame {
+      border-radius: 17px;
+      overflow: hidden;
+      background: #0d0d13;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .shot-frame.wide { padding: 18px 12px; min-height: 220px; }
+    .card img { display: block; width: 100%; height: auto; }
+    .card.icon-card .shot-frame img { width: auto; max-width: 100%; max-height: 200px; }
+    .card figcaption { display: flex; flex-direction: column; gap: 2px; padding: 0 2px 2px; }
+    .card figcaption strong { font-size: 14.5px; }
+    .card figcaption span { font-size: 12.5px; color: var(--muted); }
+
+    footer {
+      margin-top: 40px;
+      padding-top: 24px;
+      border-top: 1px solid rgba(255, 255, 255, 0.08);
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    footer a { color: #d6d3e3; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+
+    .lightbox {
+      position: fixed;
+      inset: 0;
+      z-index: 100;
+      background: rgba(5, 5, 9, 0.88);
+      backdrop-filter: blur(18px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .lightbox.open { display: flex; }
+    .lb-inner { max-width: min(92vw, 560px); max-height: 92vh; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+    .lb-inner img { max-width: 100%; max-height: 80vh; border-radius: 22px; border: 1px solid rgba(255, 255, 255, 0.16); }
+    .lb-caption { text-align: center; font-size: 14px; color: #dedbe8; }
+    .lb-btn {
+      position: fixed;
+      background: rgba(255, 255, 255, 0.10);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 999px;
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      font-size: 20px;
+    }
+    .lb-close { top: 20px; right: 20px; }
+    .lb-prev { left: 20px; top: 50%; transform: translateY(-50%); }
+    .lb-next { right: 20px; top: 50%; transform: translateY(-50%); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="../index.html">
+        <img src="launcher.png" alt="Regalia" width="34" height="34">
+        <span>Regalia</span>
+      </a>
+      <a class="nav-cta" href="https://github.com/uykite/regalia/releases/latest/download/regalia.apk">Скачать APK</a>
+    </div>
+  </header>
+
+  <main>
+    <h1>Галерея экранов Regalia 1.1</h1>
+    <p class="sub">Нажмите на любой снимок, чтобы открыть его в полном размере. Поддерживаются стрелки и клавиша Esc.</p>
+    <div class="tabs" role="toolbar" aria-label="Категории экранов"></div>
+    <div class="gallery" aria-live="polite"></div>
+    <footer>
+      <a href="../index.html">← На страницу загрузки</a>
+      <a href="https://github.com/uykite/regalia">GitHub · GPL-3.0</a>
+    </footer>
+  </main>
+
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Просмотр скриншота">
+    <button class="lb-btn lb-close" id="lbClose" aria-label="Закрыть">×</button>
+    <button class="lb-btn lb-prev" id="lbPrev" aria-label="Предыдущий">‹</button>
+    <div class="lb-inner">
+      <img id="lbImg" src="" alt="">
+      <div class="lb-caption" id="lbCaption"></div>
+    </div>
+    <button class="lb-btn lb-next" id="lbNext" aria-label="Следующий">›</button>
+  </div>
+
+  <script>
+    const SHOTS = [
+      { file: 'home.png', title: 'Главная', desc: 'Волна, подсветка волны и очередь', cat: 'player' },
+      { file: 'wave.png', title: 'Аура', desc: 'Умная волна, живой фон и фильтры', cat: 'player' },
+      { file: 'player.png', title: 'Плеер', desc: 'Полный экран и управление звуком', cat: 'player' },
+      { file: 'search.png', title: 'Поиск и жанры', desc: 'Миксы и обновлённая сетка жанров', cat: 'browse' },
+      { file: 'genre.png', title: 'Страница жанра', desc: 'Подборка и скачивание всего списка', cat: 'browse' },
+      { file: 'results.png', title: 'Результаты поиска', desc: 'Лучшее совпадение и карточки треков', cat: 'browse' },
+      { file: 'library.png', title: 'Медиатека', desc: 'Плейлисты сеткой и быстрые разделы', cat: 'browse' },
+      { file: 'spotify-import.png', title: 'Импорт из Spotify', desc: 'Выбор плейлистов и источника', cat: 'themes' },
+      { file: 'spotify.png', title: 'Стиль Spotify', desc: 'Альтернативный макет главной', cat: 'themes' },
+      { file: 'appearance.png', title: 'Оформление', desc: 'Стили, палитра и предпросмотр', cat: 'themes' },
+      { file: 'launcher.png', title: 'Значок Regalia', desc: 'Монограмма R/e', cat: 'icon', wide: true },
+      { file: 'launcher-masks.png', title: 'Адаптивные маски', desc: 'Светлая, тёмная и системная темы', cat: 'icon', wide: true },
+      { file: 'launcher-sizes.png', title: 'Масштабирование', desc: 'От 84 до 24 пикселей', cat: 'icon', wide: true }
+    ];
+    const CATS = [
+      ['all', 'Все'],
+      ['player', 'Плеер и Аура'],
+      ['browse', 'Поиск и медиатека'],
+      ['themes', 'Spotify и темы'],
+      ['icon', 'Значок']
+    ];
+    const tabsEl = document.querySelector('.tabs');
+    const galleryEl = document.querySelector('.gallery');
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lbImg');
+    const lbCaption = document.getElementById('lbCaption');
+    let visible = SHOTS, activeIndex = 0;
+
+    function openLightbox(file) {
+      activeIndex = Math.max(0, visible.findIndex(s => s.file === file));
+      renderLightbox();
+      lb.classList.add('open');
+      document.body.style.overflow = 'hidden';
+    }
+    function renderLightbox() {
+      const item = visible[activeIndex];
+      if (!item) return;
+      lbImg.src = item.file;
+      lbImg.alt = item.title;
+      lbCaption.textContent = item.title + ' — ' + item.desc;
+    }
+    function closeLightbox() { lb.classList.remove('open'); document.body.style.overflow = ''; }
+    function step(d) { activeIndex = (activeIndex + d + visible.length) % visible.length; renderLightbox(); }
+    document.getElementById('lbClose').onclick = closeLightbox;
+    document.getElementById('lbPrev').onclick = () => step(-1);
+    document.getElementById('lbNext').onclick = () => step(1);
+    lb.addEventListener('click', (e) => { if (e.target === lb) closeLightbox(); });
+    document.addEventListener('keydown', (e) => {
+      if (!lb.classList.contains('open')) return;
+      if (e.key === 'Escape') closeLightbox();
+      if (e.key === 'ArrowLeft') step(-1);
+      if (e.key === 'ArrowRight') step(1);
+    });
+    function renderGallery(cat) {
+      visible = cat === 'all' ? SHOTS : SHOTS.filter(s => s.cat === cat);
+      for (const btn of tabsEl.children) btn.setAttribute('aria-pressed', String(btn.dataset.cat === cat));
+      galleryEl.replaceChildren(...visible.map(item => {
+        const fig = document.createElement('figure');
+        fig.className = 'card' + (item.wide ? ' icon-card' : '');
+        const frame = document.createElement('div');
+        frame.className = 'shot-frame' + (item.wide ? ' wide' : '');
+        const img = document.createElement('img');
+        img.src = item.file;
+        img.alt = item.title;
+        img.loading = 'lazy';
+        frame.append(img);
+        const cap = document.createElement('figcaption');
+        const strong = document.createElement('strong');
+        strong.textContent = item.title;
+        const span = document.createElement('span');
+        span.textContent = item.desc;
+        cap.append(strong, span);
+        fig.append(frame, cap);
+        fig.addEventListener('click', () => openLightbox(item.file));
+        return fig;
+      }));
+    }
+    CATS.forEach(([id, label]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tab';
+      btn.dataset.cat = id;
+      btn.textContent = label;
+      btn.onclick = () => renderGallery(id);
+      tabsEl.append(btn);
+    });
+    renderGallery('all');
+  </script>
+</body>
 </html>

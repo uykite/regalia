@@ -33,6 +33,7 @@ android {
             maxHeapSize = "3g"
             systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
             systemProperty 'regalia.online', System.getProperty('regalia.online','false')
+            systemProperty 'regalia.showcase', System.getProperty('regalia.showcase','false')
         }
     }
 }
