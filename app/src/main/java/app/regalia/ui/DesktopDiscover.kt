@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -53,23 +54,32 @@ import coil.compose.AsyncImage
     val shape=RoundedCornerShape(22.dp)
     val color=deckColors(top).edge
     Column(Modifier.fillMaxWidth().padding(horizontal=16.dp).testTag("best-"+top.id)
-        .clip(shape).background(Brush.linearGradient(listOf(lerp(Panel,color,.21f),Panel.copy(.81f),Panel.copy(.54f))))
-        .border(1.dp,Brush.linearGradient(listOf(White.copy(.24f),White.copy(.055f),White.copy(.15f))),shape)
+        .clip(shape).background(Brush.linearGradient(listOf(lerp(Panel,color,.22f),Panel.copy(.82f),Panel.copy(.56f))))
+        .border(1.dp,Brush.linearGradient(listOf(White.copy(.24f),White.copy(.06f),White.copy(.15f))),shape)
         .combinedClickable(onClick=play,onLongClick={ nav.overlay(Overlay.Menu(top)) }).padding(13.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            MixArtwork(top,Modifier.size(86.dp),13.dp)
+            MixArtwork(top,Modifier.size(80.dp),12.dp)
             Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
                 Label(stringResource(R.string.best_match),11,White.copy(.67f),FontWeight.SemiBold)
-                Label(top.title,18,White,FontWeight.Bold,2,Modifier.padding(top=2.dp))
+                Label(top.title,17,White,FontWeight.Bold,2,Modifier.padding(top=2.dp))
                 Row(verticalAlignment=Alignment.CenterVertically) {
                     Label(top.artist,13,White.copy(.86f),FontWeight.Medium,modifier=Modifier.weight(1f,fill=false))
                     if(top.verified) Icon(Icons.Rounded.Verified,null,Modifier.padding(start=5.dp).size(14.dp),tint=Lilac)
                 }
-                val detail=listOf(top.album,clock(top.duration)).filter { it.isNotBlank() }.joinToString("  ·  ")
-                Label(detail,12,Quiet,modifier=Modifier.padding(top=2.dp))
+                Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=3.dp),
+                    horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    if(top.album.isNotBlank()) Label(top.album,11,Quiet,modifier=Modifier.weight(1f,fill=false))
+                    if(top.duration>0) Text(clock(top.duration),fontFamily=FontFamily.Monospace,fontSize=11.sp,
+                        color=Quiet,fontWeight=FontWeight.Medium)
+                }
             }
-            DeckPlay(current && now.playing,current && now.buffering,
-                if(current && now.playing) R.string.pause else R.string.play,44.dp,play)
+            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                DeckPlay(current && now.playing,current && now.buffering,
+                    if(current && now.playing) R.string.pause else R.string.play,44.dp,play)
+                Action(Icons.Rounded.MoreHoriz,R.string.more,Quiet,18.dp,Modifier.size(28.dp)) {
+                    nav.overlay(Overlay.Menu(top))
+                }
+            }
         }
         if(top.preview || current && now.error!=null) {
             Spacer(Modifier.height(11.dp))

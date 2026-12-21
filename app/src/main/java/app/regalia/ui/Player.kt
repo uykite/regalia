@@ -1,5 +1,6 @@
 package app.regalia.ui
 
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
@@ -54,9 +55,22 @@ import app.regalia.playback.Now
             }
             val breathing = ((height - artSize - 420.dp)*.41f).coerceIn(8.dp,56.dp)
             Spacer(Modifier.height(breathing))
-            Box(Modifier.size(artSize).alpha(style.coverOpacity/100f)
-                .shadow(22.dp,androidx.compose.foundation.shape.RoundedCornerShape(shape)).playerDrag(song.id,scroll)) {
-                if(style.motion) androidx.compose.animation.Crossfade(song,Modifier.matchParentSize(),tween(300),label="album") {
+            val artScale by animateFloatAsState(
+                if (now.playing) 1f else 0.91f,
+                if (style.motion) smoothSpring() else snap(),
+                label = "playerArtScale"
+            )
+            Box(Modifier.size(artSize).graphicsLayer { scaleX = artScale; scaleY = artScale }.alpha(style.coverOpacity/100f)
+                .shadow(if(now.playing) 24.dp else 10.dp,androidx.compose.foundation.shape.RoundedCornerShape(shape)).playerDrag(song.id,scroll)) {
+                if(style.motion) androidx.compose.animation.AnimatedContent(
+                    targetState = song,
+                    transitionSpec = {
+                        (androidx.compose.animation.fadeIn(tween(260, easing = EmphasizedEasing)) + androidx.compose.animation.scaleIn(tween(300, easing = EmphasizedEasing), 0.94f))
+                            .togetherWith(androidx.compose.animation.fadeOut(tween(180)) + androidx.compose.animation.scaleOut(tween(200), 1.04f))
+                    },
+                    modifier = Modifier.matchParentSize(),
+                    label = "album"
+                ) {
                     Cover(it,Modifier.fillMaxSize(),shape)
                 } else Cover(song,Modifier.matchParentSize(),shape)
             }
@@ -67,7 +81,7 @@ import app.regalia.playback.Now
                     Label(song.artist,16,White.copy(.73f),modifier=Modifier.padding(top=4.dp))
                 }
                 Row(Modifier.widthIn(max=140.dp).horizontalScroll(rememberScrollState())) {
-                    buttons.filter { style.zone(it)==0 }.forEach { PlayerAction(it,song,now) }
+                    buttons.filter { style.zone(it)==0 }.forEach { PlayerAction(it,song,now, allowDislike = true) }
                 }
             }
             RecordingStatus(song,now)
@@ -101,15 +115,23 @@ import app.regalia.playback.Now
     }
 }
 
-@Composable internal fun PlayerAction(id: String, song: Track, now: Now) {
+@Composable internal fun PlayerAction(id: String, song: Track, now: Now, allowDislike: Boolean = false) {
     val model = vm
     val nav = actions
     val p = model.player
     val lib by model.library.collectAsStateWithLifecycle()
+    val waveOn by model.waveActive.collectAsStateWithLifecycle()
     val liked = lib.likes.any { it.id==song.id }
     when(id) {
-        "like" -> Action(if(liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-            if(liked) R.string.unlike else R.string.like,if(liked) Lilac else White,25.dp) { model.like(song) }
+        "like" -> Row(verticalAlignment = Alignment.CenterVertically) {
+            if (allowDislike && waveOn) Action(Icons.Rounded.ThumbDownOffAlt, R.string.wave_dislike, White.copy(.85f), 22.dp) {
+                model.waveDislike(song)
+            }
+            Action(if(liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                if(liked) R.string.unlike else R.string.like,if(liked) Lilac else White,25.dp) {
+                if (waveOn && !liked) model.waveLike(song) else model.like(song)
+            }
+        }
         "play" -> Action(if(now.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
             if(now.playing) R.string.pause else R.string.play,size=29.dp) { p.toggle() }
         "previous" -> Action(Icons.Rounded.SkipPrevious,R.string.previous,size=27.dp) { p.previous() }

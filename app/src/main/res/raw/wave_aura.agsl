@@ -1,0 +1,109 @@
+// Custom Regalia reactive aurora shader for Smart My Wave.
+uniform float2 resolution;
+uniform float2 origin;
+uniform float scale;
+uniform float time;
+uniform float energy;
+uniform float playback;
+uniform float pulseAmount;
+uniform float pulsePositive;
+uniform float3 primary;
+uniform float3 secondary;
+uniform float3 accent;
+
+float hash21(float2 p) {
+  p = mod(p, 64.0);
+  return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453);
+}
+
+float vnoise(float2 p) {
+  float2 i = floor(p);
+  float2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + float2(1.0, 0.0)), f.x),
+    mix(hash21(i + float2(0.0, 1.0)), hash21(i + float2(1.0, 1.0)), f.x),
+    f.y
+  );
+}
+
+float fbmSilk(float2 p) {
+  float v = 0.0;
+  float a = 0.54;
+  float2x2 rot = float2x2(0.80, 0.60, -0.60, 0.80);
+  for (int i = 0; i < 3; i++) {
+    v += a * vnoise(p);
+    p = rot * p * 2.04 + float2(3.1, 1.7);
+    a *= 0.45;
+  }
+  return v;
+}
+
+float3 liftPigment(float3 c) {
+  float m = max(max(c.r, c.g), c.b);
+  return c * (max(0.66, m) / max(m, 0.001));
+}
+
+half4 main(float2 coord) {
+  float2 p = (coord - origin) / max(scale, 1.0);
+  float r = length(p);
+  float t = time * 0.58;
+  float react = clamp(energy * 0.85, 0.0, 1.0);
+  float active = mix(0.32, 1.0, playback);
+
+  float2 q = float2(
+    fbmSilk(p * 0.72 + float2(t * 0.28, -t * 0.19)),
+    fbmSilk(p * 0.72 + float2(4.2 - t * 0.21, 1.8 + t * 0.24))
+  );
+  float2 w = p + (0.28 + 0.18 * active + 0.18 * react) * (q - 0.5);
+
+  float ang = atan(w.y, w.x);
+  float dist = length(w * float2(0.95, 1.05));
+
+  float ring1Wave = 0.11 * sin(ang * 3.0 + t * 0.75 + q.x * 2.4) + 0.05 * sin(ang * 5.0 - t * 0.52);
+  float ring2Wave = 0.14 * cos(ang * 4.0 - t * 0.64 + q.y * 2.8) + 0.04 * sin(ang * 7.0 + t * 0.41);
+  float ring3Wave = 0.08 * sin(ang * 2.0 + t * 0.42 - q.x * 1.9);
+
+  float targetR1 = 0.68 + 0.08 * react + 0.16 * pulseAmount;
+  float targetR2 = 0.96 + 0.11 * react + 0.24 * pulseAmount;
+  float targetR3 = 1.30 + 0.07 * sin(t * 0.48) + 0.28 * pulseAmount;
+
+  float d1 = abs(dist - targetR1 + ring1Wave);
+  float d2 = abs(dist - targetR2 + ring2Wave);
+  float d3 = abs(dist - targetR3 + ring3Wave);
+
+  float halo1 = exp(-d1 * (5.2 - react * 1.4));
+  float ridge1 = exp(-d1 * 21.0);
+  float halo2 = exp(-d2 * 4.6);
+  float ridge2 = exp(-d2 * 18.0);
+  float halo3 = exp(-d3 * 3.4);
+
+  float coreGlow = exp(-dist * dist * (1.25 - react * 0.22));
+  float shimmer = 0.55 + 0.45 * sin(ang * 2.0 + q.x * 3.6 - t * 0.65);
+
+  float3 cA = liftPigment(primary);
+  float3 cB = liftPigment(secondary);
+  float3 cC = liftPigment(accent);
+
+  float mixAB = smoothstep(0.18, 0.82, q.x * 0.58 + q.y * 0.42 + 0.12 * sin(ang + t * 0.3));
+  float3 silkCol = mix(cB, cA, mixAB);
+  float3 pulseTint = mix(float3(0.32, 0.72, 1.0), float3(1.0, 0.56, 0.76), pulsePositive);
+
+  float3 col = float3(0.0);
+  col += silkCol * coreGlow * (0.28 + 0.16 * react) * active;
+  col += mix(silkCol, cC, 0.38) * halo1 * (0.34 + 0.22 * react) * active;
+  col += mix(silkCol, float3(1.0), 0.48) * ridge1 * (0.42 + 0.28 * react) * shimmer * active;
+  col += mix(cB, cC, 0.45) * halo2 * (0.22 + 0.14 * react) * active;
+  col += mix(cA, float3(1.0), 0.35) * ridge2 * 0.18 * shimmer * active;
+  col += mix(cA, cB, 0.5) * halo3 * 0.16 * active;
+
+  float pulseRing = exp(-abs(r - (0.55 + (1.0 - pulseAmount) * 1.15)) * 10.0) * pulseAmount;
+  col += pulseTint * (pulseRing * 0.65 + coreGlow * pulseAmount * 0.22);
+
+  float vignette = 1.0 - smoothstep(0.95, 2.35, r);
+  col *= (0.45 + 0.55 * vignette);
+  col += (hash21(coord) - 0.5) / 255.0;
+  col = clamp(col, 0.0, 1.0);
+  float alpha = clamp(max(max(col.r, col.g), col.b) * 1.12, 0.0, 1.0);
+  return half4(col, alpha);
+}

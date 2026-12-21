@@ -100,7 +100,7 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                 val seenVisitor = AtomicReference("")
                 val seenPot = AtomicReference("")
                 val webView = runCatching { WebView(context) }.getOrElse {
-                    Log.w("RegaliaYT", "WebView init failed: ${it.javaClass.simpleName}: ${it.message}")
+                    Log.w("RegaliaYT", "WebView init failed: ${it.javaClass.simpleName}")
                     return@withContext null
                 }
                 try {
@@ -130,7 +130,6 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                                     ?.takeIf { it.isNotBlank() }?.let { seenPot.set(it) }
                             }
                             if (reqUrl.startsWith("https://") && webHost(reqUrl, "googlevideo.com")) {
-                                Log.w("RegaliaYT", "WebView gv video=$videoId url=${reqUrl.take(140)}")
                                 if ("/videoplayback" in reqUrl && ("mime=audio" in reqUrl || "mime%3Daudio" in reqUrl)) {
                                     val cleaned = stripRangeParams(reqUrl)
                                     Log.w("RegaliaYT", "WebView intercepted audio video=$videoId pot=${seenPot.get().isNotEmpty()}")
@@ -179,7 +178,7 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                                         val audio = obj.str("audio")
                                         val hls = obj.str("hls")
                                         if (status.isNotBlank()) {
-                                            Log.w("RegaliaYT", "WebView JS video=$videoId status=$status reason=$reason audio=${audio.isNotEmpty()} hls=${hls.isNotEmpty()}")
+                                            Log.w("RegaliaYT", "WebView JS status=$status audio=${audio.isNotEmpty()} hls=${hls.isNotEmpty()}")
                                         }
                                         if (status.equals("LOGIN_REQUIRED", true)) {
                                             val lower = reason.lowercase()

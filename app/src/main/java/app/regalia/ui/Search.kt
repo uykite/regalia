@@ -48,7 +48,6 @@ import app.regalia.domain.*
     val bottom=LocalBottom.current
     val keyboard=WindowInsets.ime.getBottom(LocalDensity.current)>0
     var showFilters by rememberSaveable { mutableStateOf(true) }
-    val wave=look.mode=="wave"
     val songs=remember(state.hits) { state.hits.mapNotNull(Hit::track) }
     val term=state.query.isNotBlank()
     val motion=look.motion
@@ -56,18 +55,17 @@ import app.regalia.domain.*
         val wide=maxWidth>=700.dp
         val short=maxHeight<445.dp
         val canShowFilters=!keyboard || maxHeight>=250.dp
-        val columns=when { maxWidth>=880.dp -> 5; maxWidth>=680.dp -> 4; maxWidth>=540.dp -> 3; else -> 2 }
         Column(Modifier.fillMaxSize()) {
             if (!short && !keyboard && !LocalRail.current) {
-                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=13.dp),
+                Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=8.dp,bottom=7.dp),
                     verticalAlignment=Alignment.CenterVertically) {
-                    Label(stringResource(R.string.search),27,White,FontWeight.ExtraBold,
+                    Label(stringResource(R.string.search),24,White,FontWeight.ExtraBold,
                         modifier=Modifier.weight(1f))
-                    DeckButton(Icons.Outlined.History,R.string.history,size=38.dp) { nav.go("list/history") }
-                    Spacer(Modifier.width(9.dp))
-                    DeckButton(Icons.Outlined.Settings,R.string.settings,size=38.dp) { nav.go("settings") }
+                    DeckButton(Icons.Outlined.History,R.string.history,size=36.dp) { nav.go("list/history") }
+                    Spacer(Modifier.width(7.dp))
+                    DeckButton(Icons.Outlined.Settings,R.string.settings,size=36.dp) { nav.go("settings") }
                 }
-            } else Spacer(Modifier.height(9.dp))
+            } else Spacer(Modifier.height(8.dp))
 
             Row(Modifier.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically) {
                 SearchField(state,Modifier.weight(1f),showFilters) { showFilters=!showFilters }
@@ -78,7 +76,7 @@ import app.regalia.domain.*
             }
             FilterReveal(showFilters && canShowFilters) {
                 Column(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
-                    if(!wide) SourceSwitch(state.source,Modifier.fillMaxWidth().padding(top=10.dp))
+                    if(!wide) SourceSwitch(state.source,Modifier.fillMaxWidth().padding(top=8.dp))
                     KindTabs(state.kind)
                 }
             }
@@ -122,10 +120,8 @@ import app.regalia.domain.*
                                 Label(stringResource(R.string.search_results),18,White,FontWeight.Bold,
                                     modifier=Modifier.padding(start=18.dp,top=18.dp,bottom=12.dp))
                             }
-                            if (wave) items(songs.drop(1).chunked(columns),key={ it.first().id }) { row ->
-                                DesktopResults(row,songs,columns)
-                            } else itemsIndexed(songs.drop(1),key={ _,track -> track.id }) { i,track ->
-                                TrackRow(track) {
+                            itemsIndexed(songs.drop(1),key={ _,track -> track.id }) { i,track ->
+                                TrackRow(track,quickLike=true) {
                                     focus.clearFocus()
                                     model.rememberSearch()
                                     model.player.play(songs,i+1)
@@ -133,20 +129,33 @@ import app.regalia.domain.*
                             }
                         }
                         else -> items(state.hits, key = Hit::id) { hit ->
+                            val isAlbum = hit.kind == Kind.ALBUM
                             Row(Modifier.padding(horizontal=16.dp,vertical=4.dp).fillMaxWidth()
-                                .frost(16.dp).pressClick(.98f) {
+                                .frost(16.dp).pressClick(.97f) {
                                     focus.clearFocus()
                                     model.rememberSearch()
                                     model.open(hit)
                                     nav.go("remote")
                                 }
                                 .padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
-                                Cover(hit.art,Modifier.size(54.dp),if(hit.kind==Kind.ARTIST) 28.dp else 10.dp,hit.id)
+                                Cover(hit.art,Modifier.size(54.dp),if(hit.kind==Kind.ARTIST) 28.dp else 12.dp,hit.id)
                                 Column(Modifier.weight(1f).padding(horizontal=13.dp)) {
                                     if(hit.kind == Kind.ARTIST) ArtistIdentity(hit)
                                     else {
                                         Label(hit.name,16,weight=FontWeight.SemiBold)
-                                        if(hit.by.isNotBlank()) Label(hit.by,13,Quiet)
+                                        val sub = if (isAlbum) {
+                                            listOfNotNull(
+                                                hit.by.takeIf { it.isNotBlank() },
+                                                hit.year.takeIf { it.isNotBlank() },
+                                                hit.trackCount.takeIf { it > 0 }?.let { stringResource(R.string.count, it.toInt()) }
+                                            ).joinToString(" · ")
+                                        } else hit.by
+                                        if(sub.isNotBlank()) Label(sub,12,Quiet,modifier=Modifier.padding(top=2.dp))
+                                    }
+                                }
+                                if (isAlbum) {
+                                    Box(Modifier.padding(end=6.dp)) {
+                                        StatusBadge(stringResource(R.string.album_badge), false)
                                     }
                                 }
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet)
@@ -171,56 +180,56 @@ import app.regalia.domain.*
             model.focusSearch.value=false
         }
     }
-    val shape=RoundedCornerShape(17.dp)
+    val shape=RoundedCornerShape(15.dp)
     val fg=White
     val accent=Lilac
     val hint=stringResource(R.string.search_sub)
     val rim by animateColorAsState(if(focused) accent.copy(.84f) else fg.copy(.27f),tween(170),label="searchBorder")
     Row(mod.clip(shape)
-        .background(Brush.linearGradient(listOf(Panel.copy(.60f),Panel.copy(.42f))))
-        .background(Brush.verticalGradient(listOf(fg.copy(.060f),fg.copy(.023f))))
+        .background(Brush.linearGradient(listOf(Panel.copy(.64f),Panel.copy(.46f))))
+        .background(Brush.verticalGradient(listOf(fg.copy(.062f),fg.copy(.020f))))
         .border(1.dp,Brush.linearGradient(listOf(rim,rim.copy(alpha=rim.alpha*.34f),rim.copy(alpha=rim.alpha*.69f))),shape)
-        .heightIn(min=51.dp).padding(start=15.dp,end=3.dp),verticalAlignment=Alignment.CenterVertically) {
-        Icon(LineIcons.search,null,Modifier.size(23.dp),tint=if(focused) accent else fg.copy(.88f))
+        .heightIn(min=44.dp).padding(start=14.dp,end=2.dp),verticalAlignment=Alignment.CenterVertically) {
+        Icon(LineIcons.search,null,Modifier.size(21.dp),tint=if(focused) accent else fg.copy(.88f))
         BasicTextField(state.query,{ model.find(it) },Modifier.weight(1f).padding(start=10.dp)
             .focusRequester(request).onFocusChanged { focused=it.hasFocus }.semantics { contentDescription=hint },
-            singleLine=true,textStyle=TextStyle(color=fg,fontFamily=uiFont,fontSize=16.sp,fontWeight=FontWeight.Medium),
+            singleLine=true,textStyle=TextStyle(color=fg,fontFamily=uiFont,fontSize=15.sp,fontWeight=FontWeight.Medium),
             cursorBrush=SolidColor(accent),
             keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
             keyboardActions=KeyboardActions(onSearch={ focus.clearFocus(); model.find(submit=true) }),
             decorationBox={ inner ->
-                Box(Modifier.fillMaxWidth().heightIn(min=49.dp),contentAlignment=Alignment.CenterStart) {
-                    if(state.query.isEmpty()) Label(hint,15,fg.copy(.63f),FontWeight.Medium)
+                Box(Modifier.fillMaxWidth().heightIn(min=45.dp),contentAlignment=Alignment.CenterStart) {
+                    if(state.query.isEmpty()) Label(hint,14,fg.copy(.63f),FontWeight.Medium)
                     inner()
                 }
             })
-        if(state.query.isNotEmpty()) Action(Icons.Rounded.Close,R.string.clear,Quiet,20.dp,Modifier.size(37.dp)) { model.find("") }
-        Box(Modifier.width(1.dp).height(19.dp).background(fg.copy(.15f)))
-        Action(Icons.Outlined.Tune,R.string.search_filter,if(expanded) fg.copy(.87f) else accent,21.dp,
-            Modifier.size(44.dp).semantics { selected=expanded },click=filters)
+        if(state.query.isNotEmpty()) Action(Icons.Rounded.Close,R.string.clear,Quiet,20.dp,Modifier.size(35.dp)) { model.find("") }
+        Box(Modifier.width(1.dp).height(18.dp).background(fg.copy(.14f)))
+        Action(Icons.Outlined.Tune,R.string.search_filter,if(expanded) fg.copy(.87f) else accent,20.dp,
+            Modifier.size(42.dp).semantics { selected=expanded },click=filters)
     }
 }
 
 @Composable private fun SourceSwitch(current: Source,mod: Modifier) {
     val model=vm
-    val shape=RoundedCornerShape(23.dp)
-    Row(mod.clip(shape).background(Ink.copy(.56f)).border(1.dp,White.copy(.10f),shape).padding(3.dp)) {
+    val shape=RoundedCornerShape(20.dp)
+    Row(mod.clip(shape).background(Ink.copy(.56f)).border(1.dp,White.copy(.10f),shape).padding(2.dp)) {
         Source.entries.forEach { source ->
             val active=source==current
             val sc=source==Source.SC
             val brand=if(sc) Color(0xFFFF6319) else Color(0xFFFF3049)
-            val wash by animateColorAsState(if(active) brand.copy(.17f) else Color.Transparent,tween(220),label="service")
-            val rim by animateColorAsState(if(active) brand.copy(.53f) else Color.Transparent,tween(220),label="serviceRim")
-            Row(Modifier.weight(1f).heightIn(min=37.dp).clip(CircleShape)
+            val wash by animateColorAsState(if(active) brand.copy(.18f) else Color.Transparent,tween(200),label="service")
+            val rim by animateColorAsState(if(active) brand.copy(.54f) else Color.Transparent,tween(200),label="serviceRim")
+            Row(Modifier.weight(1f).heightIn(min=32.dp).clip(CircleShape)
                 .background(Brush.horizontalGradient(listOf(wash,wash.copy(alpha=wash.alpha*.46f))))
                 .border(1.dp,Brush.linearGradient(listOf(rim,rim.copy(alpha=rim.alpha*.27f),rim.copy(alpha=rim.alpha*.45f))),CircleShape)
                 .semantics { selected=active }.clickable(role=Role.Tab) { if(!active) model.find(source=source) }
-                .padding(horizontal=5.dp,vertical=5.dp),verticalAlignment=Alignment.CenterVertically,
+                .padding(horizontal=5.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.Center) {
                 Icon(painterResource(if(sc) R.drawable.ic_soundcloud else R.drawable.ic_youtube),null,
-                    Modifier.size(if(sc) 24.dp else 19.dp,17.dp),tint=if(active) brand else lerp(brand,White,.19f))
-                Spacer(Modifier.width(7.dp))
-                Label(if(sc) "SoundCloud" else "YouTube",14,if(active) White else Quiet,
+                    Modifier.size(if(sc) 22.dp else 18.dp,15.dp),tint=if(active) brand else lerp(brand,White,.22f))
+                Spacer(Modifier.width(6.dp))
+                Label(if(sc) "SoundCloud" else "YouTube",13,if(active) White else Quiet,
                     if(active) FontWeight.SemiBold else FontWeight.Medium)
             }
         }
@@ -230,40 +239,46 @@ import app.regalia.domain.*
 @Composable private fun KindTabs(chosen: Kind) {
     val model=vm
     val accent=Lilac
-    val edge=Edge
-    val light=look.lightStrength()
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact=maxWidth.value/LocalDensity.current.fontScale<338
-        Row(Modifier.fillMaxWidth().drawBehind { drawLine(edge,Offset(0f,size.height),Offset(size.width,size.height),1.dp.toPx()) },
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceEvenly) {
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(top=6.dp,bottom=2.dp)) {
+        val showIcons = maxWidth.value / LocalDensity.current.fontScale >= 400
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(5.dp)) {
             Kind.entries.forEach { kind ->
                 val active=kind==chosen
                 val fg by animateColorAsState(if(active) White else Quiet,tween(180),label="tab")
+                val fill by animateColorAsState(if(active) accent.copy(.18f) else White.copy(.045f),tween(180),label="tabFill")
+                val rim by animateColorAsState(if(active) accent.copy(.52f) else Edge,tween(180),label="tabRim")
                 val label=stringResource(when(kind) {
                     Kind.TRACK -> R.string.tracks
+                    Kind.ALBUM -> R.string.albums
                     Kind.ARTIST -> R.string.artists
                     Kind.PLAYLIST -> R.string.playlists
                 })
                 val icon=when(kind) {
                     Kind.TRACK -> Icons.Rounded.GraphicEq
+                    Kind.ALBUM -> Icons.Rounded.Album
                     Kind.ARTIST -> Icons.Outlined.Person
                     Kind.PLAYLIST -> Icons.AutoMirrored.Rounded.QueueMusic
                 }
-                Row(Modifier.weight(if(kind==Kind.PLAYLIST) 1.16f else 1f).heightIn(min=46.dp)
-                    .semantics { selected=active }.clickable(role=Role.Tab) { if(!active) model.find(kind=kind) }
-                    .drawBehind {
-                        if(active) {
-                            val r=size.width.coerceAtMost(128.dp.toPx())*.37f
-                            val mid=Offset(center.x,size.height)
-                            if(light>0) drawRect(Brush.radialGradient(listOf(accent.copy(.22f*light),Color.Transparent),mid,r))
-                            drawLine(accent,mid.copy(x=center.x-r*.77f),mid.copy(x=center.x+r*.77f),2.5.dp.toPx(),StrokeCap.Round)
-                        }
-                    }.padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
-                    if(!compact) {
-                        Icon(icon,null,Modifier.size(18.dp),tint=if(active) accent else fg)
-                        Spacer(Modifier.width(6.dp))
+                val tabWeight = when (kind) {
+                    Kind.PLAYLIST -> 1.18f
+                    Kind.ALBUM -> 1.06f
+                    Kind.ARTIST -> 1.04f
+                    Kind.TRACK -> 0.88f
+                }
+                Row(Modifier.weight(tabWeight).heightIn(min=32.dp)
+                    .clip(CircleShape)
+                    .background(fill)
+                    .border(1.dp,rim,CircleShape)
+                    .semantics { selected=active }
+                    .pressClick(.95f) { if(!active) model.find(kind=kind) }
+                    .padding(horizontal=5.dp,vertical=6.dp),
+                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
+                    if(showIcons) {
+                        Icon(icon,null,Modifier.size(15.dp),tint=if(active) accent else fg)
+                        Spacer(Modifier.width(4.dp))
                     }
-                    Label(label,if(compact) 13 else 14,fg,if(active) FontWeight.Bold else FontWeight.Medium,2)
+                    Label(label,if(showIcons) 12 else 11,fg,if(active) FontWeight.Bold else FontWeight.Medium,1)
                 }
             }
         }
@@ -273,17 +288,17 @@ import app.regalia.domain.*
 @Composable private fun RecentQueries(history: List<String>) {
     val model=vm
     val focus=LocalFocusManager.current
-    Column(Modifier.padding(bottom=12.dp)) {
+    Column(Modifier.padding(bottom=6.dp)) {
         Row(Modifier.padding(start=16.dp,end=12.dp).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Label(stringResource(R.string.recent_search),17,weight=FontWeight.Bold,modifier=Modifier.weight(1f))
+            Label(stringResource(R.string.recent_search),16,weight=FontWeight.Bold,modifier=Modifier.weight(1f))
             TextButton(onClick=model::clearSearch) { Label(stringResource(R.string.clear),13,Quiet,FontWeight.Medium) }
         }
         LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(horizontal=16.dp)) {
             items(history) { term ->
-                Row(Modifier.frost(20.dp).clickable { focus.clearFocus(); model.find(term,submit=true) }
-                    .padding(horizontal=12.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Outlined.History,null,Modifier.size(16.dp),tint=Quiet)
-                    Label(term,14,modifier=Modifier.padding(start=6.dp).widthIn(max=190.dp))
+                Row(Modifier.frost(18.dp).clickable { focus.clearFocus(); model.find(term,submit=true) }
+                    .padding(horizontal=11.dp,vertical=7.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.History,null,Modifier.size(15.dp),tint=Quiet)
+                    Label(term,13,modifier=Modifier.padding(start=6.dp).widthIn(max=180.dp))
                 }
             }
         }

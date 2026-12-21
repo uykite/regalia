@@ -179,4 +179,14 @@ class SearchRankingTest {
         assertTrue(matches(ytOrig, listOf(cleanFan)).isEmpty())
         assertEquals(listOf(cleanFan), looseYoutubeMatches(ytOrig, listOf(slowed, remix, wrongLen, cleanFan)))
     }
+
+    @Test fun cyrillicQueryMatchesLatinYoutubeArtistAndTracks() {
+        val kai = music.copy(id = "yt:kai1", title = "andy warhol", artist = "Kai Angel", musicCatalog = true)
+        val gladiator = official.copy(id = "yt:kai2", title = "Kai Angel - gladiator (Official Music Video)", artist = "kai angel")
+        val unrelated = official.copy(id = "yt:other", title = "Random song", artist = "Other Artist", plays = 50_000_000)
+        val ranked = rankTracks("кай ангел", listOf(unrelated, gladiator, kai))
+        assertEquals("yt:kai1", ranked.first().id)
+        assertTrue(hasGoodResult("кай ангел", ranked))
+        assertEquals("kay angel", transliterationQuery("кай ангел"))
+    }
 }

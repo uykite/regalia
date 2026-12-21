@@ -7,18 +7,30 @@ import androidx.media3.session.MediaSessionService
 import androidx.test.core.app.ApplicationProvider
 import app.regalia.playback.PlayerService
 import org.junit.rules.ExternalResource
+import org.junit.runner.Description
+import org.junit.runners.model.Statement
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ServiceController
+
+@Target(AnnotationTarget.FUNCTION)
+annotation class LiveNetwork
 
 /** Robolectric's default bindService supplies a null ComponentName and Binder.
  * Register the actual MediaSessionService binder before launching the activity. */
 class BindPlayer : ExternalResource() {
     private lateinit var service: ServiceController<PlayerService>
+    val playerService: PlayerService get() = service.get()
+    private var online = false
+    override fun apply(base: Statement, description: Description): Statement {
+        online = description.getAnnotation(LiveNetwork::class.java) != null &&
+            java.lang.Boolean.getBoolean("regalia.online")
+        return super.apply(base,description)
+    }
     override fun before() {
         val application = ApplicationProvider.getApplicationContext<Application>()
         val network=application.getSystemService(android.net.ConnectivityManager::class.java)
-        if(java.lang.Boolean.getBoolean("regalia.online")) {
+        if(online) {
             // Robolectric's default network lacks NET_CAPABILITY_INTERNET. HTTP still uses the real host.
             val caps=org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
             shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)

@@ -36,6 +36,8 @@ internal val Panel @Composable get() = MaterialTheme.colorScheme.surface
 internal val AccentDark @Composable get() = MaterialTheme.colorScheme.onPrimary
 internal val Pink @Composable get() = MaterialTheme.colorScheme.error
 internal val radius @Composable get() = look.corners.dp
+internal val thumbRadius @Composable get() = radius.coerceAtMost(10.dp)
+internal val cardRadius @Composable get() = radius.coerceAtMost(18.dp)
 internal fun String.rgb() = Color(android.graphics.Color.parseColor(this))
 internal fun Color.contrast() = if (luminance() > .19f) Color(0xFF090909) else Color.White
 

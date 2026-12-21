@@ -160,7 +160,13 @@ private fun DrawScope.drawContour(side: Float,colors: LightPair,time: Float,leve
                 shader.draw(native,center,length,colors,t,level,active,strength)
             } else drawContour(length,colors,t,level,strength)
         }
-        Box(Modifier.size(side).then(coverModifier).shadow(22.dp,shape).clip(shape).alpha(style.coverOpacity/100f)) {
+        val deckScale by animateFloatAsState(
+            if (playing) 1f else 0.93f,
+            if (style.motion) smoothSpring() else snap(),
+            label = "deckArtScale"
+        )
+        Box(Modifier.size(side).graphicsLayer { scaleX = deckScale; scaleY = deckScale }
+            .then(coverModifier).shadow(if(playing) 24.dp else 12.dp,shape).clip(shape).alpha(style.coverOpacity/100f)) {
             if(style.motion) androidx.compose.animation.Crossfade(song,Modifier.matchParentSize(),tween(315),label="sleeve") {
                 MixArtwork(it,Modifier.fillMaxSize())
             } else MixArtwork(song,Modifier.matchParentSize())

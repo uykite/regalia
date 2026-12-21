@@ -13,6 +13,7 @@ import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.regalia.data.*
+import app.regalia.data.Address
 import app.regalia.domain.Track
 import app.regalia.playback.AudioStore
 import kotlinx.coroutines.runBlocking
@@ -25,11 +26,85 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class OfflineAudioTest {
+    @Test fun cancellingAndReaddingADownloadKeepsTheNewRequest() {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        val db=Room.inMemoryDatabaseBuilder(ctx,MusicDb::class.java).build()
+        val library=LibraryStore(db)
+        val requests=CopyOnWriteArrayList<Call>()
+        val gates=List(2) { CountDownLatch(1) }
+        val http=OkHttpClient.Builder().addInterceptor { chain ->
+            val index=requests.size
+            requests.add(chain.call())
+            gates.getOrNull(index)?.await(8,TimeUnit.SECONDS)
+            throw IOException("test response")
+        }.build()
+        val keys=object:KeyStore { override var client="local"; override var fetched=System.currentTimeMillis() }
+        val store=AudioStore(ctx,http,library,Catalog(http,keys),Settings(ctx))
+        val track=Track("sc:30","Track","Artist","https://soundcloud.com/test/track")
+        fun pumpUntil(done: () -> Boolean) {
+            val deadline=System.nanoTime()+4_000_000_000L
+            while (!done() && System.nanoTime()<deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(done())
+        }
+        try {
+            store.enqueue(track)
+            pumpUntil { requests.size==1 }
+            store.remove(track.id)
+            store.enqueue(track)
+            pumpUntil { requests.size==2 }
+            gates[0].countDown()
+            pumpUntil { http.dispatcher.runningCallsCount()==1 }
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("The cancelled job cleared the replacement", track.id in store.progress.value)
+            assertTrue("The cancelled job retained its socket",requests[0].isCanceled())
+            assertFalse(requests[1].isCanceled())
+            store.remove(track.id)
+            assertTrue(requests[1].isCanceled())
+            assertFalse(track.id in store.progress.value)
+        } finally {
+            gates.forEach { it.countDown() }
+            store.manager.release()
+            db.close()
+        }
+    }
+
+    @Test fun missingOfflineRecordingFailsBeforeAnyHttpCall() {
+        val ctx=ApplicationProvider.getApplicationContext<Context>()
+        shadowOf(ctx.getSystemService(android.net.ConnectivityManager::class.java)).setActiveNetworkInfo(null)
+        val db=Room.inMemoryDatabaseBuilder(ctx,MusicDb::class.java).build()
+        val library=LibraryStore(db)
+        val calls=AtomicInteger()
+        val http=OkHttpClient.Builder().addInterceptor {
+            calls.incrementAndGet()
+            throw IOException("offline")
+        }.build()
+        val store=AudioStore(ctx,http,library,Catalog(http,AppModule.keys(ctx)),Settings(ctx))
+        val track=Track("sc:31","Track","Artist","https://soundcloud.com/test/track")
+        try {
+            val error=runBlocking { runCatching { store.address(track) }.exceptionOrNull() }
+            assertTrue(error is IOException)
+            assertEquals(0,calls.get())
+            val saved=Address(track.id,"https://audio.example/cached.mp3",false,1L)
+            runBlocking { library.dao.save(saved) }
+            assertEquals(saved,runBlocking { store.address(track) })
+            assertEquals(0,calls.get())
+        } finally {
+            store.manager.release()
+            db.close()
+        }
+    }
+
     @Test fun pinnedHlsSurvivesStreamCacheClear() {
         val ctx=ApplicationProvider.getApplicationContext<Context>()
         val db=Room.inMemoryDatabaseBuilder(ctx,MusicDb::class.java).build()

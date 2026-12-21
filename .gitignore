@@ -1,11 +1,36 @@
 /.gradle/
 /.kotlin/
 **/build/
-/local.properties
+local.properties
 /.idea/
 *.iml
+
+# Local signing keys, credentials and account exports
+key.properties
+keystore.properties
+signing.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+google-services.json
+cookies.txt
+cookies.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+
+# Distribute Android packages through GitHub Releases.
+*.apk
+*.aab
+*.apks
+*.idsig
 *.log
 *.hprof
 .DS_Store

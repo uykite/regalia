@@ -6,14 +6,21 @@ import androidx.room.Room
 import app.regalia.data.KeyStore
 import app.regalia.data.ExcerptDecoder
 import app.regalia.data.AndroidExcerptDecoder
+import app.regalia.data.AndroidSpotifyTokenRefresher
 import app.regalia.data.AndroidYoutubeJsSolver
 import app.regalia.data.AndroidYoutubeWebResolver
 import app.regalia.data.MusicDb
+import app.regalia.data.PrefsSpotifyAuth
 import app.regalia.data.PrefsYoutubeAuth
 import app.regalia.data.STREAM_IDENTITY_MIGRATION
+import app.regalia.data.WAVE_V3_MIGRATION
+import app.regalia.data.SpotifyAuth
+import app.regalia.data.SpotifyMatchCache
+import app.regalia.data.SpotifyTokenRefresher
 import app.regalia.data.YoutubeAuth
 import app.regalia.data.YoutubeJsSolver
 import app.regalia.data.YoutubeWebResolver
+import java.io.File
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -32,12 +39,21 @@ class RegaliaApp : Application()
 object AppModule {
     @Provides @Singleton fun database(@ApplicationContext context: Context): MusicDb =
         Room.databaseBuilder(context,MusicDb::class.java,"regalia.db")
-            .addMigrations(STREAM_IDENTITY_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION).build()
 
     @Provides @Singleton fun excerptDecoder(): ExcerptDecoder = AndroidExcerptDecoder
 
     @Provides @Singleton fun youtubeAuth(@ApplicationContext context: Context): YoutubeAuth =
         PrefsYoutubeAuth(context)
+
+    @Provides @Singleton fun spotifyAuth(@ApplicationContext context: Context): SpotifyAuth =
+        PrefsSpotifyAuth(context)
+
+    @Provides @Singleton fun spotifyTokenRefresher(@ApplicationContext context: Context): SpotifyTokenRefresher =
+        AndroidSpotifyTokenRefresher(context)
+
+    @Provides @Singleton fun spotifyMatchCache(@ApplicationContext context: Context): SpotifyMatchCache =
+        SpotifyMatchCache(File(context.filesDir, "spotify-matches.json"))
 
     @Provides @Singleton fun youtubeWebResolver(@ApplicationContext context: Context): YoutubeWebResolver =
         AndroidYoutubeWebResolver(context)

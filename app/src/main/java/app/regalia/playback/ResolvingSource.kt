@@ -5,33 +5,78 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.*
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.*
 import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import app.regalia.domain.Track
+import app.regalia.domain.webHost
+import app.regalia.data.Address
 import app.regalia.data.Recording
 import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+
+internal const val MAX_YT_RECOVERIES = 2
 
 // Keep the identity of the resolved audio on its queue item. Preloading the next song cannot
 // overwrite the active player's source, and we never expose an expiring stream URL to the UI.
-internal class QueueTag(val song: Track) {
+internal class QueueTag(
+    val song: Track,
+    val recovery: Boolean = false,
+    failedUrl: String? = null,
+    val attempts: Int = if (recovery) 1 else 0,
+    val failedUrls: List<String> = listOfNotNull(failedUrl)
+) {
     @Volatile var recording: Recording? = null
+    @Volatile var streamUrl: String? = failedUrl
 }
-internal fun Track.item() = MediaItem.Builder().setMediaId(id).setUri(url).setTag(QueueTag(this))
+internal fun Track.item(
+    recovery: Boolean = false,
+    failedUrl: String? = null,
+    attempts: Int = if (recovery) 1 else 0,
+    failedUrls: List<String> = listOfNotNull(failedUrl)
+) = MediaItem.Builder()
+    .setMediaId(id).setUri(url).setTag(QueueTag(this, recovery, failedUrl, attempts, failedUrls))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
         .setArtworkUri(art.takeIf { it.isNotBlank() }?.let(Uri::parse))
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build()).build()
 internal val MediaItem.queueTag: QueueTag? get() = localConfiguration?.tag as? QueueTag
 internal val MediaItem.song: Track? get() = queueTag?.song
 
+// A progressive retry may switch containers. Never append M4A bytes to a cached WebM prefix.
+// Pinned downloads (resolved == 0) retain the key used by DownloadRequest, including old ones.
+internal fun Address.playbackCacheKey(): String? {
+    val key = cacheKey() ?: return null
+    if (resolved == 0L || !webHost(url, "googlevideo.com")) return key
+    val itag = url.toHttpUrlOrNull()?.queryParameter("itag")?.toIntOrNull() ?: return null
+    return "yt-format:$key:$itag"
+}
+
+// Refresh an expired media URL instead of spending several retries on the same address.
+internal class StreamLoadPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val error = loadErrorInfo.exception as? HttpDataSource.HttpDataSourceException
+        if (error != null && webHost(error.dataSpec.uri.toString(), "googlevideo.com")) {
+            if (error is HttpDataSource.InvalidResponseCodeException &&
+                error.responseCode in setOf(403, 404, 410)) return C.TIME_UNSET
+            if (error.type == HttpDataSource.HttpDataSourceException.TYPE_OPEN &&
+                (error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                    error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) &&
+                loadErrorInfo.loadEventInfo.bytesLoaded == 0L) return C.TIME_UNSET
+        }
+        return super.getRetryDelayMsFor(loadErrorInfo)
+    }
+}
+
 /** Resolve on lazy preparation, when the item approaches the head of the queue.
  * ExoPlayer's outer MaskingMediaSource waits for the real child timeline. */
 internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Factory {
-    private val sources = DefaultMediaSourceFactory(store.data)
+    private val sources = DefaultMediaSourceFactory(store.data).setLoadErrorHandlingPolicy(StreamLoadPolicy())
     override fun getSupportedTypes() = sources.supportedTypes
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider) =
         apply { sources.setDrmSessionManagerProvider(provider) }
@@ -41,6 +86,7 @@ internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Fac
         private var job: Job? = null
         private var child: MediaSource? = null
         private var failure: IOException? = null
+        private var retry = item.queueTag?.recovery == true
         override fun getMediaItem() = item
         override fun prepareSourceInternal(transferListener: TransferListener?) {
             super.prepareSourceInternal(transferListener)
@@ -49,16 +95,24 @@ internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Fac
             job = CoroutineScope(dispatcher).launch {
                 try {
                     val song = item.song ?: throw IOException("Missing media metadata")
-                    val audio = store.address(song)
+                    val refresh = retry
+                    retry = false
+                    val audio = store.address(
+                        song, retry = refresh, failedUrl = item.queueTag?.streamUrl,
+                        failedUrls = item.queueTag?.failedUrls.orEmpty()
+                    )
+                    item.queueTag?.streamUrl = audio.url
                     item.queueTag?.recording=audio.details()
                     val playable = item.buildUpon().setUri(audio.url)
                         .setMimeType(if (audio.hls) MimeTypes.APPLICATION_M3U8 else null)
-                        .setCustomCacheKey(audio.cacheKey()).build()
+                        .setCustomCacheKey(audio.playbackCacheKey()).build()
                     val source = sources.createMediaSource(playable)
                     child = source
                     prepareChildSource(Unit,source)
                 } catch (e: Exception) {
-                    if (e !is CancellationException) failure = IOException("Unable to load recording",e)
+                    // A resolver's own timeout must reach Media3. Release cancels the entire job.
+                    currentCoroutineContext().ensureActive()
+                    failure = IOException("Unable to load recording",e)
                 }
             }
         }

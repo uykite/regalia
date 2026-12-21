@@ -91,7 +91,7 @@ internal val moods = listOf(
 @Composable internal fun MoodShelf() {
     val nav = actions
     Section(stringResource(R.string.moods))
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth()) {
         val side = look.shelf.dp
         LazyRow(horizontalArrangement=Arrangement.spacedBy(13.dp),contentPadding=PaddingValues(horizontal=20.dp)) {
             items(moods,key={ it.id }) { mood ->
@@ -113,19 +113,20 @@ internal val moods = listOf(
 @Composable internal fun ChartHeading(genre: String) {
     val model = vm
     var show by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start=20.dp,end=12.dp,top=25.dp,bottom=7.dp),
+    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=22.dp,bottom=9.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Label(stringResource(R.string.top_now),22,White,FontWeight.ExtraBold,modifier=Modifier.weight(1f))
+        Label(stringResource(R.string.top_now),20,White,FontWeight.ExtraBold,modifier=Modifier.weight(1f))
         Box {
-            Row(Modifier.clip(CircleShape).clickable { show=true }.padding(horizontal=6.dp,vertical=6.dp),
+            Row(Modifier.frost(20.dp).clickable { show=true }.padding(horizontal=12.dp,vertical=6.dp),
                 verticalAlignment=Alignment.CenterVertically) {
-                Label(stringResource(genres.first { it.first==genre }.second),13,Quiet,FontWeight.SemiBold)
-                Glyph(Icons.Rounded.KeyboardArrowDown,R.string.choose_genre,Quiet,18.dp,Modifier.padding(start=4.dp))
+                Label(stringResource(genres.first { it.first==genre }.second),12,White.copy(.90f),FontWeight.SemiBold)
+                Glyph(Icons.Rounded.KeyboardArrowDown,R.string.choose_genre,Quiet,17.dp,Modifier.padding(start=4.dp))
             }
-            DropdownMenu(expanded=show,onDismissRequest={ show=false },shape=RoundedCornerShape(19.dp),
+            DropdownMenu(expanded=show,onDismissRequest={ show=false },shape=RoundedCornerShape(18.dp),
                 containerColor=Panel) {
                 genres.forEach { (key,title) ->
-                    DropdownMenuItem(text={ Label(stringResource(title),15,if (key==genre) Lilac else White) },
+                    DropdownMenuItem(text={ Label(stringResource(title),14,if (key==genre) Lilac else White,
+                        if (key==genre) FontWeight.SemiBold else FontWeight.Normal) },
                         trailingIcon={ if (key==genre) Icon(Icons.Rounded.Check,null,tint=Lilac) },
                         onClick={ show=false; if (genre!=key) model.charts(key) })
                 }
@@ -151,6 +152,154 @@ internal val moods = listOf(
     }
 }
 
+@Composable internal fun CollectionHero(
+    title: String,
+    subtitle: String? = null,
+    songs: List<Track>,
+    accentOverride: Color? = null,
+    badgeId: Int = 0,
+    artist: app.regalia.domain.Hit? = null,
+    genreIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    genreColors: Pair<Color, Color>? = null,
+    playLabel: Int = R.string.play_all,
+    showDownload: Boolean = true,
+    onBack: (() -> Unit)? = null,
+    rightActions: @Composable RowScope.() -> Unit = {}
+) {
+    val nav = actions
+    val model = vm
+    val lead = songs.firstOrNull()
+    val pair = deckColors(lead)
+    val glowA = genreColors?.first ?: accentOverride ?: if (lead != null) pair.edge else Lilac
+    val glowB = genreColors?.second ?: if (lead != null) pair.opposite else lerp(Lilac, Color(0xFF6C5CE7), .5f)
+    val light = Ink.luminance() > .5f
+    val glowAlpha = if (light) .20f else .34f
+    val fadeInk = Ink
+
+    Box(Modifier.fillMaxWidth()) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            drawRect(
+                Brush.radialGradient(
+                    listOf(glowA.copy(glowAlpha), Color.Transparent),
+                    center = Offset(w * .25f, h * .18f),
+                    radius = w * .95f
+                )
+            )
+            drawRect(
+                Brush.radialGradient(
+                    listOf(glowB.copy(glowAlpha * .82f), Color.Transparent),
+                    center = Offset(w * .85f, h * .42f),
+                    radius = w * .85f
+                )
+            )
+            drawRect(Brush.verticalGradient(listOf(Color.Transparent, fadeInk.copy(.55f), fadeInk)))
+        }
+        Column(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(bottom = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                DeckButton(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back, size = 38.dp, shape = 13.dp) {
+                    onBack?.invoke() ?: nav.back()
+                }
+                Spacer(Modifier.weight(1f))
+                rightActions()
+            }
+            Spacer(Modifier.height(6.dp))
+            when {
+                artist != null && artist.art.isNotBlank() -> {
+                    Box(Modifier.size(136.dp).shadow(20.dp, CircleShape)) {
+                        Cover(artist.art, Modifier.matchParentSize(), 68.dp, artist.id)
+                        Box(Modifier.matchParentSize().border(1.5.dp,
+                            Brush.linearGradient(listOf(Color.White.copy(.42f), Color.White.copy(.08f), glowA.copy(.35f))),
+                            CircleShape))
+                    }
+                }
+                badgeId != 0 -> {
+                    CollectionBadge(badgeId, Modifier.size(104.dp).shadow(18.dp, RoundedCornerShape(26.dp)), 26.dp)
+                }
+                genreIcon != null && genreColors != null && lead == null -> {
+                    GenreIconBadgeHero(genreColors.first, genreColors.second, genreIcon, Modifier.size(120.dp))
+                }
+                else -> {
+                    val coverCorner = cardRadius.coerceAtMost(18.dp)
+                    Box(Modifier.size(156.dp).shadow(22.dp, RoundedCornerShape(coverCorner))) {
+                        MixArtwork(lead, Modifier.matchParentSize(), coverCorner)
+                        Box(Modifier.matchParentSize().border(1.dp,
+                            Brush.linearGradient(listOf(Color.White.copy(.36f), Color.White.copy(.06f), Color.White.copy(.18f))),
+                            RoundedCornerShape(coverCorner)))
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            if (artist != null) {
+                Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    ArtistIdentity(artist, title, large = true)
+                }
+            } else {
+                Text(
+                    title,
+                    fontFamily = uiFont,
+                    fontSize = 26.sp,
+                    lineHeight = 31.sp,
+                    letterSpacing = (-0.8).sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = White,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Label(
+                    subtitle,
+                    13,
+                    Quiet,
+                    FontWeight.Medium,
+                    lines = 1,
+                    modifier = Modifier.padding(top = 5.dp, start = 24.dp, end = 24.dp)
+                )
+            }
+            if (songs.isNotEmpty()) {
+                Row(
+                    Modifier.padding(top = 18.dp).horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Pill(stringResource(playLabel), true, Icons.Rounded.PlayArrow) { model.player.play(songs) }
+                    DeckButton(Icons.Rounded.Shuffle, R.string.shuffle, size = 40.dp) { model.player.play(songs.shuffled()) }
+                    if (showDownload) {
+                        Pill(stringResource(R.string.download_all), false, Icons.Rounded.Download) {
+                            nav.download(songs)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun GenreIconBadgeHero(primary: Color, secondary: Color, icon: androidx.compose.ui.graphics.vector.ImageVector, mod: Modifier) {
+    val light = Ink.luminance() > .5f
+    val shape = RoundedCornerShape(28.dp)
+    val base = if (light) lerp(Panel, primary, .14f) else lerp(Ink, primary, .22f)
+    Box(
+        mod.shadow(20.dp, shape).clip(shape)
+            .background(Brush.radialGradient(listOf(primary.copy(if (light) .28f else .42f), base)))
+            .border(1.5.dp, Brush.linearGradient(listOf(primary.copy(.65f), secondary.copy(.24f))), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, null, Modifier.fillMaxSize(.48f), tint = if (light) primary else lerp(primary, Color.White, .36f))
+    }
+}
+
 @Composable internal fun MoodDetail(id: String) {
     val mood = moods.firstOrNull { it.id==id }
         ?: genres.drop(1).firstOrNull { it.first==id }?.let { Mood(id,it.second,R.string.regalia_mix) }
@@ -160,27 +309,25 @@ internal val moods = listOf(
     val feed = mixFeed(id)
     val tracks = feed.items
     val title = stringResource(mood.title)
+    val visual = genreVisual(id)
     LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=LocalBottom.current + 15.dp)) {
         item {
-            Box(Modifier.fillMaxWidth().height(315.dp)) {
-                MixArtwork(tracks.firstOrNull(),Modifier.matchParentSize(),0.dp)
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                    0f to Ink.copy(.35f),.28f to Color.Transparent,1f to Ink)))
-                Row(Modifier.fillMaxWidth().statusBarsPadding().padding(13.dp),horizontalArrangement=Arrangement.SpaceBetween) {
-                    Action(Icons.AutoMirrored.Rounded.ArrowBack,R.string.back,modifier=Modifier.glass(26.dp,Ink.copy(.46f))) { nav.back() }
-                    if (tracks.isNotEmpty()) Action(Icons.Rounded.LibraryAdd,R.string.save_playlist,
-                        modifier=Modifier.glass(26.dp,Ink.copy(.46f))) { model.playlist(title,tracks) }
-                }
-                Column(Modifier.align(Alignment.BottomStart).padding(20.dp)) {
-                    Label(stringResource(mood.genre),14,White.copy(.82f),FontWeight.Bold)
-                    Label(title,34,White,FontWeight.ExtraBold)
-                    if (tracks.isNotEmpty()) Row(Modifier.padding(top=14.dp).horizontalScroll(rememberScrollState()),
-                        horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                        Pill(stringResource(R.string.play),true,Icons.Rounded.PlayArrow) { model.player.play(tracks) }
-                        Pill(stringResource(R.string.download_all),false,Icons.Rounded.Download) { nav.download(tracks) }
+            CollectionHero(
+                title = title,
+                subtitle = if (tracks.isNotEmpty()) stringResource(mood.genre) + " · " + stringResource(R.string.count, tracks.size)
+                else stringResource(mood.genre),
+                songs = tracks,
+                genreIcon = visual.icon,
+                genreColors = visual.primary to visual.secondary,
+                playLabel = R.string.play,
+                rightActions = {
+                    if (tracks.isNotEmpty()) {
+                        DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, size = 38.dp, shape = 13.dp) {
+                            model.playlist(title, tracks)
+                        }
                     }
                 }
-            }
+            )
         }
         when {
             feed.loading -> items(5) { Skeleton() }

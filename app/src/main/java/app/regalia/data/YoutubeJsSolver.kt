@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -37,6 +38,7 @@ interface YoutubeJsSolver {
         nChallenges: List<String> = emptyList(),
         sigChallenges: List<String> = emptyList()
     ): JsSolveResult
+    fun warmup(playerHash: String, playerJs: String) = Unit
 }
 
 object NoopYoutubeJsSolver : YoutubeJsSolver {
@@ -53,8 +55,7 @@ private fun JsonObject.str(key: String) = (get(key) as? JsonPrimitive)?.contentO
 internal fun parseEjsSolverOutput(rawJson: String, requestTypes: List<String>): JsSolveResult {
     val root = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull() ?: return JsSolveResult()
     if (root.str("type") != "result") {
-        val err = root.str("error").ifBlank { rawJson.take(200) }
-        runCatching { android.util.Log.w("RegaliaYT", "EJS top-level error: $err") }
+        runCatching { android.util.Log.w("RegaliaYT", "EJS top-level error") }
         return JsSolveResult()
     }
     val responses = root["responses"] as? JsonArray ?: return JsSolveResult()
@@ -64,7 +65,7 @@ internal fun parseEjsSolverOutput(rawJson: String, requestTypes: List<String>): 
         val obj = element as? JsonObject ?: return@forEachIndexed
         val kind = requestTypes.getOrNull(index) ?: return@forEachIndexed
         if (obj.str("type") != "result") {
-            runCatching { android.util.Log.w("RegaliaYT", "EJS $kind error: ${obj.str("error").take(200)}") }
+            runCatching { android.util.Log.w("RegaliaYT", "EJS $kind error") }
             return@forEachIndexed
         }
         val data = obj["data"] as? JsonObject ?: return@forEachIndexed
@@ -104,6 +105,10 @@ window.__solve = function() {
     var runner = (typeof jsc !== "undefined" && jsc.default) ? jsc.default : jsc;
     var input;
     if (window.__ytPreprocessed && window.__ytPlayerHash === hash) {
+      if (reqs.length === 0) {
+        RegaliaSolver.postResult(JSON.stringify({ type: "result", responses: [] }));
+        return;
+      }
       input = { type: "preprocessed", preprocessed_player: window.__ytPreprocessed, requests: reqs };
     } else {
       var player = RegaliaSolver.getPlayer();
@@ -165,6 +170,7 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
         val latch = CountDownLatch(1)
         readyLatch = latch
         readyOk = false
+        lastPreprocessedHash = ""
         val initError = arrayOfNulls<Throwable>(1)
         mainHandler.post {
             try {
@@ -184,14 +190,28 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
                     domStorageEnabled = false
                 }
                 view.webChromeClient = object : WebChromeClient() {
-                    override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
-                        if (msg != null && msg.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                            runCatching { android.util.Log.w("RegaliaYT", "EJS console error: ${msg.message()}") }
-                        }
-                        return true
-                    }
+                    override fun onConsoleMessage(msg: ConsoleMessage?) = true
                 }
                 view.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean = true
+
+                    @Deprecated("Deprecated in Java")
+                    override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean = true
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        readyOk = false
+                        lastPreprocessedHash = ""
+                        if (webView === view) webView = null
+                        runCatching { view?.destroy() }
+                        return true
+                    }
+
                     override fun shouldInterceptRequest(
                         view: WebView?,
                         request: WebResourceRequest?
@@ -237,6 +257,62 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
         return webView
     }
 
+    private fun runSolveLocked(
+        playerHash: String,
+        playerJs: String,
+        requestsJson: String,
+        types: List<String>,
+        timeoutSeconds: Long
+    ): Pair<String?, JsSolveResult> {
+        val view = ensureWebView() ?: return null to JsSolveResult()
+        val latch = CountDownLatch(1)
+        pendingHash = playerHash
+        pendingPlayer = if (lastPreprocessedHash == playerHash) "" else playerJs
+        pendingRequests = requestsJson
+        solveOutput = null
+        solveLatch = latch
+        try {
+            val script = "(function(){ if (typeof window.__solve === 'function') { window.__solve(); } " +
+                "else { RegaliaSolver.postResult(JSON.stringify({type:'error',error:'missing_solve'})); } })()"
+            mainHandler.post {
+                runCatching { view.evaluateJavascript(script, null) }.onFailure {
+                    solveOutput = """{"type":"error","error":"${it.message.orEmpty()}"}"""
+                    latch.countDown()
+                }
+            }
+            if (!latch.await(timeoutSeconds, TimeUnit.SECONDS)) {
+                runCatching { android.util.Log.w("RegaliaYT", "EJS solve timeout hash=$playerHash") }
+                return null to JsSolveResult()
+            }
+            val raw = solveOutput ?: return null to JsSolveResult()
+            val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+            if (root?.str("type") == "result") {
+                lastPreprocessedHash = playerHash
+            }
+            if (types.isEmpty()) return raw to JsSolveResult()
+            return raw to parseEjsSolverOutput(raw, types)
+        } finally {
+            pendingPlayer = ""
+        }
+    }
+
+    override fun warmup(playerHash: String, playerJs: String) {
+        if (Looper.myLooper() == Looper.getMainLooper()) return
+        if (playerHash.isBlank() || playerJs.isBlank() || lastPreprocessedHash == playerHash) return
+        if (!lock.tryLock()) return
+        try {
+            if (lastPreprocessedHash == playerHash) return
+            val (raw, _) = runSolveLocked(playerHash, playerJs, "[]", emptyList(), 12)
+            if (raw != null && raw.contains("missing_solve")) {
+                readyOk = false
+                lastPreprocessedHash = ""
+                runSolveLocked(playerHash, playerJs, "[]", emptyList(), 12)
+            }
+        } finally {
+            lock.unlock()
+        }
+    }
+
     override fun solve(
         playerHash: String,
         playerJs: String,
@@ -250,7 +326,6 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
         if (playerHash.isBlank() || (lastPreprocessedHash != playerHash && playerJs.isBlank())) return JsSolveResult()
 
         return lock.withLock {
-            val view = ensureWebView() ?: return@withLock JsSolveResult()
             val types = mutableListOf<String>()
             val requestsJson = buildJsonArray {
                 if (nClean.isNotEmpty()) {
@@ -269,32 +344,13 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
                 }
             }.toString()
 
-            val latch = CountDownLatch(1)
-            pendingHash = playerHash
-            pendingPlayer = if (lastPreprocessedHash == playerHash) "" else playerJs
-            pendingRequests = requestsJson
-            solveOutput = null
-            solveLatch = latch
-            try {
-                mainHandler.post {
-                    runCatching { view.evaluateJavascript("window.__solve()", null) }.onFailure {
-                        solveOutput = """{"type":"error","error":"${it.message.orEmpty()}"}"""
-                        latch.countDown()
-                    }
-                }
-                if (!latch.await(15, TimeUnit.SECONDS)) {
-                    runCatching { android.util.Log.w("RegaliaYT", "EJS solve timeout hash=$playerHash") }
-                    return@withLock JsSolveResult()
-                }
-                val raw = solveOutput ?: return@withLock JsSolveResult()
-                val parsed = parseEjsSolverOutput(raw, types)
-                if (parsed.n.isNotEmpty() || parsed.sig.isNotEmpty()) {
-                    lastPreprocessedHash = playerHash
-                }
-                parsed
-            } finally {
-                pendingPlayer = ""
+            val (raw, parsed) = runSolveLocked(playerHash, playerJs, requestsJson, types, 12)
+            if (raw != null && raw.contains("missing_solve")) {
+                readyOk = false
+                lastPreprocessedHash = ""
+                return@withLock runSolveLocked(playerHash, playerJs, requestsJson, types, 12).second
             }
+            parsed
         }
     }
 }

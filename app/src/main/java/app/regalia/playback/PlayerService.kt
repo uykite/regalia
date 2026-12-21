@@ -7,6 +7,7 @@ import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.os.SystemClock
 import androidx.media3.common.*
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
@@ -32,26 +33,74 @@ data class Now(val queue: List<Track> = emptyList(), val index: Int = 0, val pla
 data class Position(val elapsed: Long = 0, val duration: Long = 0, val remaining: Long? = null,
                     val endOfTrack: Boolean = false)
 
+// A late continuation can arrive after Media3 has already stopped at the end of the last item.
+internal fun Player.appendContinuation(items: List<MediaItem>) {
+    if (items.isEmpty()) return
+    val resumeAt = if (playbackState == Player.STATE_ENDED && playWhenReady) mediaItemCount else C.INDEX_UNSET
+    addMediaItems(items)
+    if (resumeAt != C.INDEX_UNSET) {
+        seekToDefaultPosition(resumeAt)
+        prepare()
+    }
+}
+
 @Singleton
 class Playback @Inject constructor() {
     val now = MutableStateFlow(Now())
     val position = MutableStateFlow(Position())
     val fxLimited = MutableStateFlow(false)
+    val waveActive = MutableStateFlow(false)
     val alerts = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     internal var service: PlayerService? = null
     private val player get() = service?.player
     private var waiting: (() -> Unit)? = null
+    internal var queueGeneration = 0L
+        private set
     internal fun connected() { waiting?.invoke(); waiting = null }
     fun play(tracks: List<Track>, index: Int = 0) {
         if (index !in tracks.indices) return
+        queueGeneration++
+        waveActive.value = false
         val p = player ?: run { waiting = { play(tracks,index) }; return }
-        p.setMediaItems(tracks.map(Track::item),index,0)
+        p.setMediaItems(tracks.map { it.item() },index,0)
         p.prepare()
         p.play()
+    }
+    fun playWave(tracks: List<Track>, index: Int = 0) {
+        if (index !in tracks.indices) return
+        queueGeneration++
+        waveActive.value = true
+        val p = player ?: run { waiting = { playWave(tracks,index) }; return }
+        p.setMediaItems(tracks.map { it.item() },index,0)
+        p.prepare()
+        p.play()
+    }
+    internal fun stopWave() {
+        if (!waveActive.value) return
+        queueGeneration++
+        waiting = null
+        waveActive.value = false
+        player?.run {
+            pause()
+            clearMediaItems()
+        }
+    }
+    fun replaceUpcoming(tracks: List<Track>) {
+        val p = player ?: return
+        val start = (p.currentMediaItemIndex + 1).coerceAtLeast(0)
+        if (start < p.mediaItemCount) {
+            p.removeMediaItems(start, p.mediaItemCount)
+        }
+        p.appendContinuation(tracks.map { it.item() })
+    }
+    fun append(tracks: List<Track>) {
+        val p = player ?: return
+        p.appendContinuation(tracks.map { it.item() })
     }
     fun chooseVersion(original: Track, recording: Track) {
         val p=player
         if (p==null || p.mediaItemCount==0) { play(listOf(recording)); return }
+        queueGeneration++
         val replace=p.currentMediaItem?.mediaId==original.id
         val slot=p.currentMediaItemIndex + if(replace) 0 else 1
         if (replace) p.replaceMediaItem(slot,recording.item()) else p.addMediaItem(slot,recording.item())
@@ -62,7 +111,11 @@ class Playback @Inject constructor() {
     fun toggle() {
         val p = player ?: return
         when {
-            p.playerError != null -> { p.prepare(); p.play() }
+            p.playerError != null -> {
+                val song = p.currentMediaItem?.song
+                if (song != null && service != null) service?.reload(song, p.currentPosition, manual = true)
+                else { p.prepare(); p.play() }
+            }
             p.playbackState == Player.STATE_ENDED -> { p.seekToDefaultPosition(); p.play() }
             p.playWhenReady -> p.pause()
             else -> p.play()
@@ -108,7 +161,6 @@ class PlayerService : MediaSessionService(), Player.Listener {
     private var atEnd = false
     private var played = false
     private var error: Int? = null
-    private var recovery = false
     private var radioJob: Job? = null
     private var radioSeed: String? = null
     private val effects = Effects()
@@ -120,8 +172,14 @@ class PlayerService : MediaSessionService(), Player.Listener {
             setSmallIcon(R.drawable.ic_regalia_small)
         })
         player = ExoPlayer.Builder(this,ResolvingFactory(audio))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                750, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+            ).build())
             .setAudioAttributes(AudioAttributes.DEFAULT,true).setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK).build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         player.addListener(this)
         val intent = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -149,7 +207,6 @@ class PlayerService : MediaSessionService(), Player.Listener {
         played = false
         applyRecordingRate(mediaItem)
         error = null
-        recovery = false
         radioJob?.cancel()
         radioSeed = null
         if (atEnd && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) timer(0)
@@ -170,39 +227,38 @@ class PlayerService : MediaSessionService(), Player.Listener {
         val song = current ?: return
         if (state != Player.STATE_READY) return
         applyRecordingRate(player.currentMediaItem)
-        if (song.sc && isPreview("",false,player.duration,song.duration) && !recovery) {
-            recovery = true
+        if (song.sc && isPreview("",false,player.duration,song.duration) && player.currentMediaItem?.queueTag?.recovery != true) {
             audio.useAlternate(song.id)
             reload(song,0L)
             return
         }
         publish()
     }
-    private fun reload(song: Track, position: Long) {
-        val resume = player.playWhenReady
+    internal fun reload(song: Track, position: Long, manual: Boolean = false) {
         val index = player.currentMediaItemIndex
-        player.pause()
-        scope.launch {
-            library.dao.forget(song.id)
-            if (current?.id != song.id || index != player.currentMediaItemIndex) return@launch
-            player.replaceMediaItem(index,song.item())
-            player.seekTo(index,position)
-            player.prepare()
-            player.playWhenReady = resume
-        }
+        val tag = player.currentMediaItem?.queueTag
+        val failedUrl = tag?.streamUrl
+        val allFailed = if (manual) listOfNotNull(failedUrl)
+        else (tag?.failedUrls.orEmpty() + listOfNotNull(failedUrl)).distinct()
+        val nextAttempts = if (manual) 1 else (tag?.attempts ?: 0) + 1
+        player.replaceMediaItem(
+            index,
+            song.item(recovery = true, failedUrl = failedUrl, attempts = nextAttempts, failedUrls = allFailed)
+        )
+        player.seekTo(index, position)
+        player.prepare()
+        if (manual) player.play()
     }
     override fun onPlayerError(failure: PlaybackException) {
-        val song = current ?: return
-        if (!recovery && audio.online() && failure.errorCode in listOf(
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
-                PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
-                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) {
-            recovery = true
-            if (!song.sc) audio.useAlternate(song.id)
+        val tag = player.currentMediaItem?.queueTag ?: return
+        val song = tag.song
+        if (tag.canRecover(failure.errorCode) && audio.online()) {
             reload(song,player.currentPosition)
         } else {
-            runCatching { android.util.Log.w("RegaliaYT", "Player error code=${failure.errorCode} song=${song.id}", failure) }
+            if (!song.sc && tag.streamUrl != null) {
+                scope.launch(Dispatchers.IO) { runCatching { library.dao.forget(song.id) } }
+            }
+            runCatching { android.util.Log.w("Regalia", "Player error code=${failure.errorCode}") }
             val causes = generateSequence<Throwable>(failure) { it.cause }.take(12).toList()
             val ytAccess = causes.filterIsInstance<YoutubeAccessException>().firstOrNull()
             val missing = causes.any { it is NoRecordingException }
@@ -222,6 +278,7 @@ class PlayerService : MediaSessionService(), Player.Listener {
     }
     private fun publish() {
         val list = (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).song }
+        if (list.isEmpty()) playback.waveActive.value = false
         val timeline=player.currentTimeline
         val next=buildList {
             var i=player.currentMediaItemIndex
@@ -267,20 +324,19 @@ class PlayerService : MediaSessionService(), Player.Listener {
             played = true
             scope.launch { library.played(song) }
         }
-        if (prefs.radio && !atEnd && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF &&
+        if (prefs.radio && !playback.waveActive.value && !atEnd && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF &&
             !player.hasNextMediaItem() && radioSeed != song.id && (player.playbackState == Player.STATE_ENDED ||
-                (player.isPlaying && duration > 0 && duration - elapsed < 20_000))) {
+                (player.isPlaying && duration > 0 && duration - elapsed < 20_000)) && audio.online()) {
             radioSeed = song.id
+            val generation = playback.queueGeneration
             radioJob = scope.launch {
                 val result = try { catalog.related(song) } catch (_: Exception) { return@launch }
-                if (!prefs.radio || current?.id != song.id || player.hasNextMediaItem() || atEnd) return@launch
+                ensureActive()
+                if (!prefs.radio || generation != playback.queueGeneration || playback.waveActive.value ||
+                    current?.id != song.id || player.hasNextMediaItem() || atEnd || !audio.online()) return@launch
                 val seen = playback.now.value.queue.map { it.id }.toSet()
-                val items = result.filter { it.id !in seen }.take(12).map(Track::item)
-                if (items.isEmpty()) return@launch
-                val ended = player.playbackState == Player.STATE_ENDED
-                val start = player.mediaItemCount
-                player.addMediaItems(items)
-                if (ended) { player.seekToDefaultPosition(start); player.prepare() }
+                val items = result.filter { it.id !in seen }.take(12).map { it.item() }
+                player.appendContinuation(items)
             }
         }
     }
@@ -291,9 +347,25 @@ class PlayerService : MediaSessionService(), Player.Listener {
         player.removeListener(this)
         session.release()
         player.release()
+        playback.waveActive.value = false
         playback.now.value = Now()
         playback.position.value = Position()
         super.onDestroy()
+    }
+}
+
+internal fun QueueTag.canRecover(code: Int): Boolean {
+    val allowed = if (song.sc) attempts == 0 && !recovery else attempts < MAX_YT_RECOVERIES
+    if (!allowed) return false
+    return when (code) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> true
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> !song.sc
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> !song.sc && streamUrl != null
+        else -> false
     }
 }
 

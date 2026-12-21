@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,31 +53,46 @@ import app.regalia.playback.Now
 @Composable internal fun StationTrack(item: Track,current: Boolean,playing: Boolean,click: () -> Unit) {
     val nav=actions
     val style=look
+    val corner=thumbRadius.coerceAtMost(9.dp)
     Row(Modifier.padding(bottom=6.dp).fillMaxWidth().frost(13.dp,current)
         .combinedClickable(onLongClick={ nav.overlay(Overlay.Menu(item)) },onClick=click)
         .padding(start=9.dp,end=12.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
         Box(contentAlignment=Alignment.Center) {
-            Cover(item,Modifier.size(if(style.compact) 36.dp else 43.dp),radius.coerceAtMost(9.dp))
-            if(current) Box(Modifier.matchParentSize().background(Color.Black.copy(.37f),RoundedCornerShape(radius.coerceAtMost(9.dp))),
+            Cover(item,Modifier.size(if(style.compact) 36.dp else 43.dp),corner)
+            Box(Modifier.size(if(style.compact) 36.dp else 43.dp).border(1.dp,White.copy(.10f),RoundedCornerShape(corner)))
+            if(current) Box(Modifier.matchParentSize().background(Color.Black.copy(.42f),RoundedCornerShape(corner)),
                 contentAlignment=Alignment.Center) {
                 Icon(if(playing) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,null,Modifier.size(19.dp),tint=Color.White)
             }
         }
         Column(Modifier.weight(1f).padding(horizontal=11.dp)) {
-            Label(item.title,14,White,FontWeight.SemiBold)
+            Label(item.title,14,if(current) Lilac else White,FontWeight.SemiBold)
             Label(item.artist,12,Quiet,modifier=Modifier.padding(top=2.dp))
         }
         if(current) Icon(Icons.Rounded.GraphicEq,null,Modifier.padding(end=8.dp).size(16.dp),tint=Lilac)
-        if(item.duration>0) Label(clock(item.duration),12,Quiet,FontWeight.Medium)
+        if(item.duration>0) Text(clock(item.duration),fontFamily=FontFamily.Monospace,fontSize=11.sp,
+            color=Quiet,fontWeight=FontWeight.Medium)
     }
 }
 
 @Composable internal fun Upcoming(now: Now,picks: List<Track>) {
     val nav=actions
     val model=vm
-    Row(Modifier.fillMaxWidth().height(47.dp),verticalAlignment=Alignment.CenterVertically) {
-        Label(stringResource(R.string.next_up),20,weight=FontWeight.Bold,modifier=Modifier.weight(1f))
-        if (now.track!=null) Action(Icons.AutoMirrored.Rounded.QueueMusic,R.string.queue,Quiet) { nav.overlay(Overlay.Queue) }
+    Row(Modifier.fillMaxWidth().padding(top=4.dp,bottom=10.dp),verticalAlignment=Alignment.CenterVertically) {
+        Label(stringResource(R.string.next_up),18,weight=FontWeight.Bold,modifier=Modifier.weight(1f))
+        if (now.track!=null) Row(
+            Modifier.frost(18.dp).clickable { nav.overlay(Overlay.Queue) }
+                .padding(horizontal=10.dp,vertical=5.dp),
+            verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic,null,Modifier.size(15.dp),tint=Lilac)
+            Label(stringResource(R.string.queue),12,White.copy(.90f),FontWeight.SemiBold)
+            if (now.queue.size > 1) {
+                Text(now.queue.size.toString(),fontFamily=FontFamily.Monospace,fontSize=11.sp,
+                    color=Lilac,fontWeight=FontWeight.Bold)
+            }
+        }
     }
     if(now.track!=null) now.nextIndices.forEach { i ->
         now.queue.getOrNull(i)?.let { track -> StationTrack(track,false,false) { model.player.jump(i) } }

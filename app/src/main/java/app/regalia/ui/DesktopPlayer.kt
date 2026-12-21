@@ -60,8 +60,8 @@ import androidx.compose.ui.semantics.*
                 Swap(song.title,Modifier.weight(1f,fill=false)) { title -> Text(title,fontFamily=uiFont,fontWeight=FontWeight.SemiBold,
                     fontSize=20.sp,letterSpacing=(-.48).sp,lineHeight=25.sp,maxLines=2,
                     overflow=TextOverflow.Ellipsis,color=White,textAlign=TextAlign.Center) }
-                Row(Modifier.widthIn(max=111.dp).horizontalScroll(rememberScrollState())) {
-                    buttons.filter { style.zone(it)==0 }.forEach { PlayerAction(it,song,now) }
+                Row(Modifier.widthIn(max=144.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    buttons.filter { style.zone(it)==0 }.forEach { PlayerAction(it,song,now, allowDislike = true) }
                 }
             }
             RecordingStatus(song,now)
@@ -72,7 +72,10 @@ import androidx.compose.ui.semantics.*
                     Box(Modifier.weight(1f),contentAlignment=if(id==1) Alignment.CenterEnd else Alignment.CenterStart) {
                         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             buttons.filter { style.zone(it)==id }.forEach { key ->
-                                Box(Modifier.size(40.dp).background(White.copy(.041f),CircleShape),contentAlignment=Alignment.Center) { PlayerAction(key,song,now) }
+                                Box(Modifier.size(40.dp).clip(CircleShape)
+                                    .background(White.copy(.055f))
+                                    .border(1.dp, White.copy(.10f), CircleShape),
+                                    contentAlignment=Alignment.Center) { PlayerAction(key,song,now) }
                             }
                         }
                     }
@@ -89,22 +92,25 @@ import androidx.compose.ui.semantics.*
             }
             Spacer(Modifier.height(16.dp))
             val tools=buttons.filter { style.zone(it)==3 }
-            if(tools.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(11.dp)) {
+            if(tools.isNotEmpty()) Row(Modifier.frost(28.dp).horizontalScroll(rememberScrollState())
+                .padding(horizontal=8.dp,vertical=6.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 tools.forEach { id ->
                     if(id=="eq") {
-                        Row(Modifier.height(39.dp).clip(CircleShape).background(Lilac.copy(.14f))
-                            .border(1.dp,Lilac.copy(.5f),CircleShape).clickable { nav.overlay(Overlay.Eq) }
-                            .padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.height(38.dp).clip(CircleShape).background(Lilac.copy(.16f))
+                            .border(1.dp,Lilac.copy(.48f),CircleShape).clickable { nav.overlay(Overlay.Eq) }
+                            .padding(horizontal=13.dp),verticalAlignment=Alignment.CenterVertically) {
                             Glyph(Icons.Rounded.GraphicEq,R.string.equalizer,Lilac,18.dp)
                             Label("EQ",13,Lilac,FontWeight.Bold,modifier=Modifier.padding(start=5.dp))
                         }
-                    } else Box(Modifier.size(40.dp).background(White.copy(.041f),CircleShape),contentAlignment=Alignment.Center) { PlayerAction(id,song,now) }
+                    } else Box(Modifier.size(38.dp).clip(CircleShape)
+                        .background(White.copy(.05f))
+                        .border(1.dp,White.copy(.09f),CircleShape),
+                        contentAlignment=Alignment.Center) { PlayerAction(id,song,now) }
                 }
             }
             if (now.upcoming.isNotEmpty()) {
                 Spacer(Modifier.height(gap))
-                HorizontalDivider(color=Edge)
                 Upcoming(now,emptyList())
             } else if ("queue" in buttons) {
                 Spacer(Modifier.height(gap))
@@ -131,10 +137,14 @@ import androidx.compose.ui.semantics.*
     val fg=Lilac
     val bg=White.copy(.24f)
     val color=lerp(Ink,Panel,.92f)
-    val shape=RoundedCornerShape(18.dp)
-    Column(Modifier.fillMaxWidth().then(gesture).clip(shape).background(Brush.linearGradient(listOf(
-        lerp(color,White,.048f).copy(d.miniOpacity/100f),color.copy(d.miniOpacity/100f))))
-        .border(1.dp,White.copy(.15f),shape).clickable { nav.expand(true) }
+    val shape=RoundedCornerShape(19.dp)
+    val light=Ink.luminance()>.5f
+    Column(Modifier.fillMaxWidth().then(gesture).shadow(if(light) 6.dp else 14.dp,shape)
+        .clip(shape).background(Brush.linearGradient(listOf(
+            lerp(color,White,if(light) .25f else .065f).copy(d.miniOpacity/100f),
+            color.copy(d.miniOpacity/100f))))
+        .border(1.dp,Brush.linearGradient(listOf(White.copy(.24f),White.copy(.08f),White.copy(.15f))),shape)
+        .clickable { nav.expand(true) }
         .padding(horizontal=11.dp).padding(top=7.dp,bottom=6.dp)) {
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
             Swap(song,Modifier.weight(1f),Alignment.CenterStart) { track ->

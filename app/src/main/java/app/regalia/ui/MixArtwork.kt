@@ -1,5 +1,9 @@
 package app.regalia.ui
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,9 +75,14 @@ internal fun Look.lightStrength() = if(artColors) glow/100f else 0f
 @Composable internal fun EdgeLighting(strong: Boolean) {
     val accent=Lilac
     val dark=Ink.luminance()<.42f
-    val intensity=look.lightStrength()*(if(dark) 1f else .50f)*
+    val targetIntensity=look.lightStrength()*(if(dark) 1f else .50f)*
         (if(look.walls.isEmpty()) 1f else .45f)*(if(strong) 1f else .62f)
-    if(intensity<=0) return
+    val intensity by animateFloatAsState(
+        targetValue = targetIntensity,
+        animationSpec = if (look.motion) tween(420, easing = FastOutSlowInEasing) else snap(),
+        label = "edgeLight"
+    )
+    if(intensity<=0.005f) return
     Canvas(Modifier.fillMaxSize()) {
         val w=size.width
         val spread=minOf(w,548.dp.toPx())

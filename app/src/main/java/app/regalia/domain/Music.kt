@@ -10,7 +10,7 @@ import kotlin.random.Random
 val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 enum class Source { SC, YT }
-enum class Kind { TRACK, ARTIST, PLAYLIST }
+enum class Kind { TRACK, ALBUM, ARTIST, PLAYLIST }
 
 @Serializable
 data class Track(
@@ -18,7 +18,8 @@ data class Track(
     val art: String = "", val duration: Long = 0, val wave: String = "",
     val preview: Boolean = false, val album: String = "",
     val isrc: String = "", val verified: Boolean = false, val musicCatalog: Boolean = false,
-    val uploader: String = "", val plays: Long = 0
+    val uploader: String = "", val plays: Long = 0,
+    val genre: String = "", val tags: List<String> = emptyList()
 ) {
     val sc get() = id.startsWith("sc:")
     fun validate() {
@@ -40,10 +41,10 @@ fun webHost(url: String, base: String): Boolean = runCatching {
 data class Hit(val id: String, val name: String, val by: String, val art: String,
                val url: String, val source: Source, val kind: Kind, val track: Track? = null,
                val verified: Boolean = false, val followers: Long = -1, val trackCount: Long = -1,
-               val musicArtist: Boolean = false, val artistId: String = "")
+               val musicArtist: Boolean = false, val artistId: String = "", val year: String = "")
 private val topicSuffix=Regex("""(?i)\s+[-–—]\s+(?:topic|тема)\s*$""")
 internal fun youtubeArtistName(name: String): String = name.trim().replace(topicSuffix,"").trim()
-data class CollectionPage(val title: String, val tracks: List<Track>)
+data class CollectionPage(val title: String, val tracks: List<Track>, val albums: List<Hit> = emptyList())
 data class Line(val time: Long, val words: String)
 data class Lyrics(val lines: List<Line> = emptyList(), val plain: String = "")
 

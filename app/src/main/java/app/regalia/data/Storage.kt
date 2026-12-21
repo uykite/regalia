@@ -58,6 +58,59 @@ val STREAM_IDENTITY_MIGRATION = object : Migration(1,2) {
 @Entity(tableName = "queries")
 data class QueryRow(@PrimaryKey val term: String, val stamp: Long)
 
+@Entity(tableName = "track_features")
+data class TrackFeaturesRow(
+    @PrimaryKey val id: String,
+    val moods: String,
+    val genre: String,
+    val tags: String,
+    val bpm: Int,
+    val energy: Float,
+    val analyzedAt: Long
+) {
+    fun toModel(): TrackFeatures = TrackFeatures(
+        trackId = id,
+        moods = runCatching { json.decodeFromString<List<String>>(moods) }.getOrDefault(emptyList()),
+        genre = genre,
+        tags = runCatching { json.decodeFromString<List<String>>(tags) }.getOrDefault(emptyList()),
+        bpm = bpm,
+        energy = energy,
+        analyzedAt = analyzedAt
+    )
+}
+
+@Entity(tableName = "wave_feedback")
+data class WaveFeedbackRow(
+    @PrimaryKey val trackId: String,
+    val artistKey: String,
+    val rating: Int,
+    val disliked: Boolean,
+    val updatedAt: Long,
+    val trackJson: String
+) {
+    fun toModel(): WaveFeedback = WaveFeedback(
+        trackId = trackId,
+        artistKey = artistKey,
+        rating = rating,
+        disliked = disliked,
+        updatedAt = updatedAt,
+        track = trackJson.takeIf { it.isNotBlank() }?.let {
+            runCatching { json.decodeFromString<Track>(it) }.getOrNull()
+        }
+    )
+}
+
+val WAVE_V3_MIGRATION = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `track_features` (`id` TEXT NOT NULL, `moods` TEXT NOT NULL, `genre` TEXT NOT NULL, `tags` TEXT NOT NULL, `bpm` INTEGER NOT NULL, `energy` REAL NOT NULL, `analyzedAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `wave_feedback` (`trackId` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `rating` INTEGER NOT NULL, `disliked` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `trackJson` TEXT NOT NULL, PRIMARY KEY(`trackId`))"""
+        )
+    }
+}
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM tracks") fun observe(): Flow<List<Row>>
@@ -76,9 +129,22 @@ interface LibraryDao {
     @Upsert suspend fun save(query: QueryRow)
     @Query("DELETE FROM queries") suspend fun clearQueries()
     @Query("DELETE FROM queries WHERE term NOT IN (SELECT term FROM queries ORDER BY stamp DESC LIMIT 16)") suspend fun trim()
+    @Query("SELECT * FROM track_features") fun observeFeatures(): Flow<List<TrackFeaturesRow>>
+    @Query("SELECT * FROM track_features WHERE id=:id") suspend fun feature(id: String): TrackFeaturesRow?
+    @Upsert suspend fun saveFeature(row: TrackFeaturesRow)
+    @Query("SELECT * FROM wave_feedback ORDER BY updatedAt DESC") fun observeFeedback(): Flow<List<WaveFeedbackRow>>
+    @Query("SELECT * FROM wave_feedback ORDER BY updatedAt DESC") suspend fun feedbackSnapshot(): List<WaveFeedbackRow>
+    @Query("SELECT * FROM wave_feedback WHERE trackId=:id") suspend fun feedback(id: String): WaveFeedbackRow?
+    @Upsert suspend fun saveFeedback(row: WaveFeedbackRow)
+    @Query("DELETE FROM wave_feedback WHERE trackId=:trackId") suspend fun removeFeedback(trackId: String)
+    @Query("DELETE FROM wave_feedback WHERE disliked = 1") suspend fun clearDislikes()
+    @Query("DELETE FROM wave_feedback") suspend fun clearAllFeedback()
 }
 
-@Database(entities = [Row::class, MixRow::class, Address::class, QueryRow::class], version = 2)
+@Database(
+    entities = [Row::class, MixRow::class, Address::class, QueryRow::class, TrackFeaturesRow::class, WaveFeedbackRow::class],
+    version = 3
+)
 abstract class MusicDb : RoomDatabase() { abstract fun dao(): LibraryDao }
 
 data class Library(val rows: List<LibraryTrack> = emptyList(), val mixes: List<Mix> = emptyList(),
@@ -96,6 +162,12 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     val library = combine(dao.observe(), dao.observeMixes()) { rows, lists ->
         Library(rows.map { it.item() },lists.map { it.read() }, rows.filter { it.downloaded }.map { it.id }.toSet())
     }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val features: Flow<Map<String, TrackFeatures>> = dao.observeFeatures()
+        .map { rows -> rows.associate { it.id to it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val waveFeedback: Flow<List<WaveFeedback>> = dao.observeFeedback()
+        .map { rows -> rows.map { it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
     private suspend fun row(track: Track): Row {
         val content = json.encodeToString(track)
@@ -103,8 +175,70 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     }
     suspend fun like(track: Track) = db.withTransaction {
         val item = row(track)
-        dao.save(item.copy(liked = if (item.liked == 0L) System.currentTimeMillis() else 0))
+        val nowLiked = item.liked == 0L
+        dao.save(item.copy(liked = if (nowLiked) System.currentTimeMillis() else 0))
+        if (nowLiked) {
+            dao.saveFeedback(
+                WaveFeedbackRow(
+                    trackId = track.id,
+                    artistKey = mainArtist(track.artist),
+                    rating = 2,
+                    disliked = false,
+                    updatedAt = System.currentTimeMillis(),
+                    trackJson = json.encodeToString(track)
+                )
+            )
+        } else {
+            dao.removeFeedback(track.id)
+        }
     }
+    suspend fun setLiked(track: Track, liked: Boolean) = db.withTransaction {
+        val item = row(track)
+        dao.save(item.copy(liked = if (liked) item.liked.takeIf { it > 0L } ?: System.currentTimeMillis() else 0L))
+    }
+    suspend fun saveFeatures(features: TrackFeatures) = db.withTransaction {
+        dao.saveFeature(
+            TrackFeaturesRow(
+                id = features.trackId,
+                moods = json.encodeToString(features.moods),
+                genre = features.genre,
+                tags = json.encodeToString(features.tags),
+                bpm = features.bpm,
+                energy = features.energy,
+                analyzedAt = features.analyzedAt
+            )
+        )
+    }
+    suspend fun recordWaveFeedback(track: Track, rating: Int, disliked: Boolean) = db.withTransaction {
+        // A skip or a completed play can arrive after a button press, even in a later session.
+        if (!disliked && rating in -1..1) {
+            val existing = dao.feedback(track.id)
+            if (existing != null && (existing.disliked || existing.rating >= 2)) return@withTransaction
+        }
+        val now = System.currentTimeMillis()
+        dao.saveFeedback(
+            WaveFeedbackRow(
+                trackId = track.id,
+                artistKey = mainArtist(track.artist),
+                rating = rating,
+                disliked = disliked,
+                updatedAt = now,
+                trackJson = json.encodeToString(track)
+            )
+        )
+        if (disliked) {
+            val existing = dao.row(track.id)
+            if (existing != null && existing.liked > 0L) {
+                dao.save(existing.copy(liked = 0L))
+            }
+        } else if (rating >= 2) {
+            val item = row(track)
+            dao.save(item.copy(liked = item.liked.takeIf { it > 0L } ?: now))
+        }
+    }
+    suspend fun unDislike(trackId: String) = db.withTransaction { dao.removeFeedback(trackId) }
+    suspend fun clearDislikes() = db.withTransaction { dao.clearDislikes() }
+    suspend fun resetWaveTaste() = db.withTransaction { dao.clearAllFeedback() }
     suspend fun played(track: Track) = db.withTransaction {
         val item = row(track)
         dao.save(item.copy(plays = item.plays + 1, lastPlay = System.currentTimeMillis()))
@@ -133,6 +267,24 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     suspend fun add(id: String, track: Track) = db.withTransaction {
         dao.save(row(track))
         change(id) { it.copy(tracks = (it.tracks + track.id).distinct()) }
+    }
+    suspend fun likeImported(track: Track, likedAt: Long) = db.withTransaction {
+        val item = row(track)
+        val ts = likedAt.coerceAtLeast(1L)
+        dao.save(item.copy(liked = maxOf(item.liked, ts)))
+    }
+    suspend fun ensurePlaylist(id: String, name: String) = db.withTransaction {
+        if (dao.mix(id) == null) {
+            dao.save(MixRow(id, name.trim().ifBlank { "Spotify" }, "[]"))
+        }
+    }
+    suspend fun appendToPlaylist(id: String, name: String, track: Track) = db.withTransaction {
+        dao.save(row(track))
+        val existing = dao.mix(id)?.read()
+        val targetName = existing?.name?.takeIf { it.isNotBlank() } ?: name.trim().ifBlank { "Spotify" }
+        val entries = existing?.tracks.orEmpty()
+        val updated = if (track.id in entries) entries else entries + track.id
+        dao.save(MixRow(id, targetName, json.encodeToString(updated)))
     }
     suspend fun export(): String = db.withTransaction {
         val lists = dao.mixes().map { it.read() }

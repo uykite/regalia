@@ -1,7 +1,6 @@
 package app.regalia.data
 
 import android.content.Context
-import android.webkit.CookieManager
 import java.security.MessageDigest
 
 interface YoutubeAuth {
@@ -64,10 +63,17 @@ class PrefsYoutubeAuth(context: Context) : YoutubeAuth {
 
     override fun clear() {
         prefs.edit().remove("cookie").apply()
-        runCatching {
-            val cm = CookieManager.getInstance()
-            cm.removeAllCookies(null)
-            cm.flush()
-        }
+        clearDomainCookies(
+            listOf(
+                "www.youtube.com",
+                "music.youtube.com",
+                "m.youtube.com",
+                "youtube.com",
+                ".youtube.com",
+                "accounts.google.com",
+                "google.com",
+                ".google.com"
+            )
+        )
     }
 }

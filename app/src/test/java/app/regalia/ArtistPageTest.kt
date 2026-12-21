@@ -15,6 +15,8 @@ import app.regalia.ui.MusicViewModel
 import app.regalia.ui.Regalia
 import app.regalia.ui.SearchState
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -59,6 +61,91 @@ class ArtistPageTest {
         ui.onNodeWithText("5 треков").assertIsDisplayed()
     }
 
+    private fun useCatalog(client: OkHttpClient): MusicViewModel {
+        val keys=object:KeyStore { override var client="local"; override var fetched=System.currentTimeMillis() }
+        return ui.runOnIdle {
+            val baseModel=ViewModelProvider(ui.activity)[MusicViewModel::class.java]
+            val service=checkNotNull(baseModel.player.service)
+            val provider=ViewModelProvider(ui.activity,object: ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T: ViewModel> create(modelClass: Class<T>): T {
+                    val testCatalog = Catalog(client, keys)
+                    return MusicViewModel(ui.activity.applicationContext, testCatalog, service.library,
+                        service.settings, service.audio, service.playback, baseModel.spotify,
+                        app.regalia.data.TrackAnalyzer(client, testCatalog, service.library)) as T
+                }
+            })
+            provider["artist-test",MusicViewModel::class.java].also { testModel ->
+                testModel.search.value=SearchState("2holis",Source.SC,Kind.ARTIST,listOf(artist))
+                ui.activity.setContent { Regalia(testModel) }
+            }
+        }
+    }
+
+    private fun openArtist(client: OkHttpClient): MusicViewModel {
+        val model=useCatalog(client)
+        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNodeWithText("2hollis").performClick()
+        awaitResponse(model)
+        return model
+    }
+
+    @Test fun clearingYoutubeSearchDuringDebounceSendsNoRequests() {
+        val request=CountDownLatch(1)
+        val model=useCatalog(OkHttpClient.Builder().addInterceptor {
+            request.countDown()
+            throw IOException("offline")
+        }.build())
+        ui.runOnIdle {
+            listOf("t","te","tes","test","").forEach { model.find(it,Source.YT,Kind.TRACK) }
+        }
+        assertFalse(request.await(550,TimeUnit.MILLISECONDS))
+        assertTrue(model.search.value.query.isEmpty())
+        assertFalse(model.search.value.loading)
+    }
+
+    @Test fun artistWithOnlyAlbumsStillOpensAndBackRestoresIt() {
+        val client=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            val rows = when (request.url.encodedPath) {
+                "/users/42/tracks" -> ""
+                "/users/42/albums" -> """{"id":42,"title":"White Tiger","permalink_url":"https://soundcloud.com/2hollis/sets/white-tiger"}"""
+                else -> throw IOException("offline")
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"collection":[$rows]}""".toResponseBody()).build()
+        }.build()
+        val model=openArtist(client)
+        ui.onNodeWithText("Популярные треки").assertDoesNotExist()
+        ui.onNodeWithText("White Tiger").performScrollTo().performClick()
+        awaitResponse(model)
+        assertEquals(Kind.ALBUM, model.remote.value?.hit?.kind)
+        ui.onNodeWithContentDescription("Назад").performClick()
+        ui.onNodeWithText("White Tiger").performScrollTo().assertIsDisplayed()
+        assertEquals(artist, model.remote.value?.hit)
+        assertFalse(model.canPopRemote())
+    }
+
+    @Test fun returningToAnInterruptedPageRestartsItsRequest() {
+        val client=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            val rows = if (request.url.encodedPath == "/users/42/tracks")
+                """{"id":123,"title":"Track","permalink_url":"https://soundcloud.com/2hollis/track"}""" else ""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"collection":[$rows]}""".toResponseBody()).build()
+        }.build()
+        val model=openArtist(client)
+        ui.runOnIdle {
+            model.open(artist)
+            model.open(artist.copy(id="other"), push=true)
+            assertTrue(model.popRemote())
+        }
+        awaitResponse(model)
+        assertEquals(artist, model.remote.value?.hit)
+        ui.onNodeWithText("Track").assertIsDisplayed()
+        assertFalse(model.canPopRemote())
+    }
+
     @Test fun retryOpensTheSameArtistAndBackPreservesResults() {
         val available=AtomicBoolean(false)
         val client=OkHttpClient.Builder().addInterceptor { chain ->
@@ -69,23 +156,7 @@ class ArtistPageTest {
             Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                 .body("""{"collection":[$row]}""".toResponseBody()).build()
         }.build()
-        val keys=object:KeyStore { override var client="local"; override var fetched=System.currentTimeMillis() }
-        val model=ui.runOnIdle {
-            val service=checkNotNull(ViewModelProvider(ui.activity)[MusicViewModel::class.java].player.service)
-            val provider=ViewModelProvider(ui.activity,object: ViewModelProvider.Factory {
-                @Suppress("UNCHECKED_CAST")
-                override fun <T: ViewModel> create(modelClass: Class<T>): T =
-                    MusicViewModel(ui.activity.applicationContext,Catalog(client,keys),service.library,
-                        service.settings,service.audio,service.playback) as T
-            })
-            provider["artist-test",MusicViewModel::class.java].also { testModel ->
-                testModel.search.value=SearchState("2holis",Source.SC,Kind.ARTIST,listOf(artist))
-                ui.activity.setContent { Regalia(testModel) }
-            }
-        }
-        ui.onNodeWithContentDescription("Поиск").performClick()
-        ui.onNodeWithText("2hollis").performClick()
-        awaitResponse(model)
+        val model=openArtist(client)
         assertNotNull(model.remote.value?.issue)
         available.set(true)
         ui.onNodeWithText("Повторить").performClick()

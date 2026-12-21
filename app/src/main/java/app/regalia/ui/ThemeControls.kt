@@ -17,6 +17,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import app.regalia.R
@@ -25,15 +28,27 @@ import coil.compose.AsyncImage
 import kotlin.math.roundToInt
 
 @Composable internal fun PanelGroup(title: Int, icon: ImageVector, body: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().glass(16.dp,lerp(Ink,Panel,.38f)).padding(bottom=6.dp)) {
-        Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
-            Box(Modifier.size(33.dp).background(White.copy(.065f),RoundedCornerShape(10.dp)),contentAlignment=Alignment.Center) {
-                Icon(icon,null,Modifier.size(19.dp),tint=White.copy(.82f))
-            }
-            Label(stringResource(title),16,White,FontWeight.SemiBold,2,Modifier.weight(1f).padding(start=12.dp))
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 7.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, null, Modifier.size(14.dp), tint = Quiet.copy(0.82f))
+            Text(
+                stringResource(title),
+                fontFamily = uiFont,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Quiet.copy(0.86f),
+                letterSpacing = 0.15.sp,
+                maxLines = 2
+            )
         }
-        HorizontalDivider(color=Edge)
-        body()
+        Column(
+            Modifier.fillMaxWidth().frost(18.dp, base = lerp(Ink, Panel, .55f)).padding(vertical = 4.dp),
+            content = body
+        )
     }
 }
 
@@ -42,23 +57,22 @@ import kotlin.math.roundToInt
 }
 
 @Composable internal fun ToggleRow(text: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { change(!checked) }.padding(horizontal=16.dp,vertical=3.dp),
+    Row(Modifier.fillMaxWidth().clickable { change(!checked) }.padding(horizontal=16.dp,vertical=11.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Label(text,15,lines=2,modifier=Modifier.weight(1f).padding(end=8.dp))
-        Switch(checked,change,colors=SwitchDefaults.colors(checkedThumbColor=Lilac.contrast(),
-            checkedTrackColor=Lilac,uncheckedTrackColor=Panel,uncheckedBorderColor=Quiet.copy(.4f),uncheckedThumbColor=Quiet))
+        Label(text,15,lines=2,modifier=Modifier.weight(1f).padding(end=12.dp))
+        GlassSwitch(checked,change)
     }
 }
 
 @Composable internal fun TuneRow(label: Int, value: Int, range: IntRange, unit: String="%", update: (Int) -> Unit) {
-    Column(Modifier.padding(horizontal=16.dp).padding(top=14.dp)) {
+    Column(Modifier.padding(horizontal=16.dp).padding(top=12.dp,bottom=4.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
-            Label(stringResource(label),15,lines=2,modifier=Modifier.weight(1f))
-            Label("$value$unit",14,White,FontWeight.SemiBold)
+            Label(stringResource(label),14,White,FontWeight.Medium,lines=2,modifier=Modifier.weight(1f))
+            Text("$value$unit",fontFamily=FontFamily.Monospace,fontSize=12.sp,color=Lilac,fontWeight=FontWeight.Bold)
         }
-        Slider(value.toFloat(),{ update(it.roundToInt()) },valueRange=range.first.toFloat()..range.last.toFloat(),
-            steps=if(range.last-range.first<=8) range.last-range.first-1 else 0,
-            colors=SliderDefaults.colors(inactiveTrackColor=White.copy(.13f)))
+        Spacer(Modifier.height(2.dp))
+        GlassSlider(value.toFloat(),{ update(it.roundToInt()) },valueRange=range.first.toFloat()..range.last.toFloat(),
+            steps=if(range.last-range.first<=8) range.last-range.first-1 else 0)
     }
 }
 
@@ -226,32 +240,51 @@ import kotlin.math.roundToInt
     val color=if(hex.length==6) ("#"+hex).rgb() else initial.rgb()
     val shades = listOf("FF5500","1ED760","FF365F","FF85C2","BE67FF","7AA2FF","08CEE0","F8C955",
         "FFFFFF","B3B3B3","56565C","292929","121212","09090C","000000")
-    AlertDialog(onDismissRequest=cancel,title={ Label(stringResource(title),20,weight=FontWeight.Bold) },
-        text={
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                    shades.forEach { swatch ->
-                        Box(Modifier.size(33.dp).clip(CircleShape).background(("#"+swatch).rgb()).border(1.dp,Edge,CircleShape)
-                            .clickable { hex=swatch })
-                    }
-                }
-                Row(Modifier.padding(vertical=15.dp),verticalAlignment=Alignment.CenterVertically) {
-                    Box(Modifier.size(54.dp).background(color,RoundedCornerShape(15.dp)).border(1.dp,Edge,RoundedCornerShape(15.dp)))
-                    OutlinedTextField(hex,{ text -> hex=text.uppercase().filter { it in "0123456789ABCDEF" }.take(6) },
-                        Modifier.weight(1f).padding(start=14.dp),label={ Text("HEX") },prefix={ Text("#") },singleLine=true)
-                }
-                listOf("R","G","B").forEachIndexed { i,channel ->
-                    val components=listOf(color.red,color.green,color.blue).map { (it*255).roundToInt() }.toMutableList()
-                    Row(verticalAlignment=Alignment.CenterVertically) {
-                        Label(channel,14,weight=FontWeight.Bold,modifier=Modifier.width(21.dp))
-                        Slider(components[i].toFloat(),{ value ->
-                            components[i]=value.roundToInt()
-                            hex=components.joinToString("") { it.toString(16).padStart(2,'0') }.uppercase()
-                        },Modifier.weight(1f),valueRange=0f..255f)
-                        Label(components[i].toString(),13,modifier=Modifier.width(36.dp).padding(start=6.dp))
-                    }
+    GlassDialog(
+        title = stringResource(title),
+        onDismiss = cancel,
+        confirmLabel = stringResource(R.string.apply_palette),
+        confirmEnabled = hex.length == 6,
+        onConfirm = { done("#" + hex) }
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+                shades.forEach { swatch ->
+                    Box(Modifier.size(32.dp).clip(CircleShape).background(("#"+swatch).rgb())
+                        .border(if(hex==swatch) 2.dp else 1.dp,if(hex==swatch) White else Edge,CircleShape)
+                        .clickable { hex=swatch })
                 }
             }
-        },confirmButton={ TextButton({ done("#"+hex) },enabled=hex.length==6) { Text(stringResource(R.string.apply_palette)) } },
-        dismissButton={ TextButton(cancel) { Text(stringResource(R.string.cancel)) } })
+            Row(Modifier.padding(vertical=14.dp),verticalAlignment=Alignment.CenterVertically) {
+                Box(Modifier.size(48.dp).background(color,RoundedCornerShape(14.dp)).border(1.dp,White.copy(.22f),RoundedCornerShape(14.dp)))
+                Row(
+                    Modifier.weight(1f).padding(start=12.dp).frost(14.dp,base=Ink.copy(.5f))
+                        .padding(horizontal=14.dp,vertical=12.dp),
+                    verticalAlignment=Alignment.CenterVertically
+                ) {
+                    Text("#",fontFamily=FontFamily.Monospace,fontSize=15.sp,color=Quiet,fontWeight=FontWeight.Bold)
+                    BasicTextField(
+                        hex,
+                        { text -> hex = text.uppercase().filter { it in "0123456789ABCDEF" }.take(6) },
+                        singleLine = true,
+                        textStyle = TextStyle(color = White, fontFamily = FontFamily.Monospace, fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+                        cursorBrush = SolidColor(Lilac),
+                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                    )
+                }
+            }
+            listOf("R","G","B").forEachIndexed { i,channel ->
+                val components=listOf(color.red,color.green,color.blue).map { (it*255).roundToInt() }.toMutableList()
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text(channel,fontFamily=FontFamily.Monospace,fontSize=13.sp,color=White,fontWeight=FontWeight.Bold,modifier=Modifier.width(20.dp))
+                    GlassSlider(components[i].toFloat(),{ value ->
+                        components[i]=value.roundToInt()
+                        hex=components.joinToString("") { it.toString(16).padStart(2,'0') }.uppercase()
+                    },Modifier.weight(1f),valueRange=0f..255f)
+                    Text(components[i].toString(),fontFamily=FontFamily.Monospace,fontSize=12.sp,color=Quiet,
+                        modifier=Modifier.width(34.dp).padding(start=6.dp))
+                }
+            }
+        }
+    }
 }

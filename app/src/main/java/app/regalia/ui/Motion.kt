@@ -16,11 +16,16 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 
+internal val EmphasizedEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
+internal fun <T> smoothSpring() = spring<T>(dampingRatio = 0.84f, stiffness = 360f)
+internal fun <T> bouncySpring() = spring<T>(dampingRatio = 0.56f, stiffness = 460f)
+internal fun <T> snappySpring() = spring<T>(dampingRatio = 0.78f, stiffness = 520f)
+
 @Composable internal fun Modifier.pressScale(source: MutableInteractionSource,amount: Float=.91f): Modifier {
     if (!look.motion) return this
     val down by source.collectIsPressedAsState()
     val scale = animateFloatAsState(if(down) amount else 1f,
-        if(down) tween(78) else spring(dampingRatio=.61f,stiffness=480f),label="press")
+        if(down) tween(72, easing = EmphasizedEasing) else spring(dampingRatio=.55f,stiffness=500f),label="press")
     return graphicsLayer { scaleX=scale.value; scaleY=scale.value }
 }
 
@@ -36,9 +41,9 @@ import kotlin.math.abs
         return
     }
     AnimatedContent(value,mod,contentAlignment=center,transitionSpec={
-        (fadeIn(tween(190,55))+slideInVertically(tween(285,easing=FastOutSlowInEasing)) { it/4 })
-            .togetherWith(fadeOut(tween(120))+slideOutVertically(tween(165)) { -it/5 })
-            .using(SizeTransform(clip=false) { _,_ -> tween(220) })
+        (fadeIn(tween(200, 40, easing = EmphasizedEasing))+slideInVertically(tween(290, easing = EmphasizedEasing)) { it/3 })
+            .togetherWith(fadeOut(tween(130))+slideOutVertically(tween(180, easing = EmphasizedEasing)) { -it/4 })
+            .using(SizeTransform(clip=false) { _,_ -> spring(dampingRatio = 0.86f, stiffness = 420f) })
     },label="track") { content(it) }
 }
 
@@ -97,6 +102,6 @@ import kotlin.math.abs
     if (!look.motion) {
         if(show) content()
     } else AnimatedVisibility(show,
-        enter=expandVertically(tween(270,easing=FastOutSlowInEasing))+fadeIn(tween(190,40)),
-        exit=shrinkVertically(tween(205))+fadeOut(tween(125))) { content() }
+        enter=expandVertically(tween(280, easing = EmphasizedEasing))+fadeIn(tween(200, 35, easing = EmphasizedEasing)),
+        exit=shrinkVertically(tween(210, easing = EmphasizedEasing))+fadeOut(tween(130))) { content() }
 }

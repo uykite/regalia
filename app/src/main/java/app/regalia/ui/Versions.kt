@@ -16,8 +16,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
 import app.regalia.domain.*
@@ -32,13 +34,18 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
     val nav=actions
     val current=now.recording ?: song
     val label=stringResource(R.string.choose_version)
-    Row(Modifier.heightIn(min=36.dp).frost(21.dp).semantics { contentDescription=label }
+    val brandTint=if(current.sc) Color(0xFFFF6319) else Color(0xFFFF3049)
+    Row(Modifier.heightIn(min=34.dp).frost(20.dp).semantics { contentDescription=label }
         .pressClick(.96f) { nav.overlay(Overlay.Versions(song)) }.padding(horizontal=12.dp,vertical=6.dp),
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
-        Icon(if(current.sc) Icons.Rounded.Cloud else Icons.Rounded.SmartDisplay,null,Modifier.size(17.dp),tint=Lilac)
+        Icon(if(current.sc) Icons.Rounded.Cloud else Icons.Rounded.SmartDisplay,null,Modifier.size(16.dp),tint=brandTint)
         Label(current.service(),12,White,FontWeight.SemiBold)
-        if(now.acoustic) Icon(Icons.Rounded.GraphicEq,stringResource(R.string.audio_verified),Modifier.size(15.dp),tint=Lilac)
-        Icon(Icons.Rounded.ExpandMore,null,Modifier.size(16.dp),tint=Quiet)
+        if(now.acoustic) {
+            val verifiedLabel=stringResource(R.string.audio_verified)
+            Box(Modifier.size(6.dp).background(Lilac,CircleShape)
+                .semantics { contentDescription=verifiedLabel })
+        }
+        Icon(Icons.Rounded.ExpandMore,null,Modifier.size(15.dp),tint=Quiet)
     }
 }
 
@@ -91,42 +98,43 @@ private data class VersionsPage(val results: List<Track> = emptyList(),val faile
     }
     val close={ nav.overlay(null) }
     Column(Modifier.fillMaxWidth().padding(horizontal=19.dp).testTag("recordings-sheet")) {
-        Label(stringResource(R.string.recording_options),23,White,FontWeight.Bold)
-        Spacer(Modifier.height(13.dp))
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-            Cover(song,Modifier.size(57.dp),12.dp)
-            Column(Modifier.weight(1f).padding(horizontal=13.dp)) {
-                Label(song.title,17,White,FontWeight.Bold,2)
-                Label(song.artist+" · "+song.service(),13,Quiet)
+        Label(stringResource(R.string.recording_options),22,White,FontWeight.Bold)
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth().frost(16.dp).padding(11.dp),verticalAlignment=Alignment.CenterVertically) {
+            Cover(song,Modifier.size(52.dp),thumbRadius)
+            Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
+                Label(song.title,16,White,FontWeight.Bold,2)
+                Label(song.artist+" · "+song.service(),12,Quiet,modifier=Modifier.padding(top=2.dp))
             }
-            Label(clock(song.duration),14,Quiet,FontWeight.SemiBold)
+            Text(clock(song.duration),fontFamily=FontFamily.Monospace,fontSize=12.sp,color=Quiet,fontWeight=FontWeight.SemiBold)
         }
         if(actual!=null) {
-            Label(stringResource(R.string.recording_now)+" · "+actual.service(),12,Lilac,
-                FontWeight.SemiBold,modifier=Modifier.padding(top=14.dp))
-            Label(actual.artist+" — "+actual.title,14,White,FontWeight.Medium,2)
-            if(now.acoustic) {
-                Label(stringResource(R.string.audio_verified),12,Quiet,lines=2,modifier=Modifier.padding(top=4.dp))
-                if(abs(now.matchedSpeed-1f)>.005f) {
-                    Label(stringResource(R.string.adjusted_rate,clock(actual.duration),now.matchedSpeed),12,Quiet,lines=2)
-                    TextButton(onClick={ model.player.chooseVersion(song,actual); close() }) {
-                        Label(stringResource(R.string.play_unadjusted),13,Lilac,FontWeight.SemiBold)
+            Column(Modifier.fillMaxWidth().padding(top=10.dp).frost(14.dp,selected=true).padding(12.dp)) {
+                Label(stringResource(R.string.recording_now)+" · "+actual.service(),11,Lilac,FontWeight.Bold)
+                Label(actual.artist+" — "+actual.title,14,White,FontWeight.SemiBold,2,modifier=Modifier.padding(top=3.dp))
+                if(now.acoustic) {
+                    Label(stringResource(R.string.audio_verified),12,Quiet,lines=2,modifier=Modifier.padding(top=4.dp))
+                    if(abs(now.matchedSpeed-1f)>.005f) {
+                        Label(stringResource(R.string.adjusted_rate,clock(actual.duration),now.matchedSpeed),12,Quiet,lines=2)
+                        TextButton(onClick={ model.player.chooseVersion(song,actual); close() }) {
+                            Label(stringResource(R.string.play_unadjusted),13,Lilac,FontWeight.SemiBold)
+                        }
                     }
                 }
             }
         }
-        HorizontalDivider(Modifier.padding(vertical=15.dp),color=Edge)
+        Spacer(Modifier.height(14.dp))
         LazyColumn(Modifier.fillMaxWidth().heightIn(max=450.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp),contentPadding=PaddingValues(bottom=10.dp)) {
             items(options,key=Track::id) { other ->
                 val differs=abs(other.duration-song.duration)>7000 && song.duration>0
                 val correct=matches(song,listOf(other)).isNotEmpty()
-                Row(Modifier.fillMaxWidth().testTag("version-"+other.id).frost(16.dp)
+                Row(Modifier.fillMaxWidth().testTag("version-"+other.id).frost(15.dp)
                     .pressClick(.975f) { model.player.chooseVersion(song,other); close() }.padding(10.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     Box(Modifier.size(45.dp),contentAlignment=Alignment.Center) {
-                        Cover(other,Modifier.matchParentSize(),10.dp)
-                        Box(Modifier.size(28.dp).background(Color.Black.copy(.7f),CircleShape),contentAlignment=Alignment.Center) {
+                        Cover(other,Modifier.matchParentSize(),thumbRadius.coerceAtMost(9.dp))
+                        Box(Modifier.size(28.dp).background(Color.Black.copy(.65f),CircleShape),contentAlignment=Alignment.Center) {
                             Icon(Icons.Rounded.PlayArrow,null,Modifier.size(18.dp),tint=Color.White)
                         }
                     }
@@ -134,9 +142,9 @@ private data class VersionsPage(val results: List<Track> = emptyList(),val faile
                         Label(other.title,14,White,FontWeight.SemiBold,2)
                         Label(other.uploader.takeIf { name -> name.any(Char::isLetterOrDigit) }.orEmpty().ifBlank { other.artist }+" · "+other.service(),12,Quiet,lines=2)
                         if(differs || correct) Label(stringResource(if(differs) R.string.version_difference else R.string.original_recording),
-                            11,if(differs) Quiet else Lilac,lines=2,modifier=Modifier.padding(top=3.dp))
+                            11,if(differs) Quiet else Lilac,FontWeight.Medium,lines=2,modifier=Modifier.padding(top=3.dp))
                     }
-                    Label(clock(other.duration),13,White,FontWeight.SemiBold)
+                    Text(clock(other.duration),fontFamily=FontFamily.Monospace,fontSize=12.sp,color=White,fontWeight=FontWeight.SemiBold)
                 }
             }
             if(options.isEmpty() && pages.size==Source.entries.size && pages.values.none { it.failed }) item {

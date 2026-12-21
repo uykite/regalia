@@ -29,19 +29,50 @@ data class Feed(val genre: String = "all-music", val items: List<Track> = emptyL
 data class SearchState(val query: String = "", val source: Source = Source.SC, val kind: Kind = Kind.TRACK,
                        val hits: List<Hit> = emptyList(), val loading: Boolean = false, val issue: Int? = null)
 data class RemoteState(val hit: Hit, val items: List<Track> = emptyList(),
-                       val loading: Boolean = true, val issue: Int? = null, val title: String = hit.displayTitle())
+                       val loading: Boolean = true, val issue: Int? = null, val title: String = hit.displayTitle(),
+                       val albums: List<Hit> = emptyList())
 data class Words(val lyrics: Lyrics? = null, val error: Boolean = false)
+data class SpotifyOverviewState(
+    val loading: Boolean = false,
+    val profile: SpotifyProfile? = null,
+    val items: List<SpotifyPlaylistSummary> = emptyList(),
+    val error: Int? = null,
+    val authExpired: Boolean = false
+)
+
+@kotlinx.serialization.Serializable
+private data class CachedDaily(val daySeed: Long, val fingerprint: String, val tracks: List<Track>)
+
+private fun Library.playableDownloads(feedback: List<WaveFeedback>, hideLiked: Boolean = false): List<Track> {
+    val blocked = feedback.filter { it.disliked }
+    val ids = blocked.mapTo(mutableSetOf()) { it.trackId }
+    val keys = blocked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
+    if (hideLiked) likes.mapTo(keys, ::canonicalTrackKey)
+    return downloads.mapNotNull(byId::get)
+        .filterNot { it.id in ids || canonicalTrackKey(it) in keys }
+        .distinctBy(::canonicalTrackKey)
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class MusicViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val catalog: Catalog, private val store: LibraryStore,
-    val settings: Settings, val audio: AudioStore, val player: Playback
+    val settings: Settings, val audio: AudioStore, val player: Playback,
+    val spotify: SpotifyImportManager,
+    val analyzer: TrackAnalyzer
 ) : ViewModel() {
     private val scope get() = viewModelScope
     private fun <T> Flow<T>.state(initial: T) = stateIn(scope,SharingStarted.Eagerly,initial)
     val library = store.library.state(Library())
+    val trackFeatures = store.features.state(emptyMap())
+    val analyzingLikes = analyzer.analyzing
+    val waveFeedback = store.waveFeedback.state(emptyList())
+    val dislikedTracks = waveFeedback.map { list ->
+        list.filter { it.disliked }.mapNotNull { it.track }
+    }.state(emptyList())
+    val waveActive = player.waveActive
+    val waveState = MutableStateFlow(WaveUiState())
     val prefs = settings.prefs.state(Prefs())
     val look = settings.look.state(initialLook)
     val themes = settings.themes.state(emptyList())
@@ -63,23 +94,68 @@ class MusicViewModel @Inject constructor(
     val cache = MutableStateFlow(0L)
     val words = MutableStateFlow(Words())
     val youtubeSignedIn = MutableStateFlow(catalog.youtubeSignedIn)
+    val spotifyState = spotify.state
+    val spotifySignedIn = spotify.signedIn
+    val spotifyProfile = spotify.profileName
+    val spotifyOverview = MutableStateFlow(SpotifyOverviewState())
+    private var spotifyOverviewJob: Job? = null
     suspend fun waveformFor(song: Track): List<Float> = try { catalog.wave(song) }
         catch (e: Exception) { currentCoroutineContext().ensureActive(); waveform(emptyList(),song.id) }
     val wave = player.now.map { it.track }.distinctUntilChanged().transformLatest { song ->
         emit(emptyList<Float>())
         if (song!=null) emit(waveformFor(song))
     }.state(emptyList())
-    val similar = library.map { lib -> lib.likes.filter(Track::sc).take(3) }.distinctUntilChanged().mapLatest { seeds ->
+    private val dailySalt = MutableStateFlow(0)
+    private val dailySeedSemaphore = Semaphore(4)
+    fun refreshDaily() { dailySalt.value += 1 }
+
+    val similar = combine(
+        library.map { it.likes }.distinctUntilChanged(),
+        waveFeedback.map { list -> list.filter { it.disliked } }.distinctUntilChanged(),
+        audio.connected
+    ) { likes, disliked, online -> Triple(likes, disliked, online) }.mapLatest { (likes, disliked, online) ->
+        if (!online) return@mapLatest emptyList()
+        val daySeed = LocalDate.now().toEpochDay() * 31L
+        val seeds = SmartWaveEngine.selectDailySeeds(
+            likes = likes,
+            feedback = waveFeedback.value,
+            features = trackFeatures.value,
+            daySeed = daySeed,
+            count = 6
+        )
+        if (seeds.isEmpty()) return@mapLatest emptyList()
+        val excludedIds = disliked.mapTo(mutableSetOf()) { it.trackId }
+        val excludedKeys = disliked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
+        seeds.mapTo(excludedIds) { it.first.id }
+        seeds.mapTo(excludedKeys) { canonicalTrackKey(it.first) }
         coroutineScope {
-            seeds.map { async { runCatching { catalog.related(it) }.getOrDefault(emptyList()).take(6) } }
-                .awaitAll().flatten().distinctBy(Track::id).filterNot { it in seeds }
+            seeds.map { (seed, _) ->
+                async {
+                    dailySeedSemaphore.withPermit {
+                        runCatching { catalog.relatedHybrid(seed) }.getOrDefault(emptyList()).take(8)
+                    }
+                }
+            }.awaitAll().flatten()
+                .filter { isEligibleWaveTrack(it) && it.id !in excludedIds && canonicalTrackKey(it) !in excludedKeys }
+                .distinctBy(::canonicalTrackKey)
         }
     }.state(emptyList())
     private var searchJob: Job? = null
+    private var youtubeWarmupJob: Job? = null
+    private var searchSubmit = CompletableDeferred<Unit>()
     private var feedJob: Job? = null
     private var remoteJob: Job? = null
+    private val remoteStack = mutableListOf<RemoteState>()
     private var lyricJob: Job? = null
     private var lyricId: String? = null
+    private var waveJob: Job? = null
+    private var waveReplenishJob: Job? = null
+    private var waveNoticeJob: Job? = null
+    private val wavePlayedKeys = mutableSetOf<String>()
+    private val waveExplicitlyRated = mutableSetOf<String>()
+    private var trackedWaveTrack: Track? = null
+    private var trackedMaxElapsed = 0L
+    private var trackedDuration = 0L
     private val controller = MediaController.Builder(context,SessionToken(context,
         ComponentName(context,PlayerService::class.java))).buildAsync()
 
@@ -89,15 +165,168 @@ class MusicViewModel @Inject constructor(
         scope.launch { player.alerts.collect { notify(it) } }
         scope.launch { audio.failures.collect { notify(R.string.download_failed) } }
         scope.launch {
-            combine(allChart,similar,library) { chart,related,lib ->
-                val saved = lib.downloads.mapNotNull(lib.byId::get)
-                val seed = LocalDate.now().toEpochDay()
-                val pool = (related + chart).distinctBy { it.id }.filterNot { it.preview }
-                if (!audio.online() && saved.isNotEmpty()) saved.shuffled(kotlin.random.Random(seed))
-                else pool.shuffled(kotlin.random.Random(seed)).take(25).ifEmpty { saved }
-            }.collect { daily.value = it }
+            data class DailyTrigger(val fingerprint: String, val downloads: Set<String>, val disliked: Set<String>,
+                                    val salt: Int, val chartReady: Boolean, val online: Boolean)
+            combine(
+                library.combine(audio.connected) { lib, online ->
+                    val top = lib.likes.take(5).joinToString(",") { it.id }
+                    Triple("${lib.likes.size}|$top", if (online) emptySet() else lib.downloads, online)
+                }.distinctUntilChanged(),
+                waveFeedback.map { list -> list.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId } }.distinctUntilChanged(),
+                dailySalt,
+                allChart.map { it.isNotEmpty() }.distinctUntilChanged()
+            ) { (fp, downloads, online), disliked, salt, chartReady ->
+                DailyTrigger(fp, downloads, disliked, salt, chartReady, online)
+            }.collectLatest { trigger ->
+                val daySeed = LocalDate.now().toEpochDay() * 31L + trigger.salt
+                val lib = library.value
+                val fb = waveFeedback.value
+                if (!trigger.online) {
+                    // A cached catalogue contains metadata only. Only completed downloads are playable offline.
+                    daily.value = lib.playableDownloads(fb).shuffled(kotlin.random.Random(daySeed))
+                    return@collectLatest
+                }
+                val file = File(context.cacheDir, "daily-v2.json")
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching { json.decodeFromString<CachedDaily>(file.readText()) }.getOrNull()
+                }
+                val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
+                val dislikedKeys = fb.filter { it.disliked }.mapNotNull { it.track?.let(::canonicalTrackKey) }.toSet()
+
+                if (cached != null && cached.daySeed == daySeed && cached.fingerprint == trigger.fingerprint && cached.tracks.isNotEmpty()) {
+                    val filtered = cached.tracks.filterNot { it.id in dislikedIds || canonicalTrackKey(it) in dislikedKeys }
+                    if (filtered.isNotEmpty()) {
+                        daily.value = filtered
+                        return@collectLatest
+                    }
+                }
+
+                val feats = trackFeatures.value
+                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val seeds = SmartWaveEngine.selectDailySeeds(
+                    likes = lib.likes,
+                    feedback = fb,
+                    features = feats,
+                    daySeed = daySeed,
+                    count = 6
+                )
+
+                val (simCandidates, expCandidates) = if (seeds.isEmpty()) {
+                    emptyList<WaveCandidate>() to emptyList<WaveCandidate>()
+                } else supervisorScope {
+                    val simJobs = seeds.map { (seed, weight) ->
+                        async {
+                            dailySeedSemaphore.withPermit {
+                                runCatching { catalog.relatedHybrid(seed) }.getOrDefault(emptyList())
+                                    .map { WaveCandidate(track = it, seedTrack = seed, seedWeight = weight) }
+                            }
+                        }
+                    }
+                    val topGenres = profile.genreAffinity.entries
+                        .sortedByDescending { it.value }
+                        .take(2)
+                        .mapTo(mutableSetOf()) { it.key }
+                    val expJob = async {
+                        runCatching { catalog.explorationTracks(topGenres, mood = null) }.getOrDefault(emptyList())
+                            .map { WaveCandidate(track = it, seedWeight = 0.9, fromExploration = true) }
+                    }
+                    val sims = simJobs.awaitAll().flatten()
+                    val exps = expJob.await()
+                    sims to exps
+                }
+
+                val built = SmartWaveEngine.buildDailyMix(
+                    similarCandidates = simCandidates,
+                    explorationCandidates = expCandidates,
+                    likes = lib.likes,
+                    profile = profile,
+                    features = feats,
+                    fallbackChart = allChart.value,
+                    daySeed = daySeed,
+                    count = 25
+                )
+
+                if (built.isNotEmpty()) {
+                    daily.value = built
+                    if (lib.likes.isNotEmpty() || built.size >= 10) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                file.writeText(json.encodeToString(CachedDaily(daySeed, trigger.fingerprint, built)))
+                            }
+                        }
+                    }
+                } else {
+                    daily.value = lib.playableDownloads(fb).shuffled(kotlin.random.Random(daySeed))
+                }
+            }
         }
         charts()
+        scope.launch {
+            audio.connected.drop(1).collect { online ->
+                if (online) {
+                    if (feed.value.items.isEmpty() || feed.value.issue != null) charts()
+                    mixFeeds.filterValues { it.value.issue == R.string.offline }.keys.forEach { openMood(it, retry = true) }
+                } else {
+                    youtubeWarmupJob?.cancel()
+                }
+            }
+        }
+        if (catalog.youtubeSignedIn) warmYoutube()
+        // Background mood/genre analysis for liked songs (Spotify-style filters)
+        scope.launch {
+            audio.connected.collectLatest { online ->
+                if (online) library.map { it.likes }.distinctUntilChanged().conflate().collect { likes ->
+                    if (likes.isNotEmpty()) analyzer.analyzeMissing(likes)
+                }
+            }
+        }
+        // Track implicit Wave signals (quick skip / completion) & seamless infinite queue replenishment
+        scope.launch {
+            player.position.collect { pos ->
+                if (!player.waveActive.value) return@collect
+                val current = player.now.value.track ?: return@collect
+                if (current.id == trackedWaveTrack?.id) {
+                    if (pos.elapsed > trackedMaxElapsed) trackedMaxElapsed = pos.elapsed
+                    if (pos.duration > 0) trackedDuration = pos.duration
+                }
+            }
+        }
+        scope.launch {
+            player.now.collect { now ->
+                if (!player.waveActive.value) {
+                    trackedWaveTrack = null
+                    trackedMaxElapsed = 0L
+                    trackedDuration = 0L
+                    return@collect
+                }
+                val current = now.track
+                val prev = trackedWaveTrack
+                if (prev != null && prev.id != current?.id) {
+                    if (prev.id !in waveExplicitlyRated) {
+                        val dur = trackedDuration.takeIf { it > 0 } ?: prev.duration
+                        val elapsed = trackedMaxElapsed
+                        when {
+                            elapsed in 1_500L..14_999L && dur > 45_000L -> {
+                                scope.launch { store.recordWaveFeedback(prev, rating = -1, disliked = false) }
+                            }
+                            (dur > 0 && elapsed >= dur * 0.70) || elapsed >= 90_000L -> {
+                                scope.launch { store.recordWaveFeedback(prev, rating = 1, disliked = false) }
+                            }
+                        }
+                    }
+                    trackedMaxElapsed = 0L
+                    trackedDuration = 0L
+                }
+                if (current != null) {
+                    trackedWaveTrack = current
+                    wavePlayedKeys.add(canonicalTrackKey(current))
+                    val remaining = now.queue.size - 1 - now.index
+                    if (remaining <= 4 && !waveState.value.loading && waveReplenishJob?.isActive != true) {
+                        replenishWave()
+                    }
+                }
+            }
+        }
     }
     override fun onCleared() { MediaController.releaseFuture(controller) }
     fun notify(res: Int) { messages.tryEmit(res) }
@@ -135,9 +364,18 @@ class MusicViewModel @Inject constructor(
 
     fun playDaily() {
         if (dailyPending.value) { playDailyJob?.cancel(); dailyPending.value=false; return }
+        if (!audio.online()) {
+            val saved = library.value.playableDownloads(waveFeedback.value)
+            val order = daily.value.mapIndexed { i, t -> t.id to i }.toMap()
+            val available = saved.sortedBy { order[it.id] ?: Int.MAX_VALUE }
+            daily.value = available
+            if (available.isEmpty()) notify(R.string.offline) else player.play(available)
+            return
+        }
         val picks = daily.value
         if (picks.isNotEmpty()) { player.play(picks); return }
         dailyPending.value = true
+        val generation = player.queueGeneration
         playDailyJob = scope.launch {
             try {
                 if (feed.value.issue != null) charts("all-music")
@@ -145,7 +383,9 @@ class MusicViewModel @Inject constructor(
                     combine(daily,feed) { songs,state -> songs to state.issue }
                         .first { (songs,issue) -> songs.isNotEmpty() || issue != null }.first
                 }
-                if (ready.isNullOrEmpty()) notify(problem()) else player.play(ready)
+                if (generation == player.queueGeneration) {
+                    if (ready.isNullOrEmpty()) notify(problem()) else player.play(ready)
+                }
             } finally { dailyPending.value=false }
         }
     }
@@ -202,23 +442,44 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    private fun warmYoutube() {
+        if (!audio.online() || youtubeWarmupJob?.isActive == true) return
+        youtubeWarmupJob = scope.launch(Dispatchers.IO) { catalog.warmYoutube() }
+    }
+
     fun find(text: String = search.value.query, source: Source = search.value.source,
              kind: Kind = search.value.kind, submit: Boolean = false) {
+        val previous=search.value
+        if (submit && searchJob?.isActive == true && previous.query == text &&
+            previous.source == source && previous.kind == kind) {
+            // Enter can arrive during debounce or while the second catalogue is still loading.
+            searchSubmit.complete(Unit)
+            return
+        }
         searchJob?.cancel()
         val term = text.trim()
-        val previous=search.value
+        if (term.isEmpty() || source != Source.YT) youtubeWarmupJob?.cancel()
         val keep=term.isNotBlank() && previous.kind==kind && previous.source==source &&
             previous.query.isNotBlank() && (text.startsWith(previous.query) || previous.query.startsWith(text))
         val initial = SearchState(text,source,kind,hits=if(keep) previous.hits else emptyList(),loading = term.isNotBlank())
         search.value = initial
         if (term.isEmpty()) return
+        val submitted = CompletableDeferred<Unit>()
+        searchSubmit = submitted
+        val immediate = submit || (previous.query.trim() == term && (previous.source != source || previous.kind != kind))
         searchJob = scope.launch {
-            if (!submit) delay(285)
+            if (!immediate) withTimeoutOrNull(285) { submitted.await() }
+            if (source == Source.YT) warmYoutube()
             try {
-                val hits = catalog.search(term,source,kind)
+                val hits = catalog.search(term,source,kind) { partial ->
+                    withContext(Dispatchers.Main.immediate) {
+                        ensureActive()
+                        search.value = initial.copy(hits=partial,loading=false)
+                    }
+                }
                 ensureActive()
                 search.value = initial.copy(hits=hits,loading=false)
-                if (submit) store.search(term)
+                if (submit || submitted.isCompleted) store.search(term)
             } catch (e: Exception) {
                 ensureActive()
                 search.value = initial.copy(hits=emptyList(),loading=false,issue=problem())
@@ -234,17 +495,38 @@ class MusicViewModel @Inject constructor(
         if (q.isNotEmpty()) scope.launch { store.search(q) }
     }
     fun clearSearch() { scope.launch { store.dao.clearQueries() } }
-    fun open(hit: Hit) {
+    fun open(hit: Hit, push: Boolean = false) {
+        if (push) {
+            val prev = remote.value
+            if (prev != null && (prev.hit.id != hit.id || prev.hit.kind != hit.kind || prev.hit.source != hit.source)) {
+                remoteStack.add(prev)
+            }
+        } else {
+            remoteStack.clear()
+        }
         remoteJob?.cancel()
         remote.value = RemoteState(hit)
         remoteJob = scope.launch {
             try {
                 val page = catalog.open(hit)
                 ensureActive()
-                remote.value = RemoteState(hit,page.tracks,false,title=hit.displayTitle(page.title.ifBlank { hit.name }))
+                remote.value = RemoteState(hit, page.tracks, false, title = hit.displayTitle(page.title.ifBlank { hit.name }), albums = page.albums)
             }
-            catch (e: Exception) { ensureActive(); remote.value = RemoteState(hit,loading=false,issue=problem()) }
+            catch (e: Exception) { ensureActive(); remote.value = RemoteState(hit, loading = false, issue = problem()) }
         }
+    }
+    fun canPopRemote(): Boolean = remoteStack.isNotEmpty()
+    fun popRemote(): Boolean {
+        if (remoteStack.isEmpty()) return false
+        remoteJob?.cancel()
+        remoteJob = null
+        remote.value = remoteStack.removeAt(remoteStack.lastIndex)
+        resumeRemoteLoad()
+        return true
+    }
+    fun resumeRemoteLoad() {
+        val page = remote.value ?: return
+        if (page.loading && remoteJob?.isActive != true) open(page.hit, push = true)
     }
     fun cancelRemoteLoad() {
         remoteJob?.cancel()
@@ -261,6 +543,370 @@ class MusicViewModel @Inject constructor(
         }
     }
     fun like(track: Track) { scope.launch { store.like(track) } }
+
+    fun quickTrackFeatures(track: Track): TrackFeatures =
+        analyzer.quickFeatures(track, trackFeatures.value)
+
+    private fun showWaveNotice(res: Int) {
+        waveNoticeJob?.cancel()
+        waveState.update { it.copy(feedbackNotice = res) }
+        waveNoticeJob = scope.launch {
+            delay(2200)
+            waveState.update { if (it.feedbackNotice == res) it.copy(feedbackNotice = null) else it }
+        }
+    }
+
+    private suspend fun gatherWaveCandidates(
+        config: WaveConfig,
+        extraSeeds: List<Pair<Track, Double>> = emptyList(),
+        fromSessionLike: Boolean = false
+    ): List<WaveCandidate> = supervisorScope {
+        val lib = library.value
+        val fb = waveFeedback.value
+        val feats = trackFeatures.value
+        val seeds = (extraSeeds + SmartWaveEngine.selectSeeds(
+            likes = lib.likes,
+            recent = lib.recent,
+            frequent = lib.frequent,
+            feedback = fb,
+            config = config,
+            features = feats,
+            count = 5
+        )).distinctBy { it.first.id }.take(6)
+
+        val candidates = mutableListOf<WaveCandidate>()
+        val seedJobs = seeds.map { (seed, weight) ->
+            val isExtra = extraSeeds.any { it.first.id == seed.id }
+            async {
+                val related = runCatching { catalog.relatedHybrid(seed) }.getOrDefault(emptyList())
+                related.map { track ->
+                    WaveCandidate(
+                        track = track,
+                        seedTrack = seed,
+                        seedWeight = weight,
+                        fromSessionLike = fromSessionLike && isExtra
+                    )
+                }
+            }
+        }
+
+        val moodJob = config.mood?.let { mood ->
+            val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+            val topGenre = profile.genreAffinity.entries.maxByOrNull { it.value }?.key.orEmpty()
+            async {
+                runCatching { catalog.moodTracks(mood, topGenre) }.getOrDefault(emptyList())
+                    .map { WaveCandidate(track = it, seedWeight = 1.6, fromMoodQuery = true) }
+            }
+        }
+
+        val artistSeed = if (config.character == WaveCharacter.FAMILIAR && seeds.isNotEmpty()) {
+            val top = seeds.first().first
+            async {
+                runCatching { catalog.artistTopTracks(top.artist, !top.sc) }.getOrDefault(emptyList())
+                    .map { WaveCandidate(track = it, seedTrack = top, seedWeight = 1.8, fromArtistExpand = true) }
+            }
+        } else null
+
+        val explorationJob = if (config.character != WaveCharacter.FAMILIAR) {
+            val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+            val avoidGenres = profile.genreAffinity.entries
+                .sortedByDescending { it.value }
+                .take(2)
+                .mapTo(mutableSetOf()) { it.key }
+            async {
+                runCatching { catalog.explorationTracks(avoidGenres, config.mood) }.getOrDefault(emptyList())
+                    .map { WaveCandidate(track = it, seedWeight = 0.9, fromExploration = true) }
+            }
+        } else null
+
+        seedJobs.forEach { candidates.addAll(it.await()) }
+        moodJob?.let { candidates.addAll(it.await()) }
+        artistSeed?.let { candidates.addAll(it.await()) }
+        explorationJob?.let { candidates.addAll(it.await()) }
+
+        // Also add unseen chart tracks as exploration variety when not in FAMILIAR mode
+        if (config.character != WaveCharacter.FAMILIAR && allChart.value.isNotEmpty()) {
+            val likedArtists = lib.likes.mapTo(mutableSetOf()) { mainArtist(it.artist) }
+            val chartVariety = allChart.value
+                .filterNot { mainArtist(it.artist) in likedArtists }
+                .shuffled()
+                .take(6)
+            candidates.addAll(chartVariety.map { WaveCandidate(track = it, seedWeight = 0.75, fromExploration = true) })
+        }
+
+        // Cold-start or sparse fallback
+        if (candidates.size < 8) {
+            val fallbackPool = (allChart.value + feed.value.items + lib.likes).distinctBy(Track::id)
+            candidates.addAll(fallbackPool.map { WaveCandidate(track = it, seedWeight = 0.8) })
+        }
+        if (candidates.size < 8 && config.character == WaveCharacter.FAMILIAR) {
+            candidates.addAll(lib.likes.map { WaveCandidate(track = it, seedWeight = 1.2) })
+        }
+        candidates
+    }
+
+    private suspend fun offlineWave(lib: Library, config: WaveConfig): List<Track> = withContext(Dispatchers.Default) {
+        val saved = lib.playableDownloads(store.waveFeedback.first(),
+            config.hideLiked || config.character == WaveCharacter.UNFAMILIAR).shuffled()
+        val ordered = when (config.character) {
+            WaveCharacter.POPULAR -> saved.sortedByDescending(Track::plays)
+            WaveCharacter.FAMILIAR -> {
+                val familiar = (lib.likes + lib.recent).mapTo(mutableSetOf(), Track::id)
+                saved.sortedByDescending { it.id in familiar }
+            }
+            else -> saved
+        }
+        val mood = config.mood ?: return@withContext ordered
+        val features = trackFeatures.value
+        val (matching, other) = ordered.partition { mood in analyzer.quickFeatures(it, features).moodSet() }
+        matching + other
+    }
+
+    fun startMyWave(forceRefresh: Boolean = false) {
+        if (!forceRefresh && (waveJob?.isActive == true ||
+                (player.waveActive.value && player.now.value.queue.isNotEmpty()))) return
+        waveJob?.cancel()
+        waveReplenishJob?.cancel()
+        if (forceRefresh) wavePlayedKeys.clear()
+        val generation = player.queueGeneration
+        waveState.update { it.copy(loading = true, replenishing = false, error = null) }
+        waveJob = scope.launch {
+            try {
+                val config = waveState.value.config
+                val raw = if (audio.online()) gatherWaveCandidates(config) else emptyList()
+                ensureActive()
+                if (!audio.online()) {
+                    val lib = store.library.first()
+                    val saved = offlineWave(lib, config)
+                    if (generation != player.queueGeneration) {
+                        waveState.update { it.copy(loading = false) }
+                        return@launch
+                    }
+                    if (saved.isNotEmpty()) {
+                        waveState.update { it.copy(loading = false, error = null, reasons = emptyMap()) }
+                        player.playWave(saved)
+                        return@launch
+                    }
+                    waveState.update { it.copy(loading = false, error = if (lib.downloads.isEmpty()) R.string.offline else R.string.wave_empty) }
+                    return@launch
+                }
+                if (generation != player.queueGeneration) {
+                    waveState.update { it.copy(loading = false) }
+                    return@launch
+                }
+                val lib = library.value
+                val fb = waveFeedback.value
+                val feats = trackFeatures.value
+                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val picks = SmartWaveEngine.rankAndSample(
+                    candidates = raw,
+                    profile = profile,
+                    config = config,
+                    features = feats,
+                    alreadyPlayedKeys = if (forceRefresh) emptySet() else wavePlayedKeys,
+                    count = 16
+                )
+                if (picks.isEmpty()) {
+                    waveState.update { it.copy(loading = false, error = R.string.wave_empty) }
+                    return@launch
+                }
+                val reasonMap = picks.associate { it.track.id to it.reason }
+                waveState.update { it.copy(loading = false, error = null, reasons = reasonMap) }
+                player.playWave(picks.map { it.track })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                waveState.update { it.copy(loading = false, error = problem()) }
+            }
+        }
+    }
+
+    private fun replenishWave() {
+        if (waveReplenishJob?.isActive == true || !player.waveActive.value || !audio.online()) return
+        val generation = player.queueGeneration
+        waveReplenishJob = scope.launch {
+            waveState.update { it.copy(replenishing = true) }
+            try {
+                val config = waveState.value.config
+                val raw = gatherWaveCandidates(config)
+                ensureActive()
+                if (!audio.online() || generation != player.queueGeneration || !player.waveActive.value) return@launch
+                val lib = library.value
+                val fb = waveFeedback.value
+                val feats = trackFeatures.value
+                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val nowQueue = player.now.value.queue
+                val excludeKeys = wavePlayedKeys + nowQueue.map(::canonicalTrackKey)
+                val recentArtists = nowQueue.takeLast(4).map { mainArtist(it.artist) }
+                val picks = SmartWaveEngine.rankAndSample(
+                    candidates = raw,
+                    profile = profile,
+                    config = config,
+                    features = feats,
+                    alreadyPlayedKeys = excludeKeys,
+                    recentQueueArtists = recentArtists,
+                    count = 12
+                )
+                if (picks.isNotEmpty() && player.waveActive.value) {
+                    val newReasons = waveState.value.reasons + picks.associate { it.track.id to it.reason }
+                    waveState.update { it.copy(reasons = newReasons) }
+                    player.append(picks.map { it.track })
+                }
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+            } finally {
+                if (isActive) waveState.update { it.copy(replenishing = false) }
+            }
+        }
+    }
+
+    fun updateWaveConfig(config: WaveConfig) {
+        val prev = waveState.value.config
+        if (prev == config) return
+        waveState.update { it.copy(config = config, error = null) }
+        if (waveState.value.loading) {
+            startMyWave(forceRefresh = true)
+            return
+        }
+        if (!player.waveActive.value) return
+        waveReplenishJob?.cancel()
+        val generation = player.queueGeneration
+        waveReplenishJob = scope.launch {
+            waveState.update { it.copy(replenishing = true) }
+            try {
+                val raw = if (audio.online()) gatherWaveCandidates(config) else emptyList()
+                ensureActive()
+                if (generation != player.queueGeneration || !player.waveActive.value) return@launch
+                if (!audio.online()) {
+                    val saved = offlineWave(store.library.first(), config)
+                    if (generation != player.queueGeneration || !player.waveActive.value) return@launch
+                    val now = player.now.value
+                    val played = now.queue.take(now.index + 1).mapTo(mutableSetOf(), ::canonicalTrackKey)
+                    player.replaceUpcoming(saved.filterNot { canonicalTrackKey(it) in played })
+                    waveState.update { it.copy(reasons = emptyMap()) }
+                    return@launch
+                }
+                val lib = library.value
+                val fb = waveFeedback.value
+                val feats = trackFeatures.value
+                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val current = player.now.value.track
+                val exclude = buildSet {
+                    current?.let { add(canonicalTrackKey(it)) }
+                }
+                val picks = SmartWaveEngine.rankAndSample(
+                    candidates = raw,
+                    profile = profile,
+                    config = config,
+                    features = feats,
+                    alreadyPlayedKeys = exclude,
+                    recentQueueArtists = listOfNotNull(current?.let { mainArtist(it.artist) }),
+                    count = 15
+                )
+                if (picks.isNotEmpty() && player.waveActive.value) {
+                    val updatedReasons = waveState.value.reasons + picks.associate { it.track.id to it.reason }
+                    waveState.update { it.copy(reasons = updatedReasons) }
+                    player.replaceUpcoming(picks.map { it.track })
+                }
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+            } finally {
+                if (isActive) waveState.update { it.copy(replenishing = false) }
+            }
+        }
+    }
+
+    fun waveLike(track: Track) {
+        waveExplicitlyRated.add(track.id)
+        waveState.update { it.copy(pulseTime = System.currentTimeMillis(), pulsePositive = true) }
+        showWaveNotice(R.string.wave_liked_notice)
+        val generation = player.queueGeneration
+        scope.launch {
+            store.recordWaveFeedback(track, rating = 2, disliked = false)
+            if (generation != player.queueGeneration || !player.waveActive.value || !audio.online()) return@launch
+            try {
+                val related = catalog.relatedHybrid(track)
+                ensureActive()
+                if (generation != player.queueGeneration || !player.waveActive.value || !audio.online()) return@launch
+                val config = waveState.value.config
+                val lib = library.value
+                val fb = waveFeedback.value
+                val feats = trackFeatures.value
+                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val now = player.now.value
+                val current = now.track
+                val existingUpcoming = now.queue.drop(now.index + 1)
+                val excluded = wavePlayedKeys +
+                    setOfNotNull(current?.let(::canonicalTrackKey)) +
+                    existingUpcoming.map(::canonicalTrackKey)
+                val cands = related.map {
+                    WaveCandidate(track = it, seedTrack = track, seedWeight = 1.6, fromSessionLike = true)
+                }
+                val injected = SmartWaveEngine.rankAndSample(
+                    candidates = cands,
+                    profile = profile,
+                    config = config,
+                    features = feats,
+                    alreadyPlayedKeys = excluded,
+                    recentQueueArtists = listOfNotNull(current?.let { mainArtist(it.artist) }) +
+                        existingUpcoming.take(2).map { mainArtist(it.artist) },
+                    count = 1
+                )
+                if (injected.isNotEmpty() && player.waveActive.value) {
+                    val insertAt = minOf(2, existingUpcoming.size)
+                    val merged = existingUpcoming.toMutableList().apply {
+                        add(insertAt, injected.first().track)
+                    }.take(20)
+                    val updatedReasons = waveState.value.reasons + injected.associate { it.track.id to it.reason }
+                    waveState.update { it.copy(reasons = updatedReasons) }
+                    player.replaceUpcoming(merged)
+                }
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun waveDislike(track: Track) {
+        waveExplicitlyRated.add(track.id)
+        val dislikedKey = canonicalTrackKey(track)
+        val dislikedArtist = mainArtist(track.artist)
+        waveState.update { it.copy(pulseTime = System.currentTimeMillis(), pulsePositive = false) }
+        showWaveNotice(R.string.wave_disliked_notice)
+        val now = player.now.value
+        val upcoming = now.queue.drop(now.index + 1)
+        val pruned = upcoming.filterNot { item ->
+            item.id == track.id ||
+                canonicalTrackKey(item) == dislikedKey ||
+                (dislikedArtist.isNotBlank() && mainArtist(item.artist) == dislikedArtist)
+        }
+        val current = now.track?.id == track.id
+        val inWave = player.waveActive.value && current
+        if (inWave && pruned.isEmpty()) {
+            waveReplenishJob?.cancel()
+            waveState.update { it.copy(replenishing = false) }
+            player.stopWave()
+        } else if (current) {
+            if (inWave) player.replaceUpcoming(pruned)
+            player.next()
+        }
+        val generation = player.queueGeneration
+        scope.launch {
+            store.recordWaveFeedback(track, rating = -2, disliked = true)
+            if (!inWave || generation != player.queueGeneration) return@launch
+            if (pruned.isEmpty()) startMyWave() else if (pruned.size < 6) replenishWave()
+        }
+    }
+
+    fun unDislike(trackId: String) { scope.launch { store.unDislike(trackId) } }
+    fun clearDislikes() { scope.launch { store.clearDislikes() } }
+    fun resetWaveTaste() {
+        wavePlayedKeys.clear()
+        waveExplicitlyRated.clear()
+        scope.launch {
+            store.resetWaveTaste()
+            notify(R.string.wave_reset_done)
+        }
+    }
     fun playlist(name: String, songs: List<Track> = emptyList()) { scope.launch {
         store.create(name,songs)
         notify(R.string.saved)
@@ -325,6 +971,8 @@ class MusicViewModel @Inject constructor(
         catalog.saveYoutubeCookies(cookie)
         youtubeSignedIn.value = catalog.youtubeSignedIn
         audio.clearForced()
+        youtubeWarmupJob?.cancel()
+        warmYoutube()
         val current = player.now.value
         val track = current.track
         scope.launch {
@@ -334,10 +982,66 @@ class MusicViewModel @Inject constructor(
         }
     }
     fun signOutYoutube() {
+        youtubeWarmupJob?.cancel()
         catalog.clearYoutubeAuth()
         youtubeSignedIn.value = false
         audio.clearForced()
         notify(R.string.yt_signed_out)
     }
+    fun loadSpotifyOverview(force: Boolean = false) {
+        if (!spotify.signedIn.value) return
+        if (spotifyOverviewJob?.isActive == true) return
+        if (!force && spotifyOverview.value.items.isNotEmpty() && spotifyOverview.value.error == null) return
+        spotifyOverview.value = spotifyOverview.value.copy(loading = true, error = null, authExpired = false)
+        spotifyOverviewJob = scope.launch {
+            try {
+                val (profile, items) = spotify.client.libraryOverview()
+                spotify.updateProfile(profile.displayName, profile.id)
+                spotifyOverview.value = SpotifyOverviewState(profile = profile, items = items)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SpotifyAuthExpiredException) {
+                logSpotify("overview failed: SpotifyAuthExpiredException")
+                spotifyOverview.value = SpotifyOverviewState(error = R.string.spotify_auth_expired, authExpired = true)
+            } catch (e: Exception) {
+                logSpotify("overview failed: ${e.javaClass.simpleName}")
+                spotifyOverview.value = SpotifyOverviewState(error = problem())
+            }
+        }
+    }
+    fun saveSpotifySession(session: SpotifyWebSession) {
+        spotify.saveSession(session)
+        notify(R.string.spotify_sign_in_done)
+        loadSpotifyOverview(force = true)
+    }
+    fun signOutSpotify() {
+        spotifyOverviewJob?.cancel()
+        spotifyOverview.value = SpotifyOverviewState()
+        spotify.signOut()
+        notify(R.string.spotify_signed_out)
+    }
+    fun startSpotifyImport(targets: List<ImportTarget>, priority: ImportPriority) {
+        spotify.startAccountImport(targets, priority)
+    }
+    fun importSpotifyLink(url: String, priority: ImportPriority = ImportPriority.YT_FIRST) {
+        spotify.startPublicPlaylistImport(url, priority)
+    }
+    fun retrySpotifyUnmatched() {
+        spotify.retryUnmatched()
+    }
+    fun resolveSpotifyManual(entry: UnmatchedTrack, track: Track) {
+        scope.launch {
+            spotify.resolveManually(entry, track)
+            notify(R.string.saved)
+        }
+    }
+    fun stopSpotifyImport() {
+        spotify.stop()
+    }
+    fun dismissSpotifyReport() {
+        spotify.dismissReport()
+    }
+    suspend fun searchTracks(query: String, source: Source): List<Track> =
+        catalog.search(query, source, Kind.TRACK).mapNotNull(Hit::track)
     fun edit(block: suspend Settings.() -> Unit) { scope.launch { settings.block() } }
 }

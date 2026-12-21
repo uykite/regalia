@@ -302,8 +302,8 @@ private fun buttonIcon(id: String): ImageVector = when(id) {
             }
         }
     }
-    Column(Modifier.fillMaxWidth().glass(if(group=="nav" && d.floating) 32.dp else 15.dp,
-        Panel.copy(if(group=="mini") d.miniOpacity/100f else .88f)).padding(12.dp),
+    Column(Modifier.fillMaxWidth().frost(if(group=="nav" && d.floating) 32.dp else 18.dp,
+        base=Panel.copy(if(group=="mini") d.miniOpacity/100f else .88f)).padding(14.dp),
         horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
         if (group=="nav") {
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceAround) {

@@ -7,6 +7,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AppearanceTest {
+    @Test fun brokenSavedThemeDoesNotHideTheOthers() {
+        val first=initialLook.copy(name="One")
+        val last=initialLook.copy(name="Two")
+        val data="""[${json.encodeToString(first)},null,{"accent":"bad"},${json.encodeToString(last)}]"""
+        assertEquals(listOf(first,last),storedThemes(data))
+        assertTrue(storedThemes("[{").isEmpty())
+    }
+
+    @Test fun incompleteOrInvalidEqualizerStateFallsBackToFlat() {
+        val custom=Tone(true,-1,listOf(-12,-2,0,9,12),1000)
+        assertEquals(custom,storedTone(json.encodeToString(custom)))
+        for (invalid in listOf(custom.copy(levels=listOf(1,2)),custom.copy(bass=-12),
+            custom.copy(levels=listOf(1,2,3,4,50)),custom.copy(preset=10))) {
+            assertEquals(Tone(),storedTone(json.encodeToString(invalid)))
+        }
+        assertEquals(Tone(),storedTone(null))
+        assertEquals(Tone(),storedTone("invalid"))
+    }
+
     @Test fun allBundledThemesAndCombinationsAreValid() {
         assertEquals("wave",initialLook.mode)
         assertEquals(11,presets.map { it.name }.toSet().size)

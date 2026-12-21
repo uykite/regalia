@@ -1,5 +1,6 @@
 package app.regalia.ui
 
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -31,12 +32,25 @@ import app.regalia.playback.Now
 
 @Composable internal fun Modifier.frost(r: Dp=15.dp,selected: Boolean=false,base: Color=Panel): Modifier {
     val shape=RoundedCornerShape(r)
-    val shine=if(selected) .22f else .115f
-    return clip(shape).background(Brush.linearGradient(listOf(
-        lerp(base,White,if(selected) .09f else .034f).copy(.82f),
-        lerp(base,Ink,.33f).copy(.67f),base.copy(.77f))))
-        .border(1.dp,Brush.linearGradient(listOf(White.copy(shine*1.6f),White.copy(shine*.5f),
-            White.copy(shine*.94f))),shape)
+    val light=Ink.luminance()>.5f
+    val shine=if(selected) .24f else if(light) .16f else .12f
+    val fill=if(light) {
+        Brush.linearGradient(listOf(
+            lerp(base,Color.White,if(selected) .60f else .45f).copy(.90f),
+            base.copy(.82f),
+            lerp(base,White,.03f).copy(.86f)))
+    } else {
+        Brush.linearGradient(listOf(
+            lerp(base,White,if(selected) .10f else .040f).copy(.84f),
+            lerp(base,Ink,.32f).copy(.70f),
+            base.copy(.79f)))
+    }
+    val rimColor=if(selected) Lilac else White
+    val border=Brush.linearGradient(listOf(
+        rimColor.copy(if(selected) .50f else shine*1.65f),
+        rimColor.copy(if(selected) .16f else shine*.48f),
+        rimColor.copy(if(selected) .32f else shine*.92f)))
+    return clip(shape).background(fill).border(1.dp,border,shape)
 }
 
 @Composable internal fun DesktopHeader() {
@@ -44,7 +58,7 @@ import app.regalia.playback.Now
     val model=vm
     val outline=White.copy(.14f)
     val rail=LocalRail.current
-    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=8.dp,top=5.dp,bottom=3.dp),
+    Row(Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=6.dp,bottom=4.dp),
         verticalAlignment=Alignment.CenterVertically) {
         Row(Modifier.weight(1f).height(43.dp).clip(CircleShape)
             .background(Brush.horizontalGradient(listOf(White.copy(.090f),White.copy(.047f))))
@@ -54,21 +68,26 @@ import app.regalia.playback.Now
             Icon(LineIcons.search,null,Modifier.size(21.dp),tint=White.copy(.87f))
             Label(stringResource(R.string.search_sub),14,White.copy(.64f),modifier=Modifier.padding(start=9.dp))
         }
-        Spacer(Modifier.width(5.dp))
-        Action(Icons.Outlined.History,R.string.history,White.copy(.9f),23.dp) { nav.go("list/history") }
-        if (!rail) Action(Icons.Outlined.Tune,R.string.appearance,White.copy(.9f),22.dp) { nav.go("appearance") }
+        Spacer(Modifier.width(8.dp))
+        DeckButton(Icons.Outlined.History,R.string.history,size=38.dp) { nav.go("list/history") }
+        if (!rail) {
+            Spacer(Modifier.width(6.dp))
+            DeckButton(Icons.Outlined.Tune,R.string.appearance,size=38.dp) { nav.go("appearance") }
+        }
     }
 }
 
 @Composable internal fun DeckButton(icon: ImageVector,res: Int,active: Boolean=false,size: Dp=39.dp,
                                     shape: Dp=size/2,click: () -> Unit) {
-    val tint by androidx.compose.animation.animateColorAsState(if(active) Lilac else White.copy(.91f),
+    val tint by androidx.compose.animation.animateColorAsState(if(active) Lilac else White.copy(.92f),
         androidx.compose.animation.core.tween(if(look.motion) 180 else 0),label="tool")
     val outline=RoundedCornerShape(shape)
-    val fill by androidx.compose.animation.animateColorAsState(if(active) Lilac.copy(.13f) else White.copy(.041f),
+    val fill by androidx.compose.animation.animateColorAsState(if(active) Lilac.copy(.15f) else White.copy(.055f),
         androidx.compose.animation.core.tween(if(look.motion) 165 else 0),label="tool background")
-    Box(Modifier.size(size).clip(outline).background(fill).pressClick(onClick=click),contentAlignment=Alignment.Center) {
-        Glyph(icon,res,tint,size*.555f)
+    val rim by androidx.compose.animation.animateColorAsState(if(active) Lilac.copy(.46f) else White.copy(.11f),
+        androidx.compose.animation.core.tween(if(look.motion) 165 else 0),label="tool rim")
+    Box(Modifier.size(size).clip(outline).background(fill).border(1.dp,rim,outline).pressClick(onClick=click),contentAlignment=Alignment.Center) {
+        Glyph(icon,res,tint,size*.53f)
     }
 }
 
@@ -82,7 +101,14 @@ import app.regalia.playback.Now
         .border(1.dp,Brush.verticalGradient(listOf(Color.White.copy(.65f),Color.White.copy(.17f))),CircleShape),
         contentAlignment=Alignment.Center) {
         if (loading) CircularProgressIndicator(Modifier.size(diameter*.42f),color=fg,strokeWidth=2.dp)
-        else Swap(playing) { Glyph(if(it) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,label,fg,diameter*.55f) }
+        else androidx.compose.animation.AnimatedContent(
+            targetState = playing,
+            transitionSpec = {
+                (androidx.compose.animation.scaleIn(bouncySpring(), 0.62f) + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(120)))
+                    .togetherWith(androidx.compose.animation.scaleOut(androidx.compose.animation.core.tween(95), 0.72f) + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90)))
+            },
+            label = "deckPlayIcon"
+        ) { Glyph(if(it) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,label,fg,diameter*.55f) }
     }
 }
 
@@ -154,7 +180,10 @@ import app.regalia.playback.Now
             FilterReveal(showFilters) { WaveFilters(fresh,hideLikes,genre,{ fresh=!fresh },{ hideLikes=!hideLikes },{
                 genre=it
                 if(it!=feed.genre) model.charts(it)
-            }) { shift++; if(picks.isEmpty()) model.charts(genre) } }
+            }) {
+                if (station == "wave" && genre == "all-music") { shift = 0; model.refreshDaily() }
+                else { shift++; if(picks.isEmpty()) model.charts(genre) }
+            } }
             if (picks.isNotEmpty()) picks.take(5).forEachIndexed { index,item ->
                 StationTrack(item,item.id==song?.id,now.playing) {
                     if(current?.id==item.id) model.player.toggle() else model.player.play(picks,index)

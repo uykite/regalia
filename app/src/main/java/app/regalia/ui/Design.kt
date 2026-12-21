@@ -6,9 +6,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
@@ -17,16 +20,27 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
 import app.regalia.R
@@ -64,60 +78,410 @@ internal val actions @Composable get() = LocalActions.current
     }
 }
 
-@Composable internal fun TitleBar(title: String, back: Boolean = false, right: @Composable RowScope.() -> Unit = {}) {
+@Composable internal fun TitleBar(title: String, back: Boolean = false, onBack: (() -> Unit)? = null, right: @Composable RowScope.() -> Unit = {}) {
     val nav = actions
-    Row(Modifier.fillMaxWidth().padding(start=if(back) 6.dp else 20.dp,end=12.dp,top=14.dp,bottom=15.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        if (back) Action(Icons.AutoMirrored.Rounded.ArrowBack,R.string.back) { nav.back() }
-        Label(title,if(back) 23 else 31,weight=FontWeight.Bold,modifier=Modifier.weight(1f))
+    val glassChrome = look.mode != "spotify"
+    Row(Modifier.fillMaxWidth().padding(start = if (back && !glassChrome) 6.dp else 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (back) {
+            if (glassChrome) {
+                DeckButton(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back, size = 38.dp, shape = 13.dp) { onBack?.invoke() ?: nav.back() }
+                Spacer(Modifier.width(12.dp))
+            } else {
+                Action(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back) { onBack?.invoke() ?: nav.back() }
+            }
+        }
+        Label(title, if (back) 24 else 27, weight = if (back) FontWeight.Bold else FontWeight.ExtraBold,
+            modifier = Modifier.weight(1f))
         right()
     }
 }
 @Composable internal fun Section(title: String, more: (() -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(start=20.dp,end=14.dp,top=23.dp,bottom=13.dp),
-        verticalAlignment=Alignment.CenterVertically) {
-        Label(title,22,weight=FontWeight.ExtraBold,modifier=Modifier.weight(1f),lines=2)
-        if (more != null) Box(Modifier.clip(CircleShape).clickable(onClick=more).padding(horizontal=8.dp,vertical=5.dp)) {
-            Label(stringResource(R.string.see_all),14,Lilac,FontWeight.Medium)
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Label(title, 20, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f), lines = 2)
+        if (more != null) Box(Modifier.clip(CircleShape)
+            .background(White.copy(.065f))
+            .border(1.dp, Edge, CircleShape)
+            .clickable(onClick = more)
+            .padding(horizontal = 11.dp, vertical = 5.dp)) {
+            Label(stringResource(R.string.see_all), 12, White.copy(.84f), FontWeight.SemiBold)
         }
     }
 }
 
 @Composable internal fun Pill(text: String, selected: Boolean = false, icon: ImageVector? = null,
                              modifier: Modifier = Modifier, onClick: () -> Unit) {
-    val bg by animateColorAsState(if(selected) Lilac else White.copy(.09f),label="pill")
+    val accent = Lilac
     val fg = if (selected) AccentDark else White
-    Row(modifier.clip(CircleShape).background(bg).pressClick(.96f,onClick)
-        .padding(horizontal=15.dp,vertical=10.dp),verticalAlignment=Alignment.CenterVertically,
-        horizontalArrangement=Arrangement.Center) {
-        if (icon != null) { Icon(icon,null,Modifier.size(18.dp),tint=fg); Spacer(Modifier.width(6.dp)) }
-        Label(text,14,fg,FontWeight.SemiBold)
+    val shape = CircleShape
+    val bgModifier = if (selected) {
+        Modifier
+            .background(Brush.verticalGradient(listOf(lerp(accent, Color.White, .12f), accent)), shape)
+            .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(.36f), Color.White.copy(.08f))), shape)
+    } else {
+        val fill by animateColorAsState(White.copy(.075f), label = "pill")
+        Modifier
+            .background(fill, shape)
+            .border(1.dp, Brush.verticalGradient(listOf(White.copy(.14f), White.copy(.05f))), shape)
+    }
+    Row(modifier.clip(shape).then(bgModifier).pressClick(.96f, onClick)
+        .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center) {
+        if (icon != null) { Icon(icon, null, Modifier.size(18.dp), tint = fg); Spacer(Modifier.width(6.dp)) }
+        Label(text, 13, fg, FontWeight.SemiBold)
+    }
+}
+
+@Composable internal fun GlassSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val accent = Lilac
+    val track by animateColorAsState(
+        when {
+            !enabled -> White.copy(.04f)
+            checked -> accent
+            else -> White.copy(.11f)
+        }, tween(if (look.motion) 190 else 0), label = "switchTrack"
+    )
+    val rim by animateColorAsState(
+        when {
+            !enabled -> Edge
+            checked -> lerp(accent, Color.White, .28f).copy(.65f)
+            else -> White.copy(.16f)
+        }, tween(if (look.motion) 190 else 0), label = "switchRim"
+    )
+    val thumbOffset by animateDpAsState(
+        if (checked) 19.dp else 0.dp,
+        if (look.motion) spring(dampingRatio = .72f, stiffness = 520f) else snap(),
+        label = "switchThumb"
+    )
+    val thumbColor = if (checked) accent.contrast() else White.copy(if (enabled) .88f else .38f)
+    Box(
+        modifier
+            .size(44.dp, 25.dp)
+            .clip(CircleShape)
+            .background(track)
+            .border(1.dp, rim, CircleShape)
+            .semantics {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+            }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(3.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            Modifier
+                .offset(x = thumbOffset)
+                .size(19.dp)
+                .shadow(if (enabled) 2.dp else 0.dp, CircleShape)
+                .background(thumbColor, CircleShape)
+        )
+    }
+}
+
+@Composable internal fun GlassSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    enabled: Boolean = true
+) {
+    val accent = Lilac
+    val trackBg = White.copy(.14f)
+    val light = Ink.luminance() > .5f
+    val thumbFill = if (light) Color.White else lerp(Ink, Color.White, .96f)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val currentRatio = ((value - valueRange.start) / span).coerceIn(0f, 1f)
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestRange by rememberUpdatedState(valueRange)
+    val latestSteps by rememberUpdatedState(steps)
+    fun map(rawRatio: Float): Float {
+        val clamped = rawRatio.coerceIn(0f, 1f)
+        val range = latestRange
+        val v = range.start + clamped * (range.endInclusive - range.start)
+        val s = latestSteps
+        if (s <= 0) return v
+        val total = s + 1
+        val stepIndex = ((clamped * total) + 0.5f).toInt().coerceIn(0, total)
+        return range.start + (stepIndex.toFloat() / total) * (range.endInclusive - range.start)
+    }
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(34.dp)
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    val pad = 10.dp.toPx()
+                    val usable = (size.width - pad * 2).coerceAtLeast(1f)
+                    latestOnChange(map((down.position.x - pad) / usable))
+                    do {
+                        val event = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        event.consume()
+                        latestOnChange(map((event.position.x - pad) / usable))
+                    } while (event.pressed)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val pad = 10.dp.toPx()
+            val cy = size.height / 2f
+            val trackH = 5.dp.toPx()
+            val startX = pad
+            val endX = size.width - pad
+            val usable = (endX - startX).coerceAtLeast(1f)
+            val thumbX = startX + currentRatio * usable
+            drawRoundRect(
+                color = trackBg,
+                topLeft = Offset(startX, cy - trackH / 2f),
+                size = Size(usable, trackH),
+                cornerRadius = CornerRadius(trackH / 2f)
+            )
+            val activeBrush = Brush.horizontalGradient(
+                listOf(lerp(accent, Color.White, .14f), accent),
+                startX = startX,
+                endX = thumbX.coerceAtLeast(startX + 1f)
+            )
+            drawRoundRect(
+                brush = activeBrush,
+                topLeft = Offset(startX, cy - trackH / 2f),
+                size = Size((thumbX - startX).coerceAtLeast(0f), trackH),
+                cornerRadius = CornerRadius(trackH / 2f),
+                alpha = if (enabled) 1f else .4f
+            )
+            if (enabled) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(accent.copy(.34f), Color.Transparent),
+                        center = Offset(thumbX, cy),
+                        radius = 15.dp.toPx()
+                    ),
+                    radius = 15.dp.toPx(),
+                    center = Offset(thumbX, cy)
+                )
+            }
+            drawCircle(thumbFill, 8.5.dp.toPx(), Offset(thumbX, cy))
+            drawCircle(accent.copy(if (enabled) .85f else .35f), 8.5.dp.toPx(), Offset(thumbX, cy), style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+@Composable internal fun GlassDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    confirmEnabled: Boolean = true,
+    destructive: Boolean = false,
+    dismissLabel: String? = stringResource(R.string.cancel),
+    onDismissAction: () -> Unit = onDismiss,
+    content: (@Composable ColumnScope.() -> Unit)? = null
+) {
+    val light = Ink.luminance() > .5f
+    val base = if (light) Panel.copy(.96f) else lerp(Ink, Panel, .86f).copy(.96f)
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .widthIn(max = 420.dp)
+                .shadow(if (light) 12.dp else 28.dp, RoundedCornerShape(24.dp))
+                .frost(24.dp, base = base)
+                .padding(horizontal = 22.dp, vertical = 20.dp)
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Label(title, 20, White, FontWeight.Bold, lines = 3)
+                if (content != null) {
+                    Spacer(Modifier.height(14.dp))
+                    content()
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (dismissLabel != null) {
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(White.copy(.06f))
+                                .border(1.dp, Edge, CircleShape)
+                                .clickable(onClick = onDismissAction)
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Label(dismissLabel, 14, White.copy(.85f), FontWeight.SemiBold)
+                        }
+                    }
+                    val confirmColor = if (destructive) Pink else Lilac
+                    val confirmFg = confirmColor.contrast()
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .alpha(if (confirmEnabled) 1f else .42f)
+                            .background(
+                                Brush.verticalGradient(listOf(lerp(confirmColor, Color.White, .10f), confirmColor)),
+                                CircleShape
+                            )
+                            .border(1.dp, Color.White.copy(.24f), CircleShape)
+                            .clickable(enabled = confirmEnabled, onClick = onConfirm)
+                            .padding(horizontal = 18.dp, vertical = 10.dp)
+                    ) {
+                        Label(confirmLabel, 14, confirmFg, FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable internal fun SettingsSection(title: Int, body: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            stringResource(title),
+            fontFamily = uiFont,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = Quiet.copy(0.86f),
+            letterSpacing = 0.15.sp,
+            modifier = Modifier.padding(start = 14.dp, bottom = 7.dp, top = 4.dp)
+        )
+        Column(
+            Modifier.fillMaxWidth().frost(18.dp, base = lerp(Ink, Panel, .55f)),
+            content = body
+        )
+    }
+}
+
+@Composable internal fun RowDivider(start: Dp = 62.dp) {
+    HorizontalDivider(Modifier.padding(start = start, end = 16.dp), color = Edge)
+}
+
+@Composable internal fun StatusBadge(text: String, active: Boolean) {
+    val accent = Lilac
+    Box(
+        Modifier
+            .clip(CircleShape)
+            .background(if (active) accent.copy(0.16f) else White.copy(0.06f))
+            .border(1.dp, if (active) accent.copy(0.42f) else Edge, CircleShape)
+            .padding(horizontal = 9.dp, vertical = 4.dp)
+    ) {
+        Label(text, 11, if (active) accent else Quiet, FontWeight.SemiBold, lines = 1)
+    }
+}
+
+@Composable internal fun SegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    modifier: Modifier = Modifier,
+    onSelect: (Int) -> Unit
+) {
+    val accent = Lilac
+    val count = options.size.coerceAtLeast(1)
+    val safeIndex = selectedIndex.coerceIn(0, count - 1)
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(White.copy(0.055f))
+            .border(1.dp, Edge, RoundedCornerShape(14.dp))
+            .padding(4.dp)
+    ) {
+        val segWidth = maxWidth / count
+        val indicatorOffset by animateDpAsState(
+            targetValue = segWidth * safeIndex,
+            animationSpec = if (look.motion) snappySpring() else snap(),
+            label = "segThumb"
+        )
+        Box(Modifier.matchParentSize()) {
+            Box(
+                Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Brush.verticalGradient(listOf(lerp(accent, Color.White, 0.12f), accent)))
+                    .border(1.dp, Color.White.copy(0.28f), RoundedCornerShape(10.dp))
+            )
+        }
+        Row(Modifier.fillMaxWidth().selectableGroup()) {
+            options.forEachIndexed { i, label ->
+                val selected = i == safeIndex
+                val fg by animateColorAsState(
+                    if (selected) accent.contrast() else White.copy(0.80f),
+                    tween(if (look.motion) 180 else 0),
+                    label = "segFg"
+                )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .semantics { this.selected = selected; role = Role.RadioButton }
+                        .pressClick(0.95f) { onSelect(i) }
+                        .padding(vertical = 9.dp, horizontal = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Label(label, 13, fg, if (selected) FontWeight.Bold else FontWeight.Medium, lines = 1)
+                }
+            }
+        }
     }
 }
 
 @Composable internal fun MenuLine(icon: ImageVector, text: String, sub: String? = null,
                                  tint: Color = Lilac, end: @Composable () -> Unit = {}, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable(onClick=onClick).padding(horizontal=20.dp,vertical=14.dp),
+    Row(Modifier.fillMaxWidth().clickable(onClick=onClick).padding(horizontal=14.dp,vertical=12.dp),
         verticalAlignment=Alignment.CenterVertically) {
-        Icon(icon,null,Modifier.size(23.dp),tint=tint)
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Label(text,16,weight=FontWeight.Medium,lines=2)
-            if (sub != null) Label(sub,13,Quiet,lines=3,modifier=Modifier.padding(top=3.dp))
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(tint.copy(0.13f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, null, Modifier.size(19.dp), tint = tint)
+        }
+        Spacer(Modifier.width(13.dp))
+        Column(Modifier.weight(1f).padding(end = 8.dp)) {
+            Label(text, 15, weight = FontWeight.Medium, lines = 2)
+            if (sub != null) Label(sub, 12, Quiet, lines = 3, modifier = Modifier.padding(top = 2.dp))
         }
         end()
     }
 }
 
 @Composable internal fun Notice(icon: ImageVector, title: Int, detail: Int? = null, retry: (() -> Unit)? = null) {
-    Column(Modifier.fillMaxWidth().padding(horizontal=27.dp,vertical=34.dp),
-        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Icon(icon,null,Modifier.size(36.dp),tint=Lilac)
-        Text(stringResource(title),color=White,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
-            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-        if (detail != null) Text(stringResource(detail),color=Quiet,fontSize=14.sp,
-            textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-        if (retry != null) Pill(stringResource(R.string.retry),true,Icons.Rounded.Refresh,onClick=retry)
+    val accent = Lilac
+    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).frost(22.dp)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier.size(54.dp)
+                    .background(Brush.radialGradient(listOf(accent.copy(.22f), accent.copy(.06f))), CircleShape)
+                    .border(1.dp, accent.copy(.32f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, Modifier.size(26.dp), tint = accent)
+            }
+            Text(
+                stringResource(title), color = White, fontFamily = uiFont, fontWeight = FontWeight.SemiBold, fontSize = 15.sp,
+                lineHeight = 21.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            if (detail != null) Text(
+                stringResource(detail), color = Quiet, fontFamily = uiFont, fontSize = 13.sp,
+                lineHeight = 19.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            if (retry != null) Pill(stringResource(R.string.retry), true, Icons.Rounded.Refresh, onClick = retry)
+        }
     }
 }
 @Composable internal fun Loading() = Box(Modifier.fillMaxWidth().padding(32.dp),contentAlignment=Alignment.Center) {

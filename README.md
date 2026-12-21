@@ -1,20 +1,29 @@
 # Regalia
 
-Нативный музыкальный клиент для Android 8.0 и новее. Интерфейс на Kotlin и Jetpack Compose, воспроизведение через Media3. Локальная библиотека хранится в Room, оформление и настройки — в DataStore. Для получения музыки приложение обращается к внешним сервисам напрямую.
+## [Скачать APK для Android](https://github.com/uykite/regalia/releases/latest/download/regalia.apk)
+
+Android 8.0 и новее · [Все версии и контрольные суммы](https://github.com/uykite/regalia/releases)
+
+Откройте скачанный файл `regalia.apk` на телефоне и подтвердите установку.
+
+Regalia — музыкальный клиент для Android. Интерфейс на Kotlin и Jetpack Compose, воспроизведение через Media3. Локальная библиотека хранится в Room, оформление и настройки — в DataStore. Для получения музыки приложение обращается к внешним сервисам напрямую.
+
+[Главная](docs/screenshots/home.png) · [Поиск](docs/screenshots/search.png) · [Плеер](docs/screenshots/player.png) · [Значок приложения](docs/screenshots/launcher-masks.png)
 
 ## Сборка для Windows
 
 Нужны JDK 17, Android SDK Platform 35, Build Tools 35.0.0 и Platform Tools. Задайте `JAVA_HOME` и `ANDROID_HOME` или укажите путь к SDK в локальном файле `local.properties`. Wrapper входит в проект.
 
 ```powershell
-.\gradlew.bat assembleDebug testDebugUnitTest
+.\gradlew.bat check assembleDebug assembleRelease
 ```
 
-- [Отладочный APK](app/build/outputs/apk/debug/app-debug.apk)
-- [Значок R/e под разными масками Android](docs/screenshots/launcher-masks.png)
-- [Галерея экранов с данными SoundCloud](docs/screenshots/index.html)
-- [Отчёт о тестах](app/build/reports/tests/testDebugUnitTest/index.html)
-- Снимки из Robolectric сохраняются в `app/build/screenshots`.
+Локальные файлы после сборки
+
+- Отладочный APK — `app/build/outputs/apk/debug/app-debug.apk`.
+- Release APK — `app/build/outputs/apk/release/app-release-unsigned.apk`. Перед установкой его нужно подписать.
+- Отчёт о тестах — `app/build/reports/tests/testDebugUnitTest/index.html`.
+- Снимки из Robolectric — `app/build/screenshots`. Готовую [галерею экранов](docs/screenshots/index.html) можно открыть локально в браузере.
 
 Для проверки интерфейса с актуальными треками SoundCloud и реальными сетевыми запросами выполните отдельную команду.
 
@@ -22,7 +31,9 @@
 .\gradlew.bat testDebugUnitTest --tests app.regalia.StartupTest.liveFirstTrackCovers --tests app.regalia.StartupTest.liveHomeAndPlayback '-Dregalia.online=true'
 ```
 
-Для всех интеграционных проверок используйте `.\gradlew.bat testDebugUnitTest '-Dregalia.online=true'`. Их результат зависит от доступности SoundCloud, YouTube и LRCLIB. Для сравнения звука в сетевом тесте `fullRecordingForPreview` нужен FFmpeg в PATH. На Android работают системные MediaExtractor и MediaCodec. Тесты Robolectric не подтверждают работу аудиовыхода, Bluetooth или аппаратных графических эффектов конкретного телефона.
+Для всех интеграционных проверок используйте `.\gradlew.bat testDebugUnitTest '-Dregalia.online=true'`. Их результат зависит от доступности SoundCloud, YouTube, открытых плейлистов Spotify, LRCLIB, Deezer и iTunes. Для сравнения звука в сетевом тесте `fullRecordingForPreview` нужен FFmpeg в PATH. На Android работают системные MediaExtractor и MediaCodec. Тесты Robolectric не подтверждают работу аудиовыхода, Bluetooth или аппаратных графических эффектов конкретного телефона.
+
+В обычном прогоне сетевые сценарии пропускаются. В тесте потери соединения меняется только состояние сети виртуального Android внутри Robolectric. Подробные результаты и ограничения приведены в [отчёте о проверке](docs/QA-2026-12-21.md).
 
 ## Оформление
 

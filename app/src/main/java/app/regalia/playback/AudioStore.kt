@@ -4,6 +4,7 @@ package app.regalia.playback
 import android.app.Notification
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import androidx.media3.common.C
@@ -19,6 +20,7 @@ import app.regalia.domain.webHost
 import dagger.hilt.android.AndroidEntryPoint
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.*
 import okhttp3.OkHttpClient
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
@@ -59,6 +61,8 @@ private class SizedLru : CacheEvictor {
     }
 }
 
+internal const val IOS_PRODUCER_UA =
+    "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
 internal const val ANDROID_VR_UA =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 internal const val IOS_UA =
@@ -83,6 +87,8 @@ internal fun youtubeStreamRequest(request: okhttp3.Request): okhttp3.Request {
         YoutubeParsingHelper.isVisionOsStreamingUrl(url) || client == "VISIONOS" ||
             (isGoogleVideo && "/c/VISIONOS/" in url) ->
             request.newBuilder().header("User-Agent", YoutubeParsingHelper.getVisionOsUserAgent(null)).build()
+        client == "IOS_PRODUCER" || "/c/IOS_PRODUCER/" in url ->
+            request.newBuilder().header("User-Agent", IOS_PRODUCER_UA).build()
         client == "IOS" || "/c/IOS/" in url ->
             request.newBuilder().header("User-Agent", IOS_UA).build()
         client == "MWEB" || "/c/MWEB/" in url ->
@@ -96,6 +102,15 @@ internal fun youtubeStreamRequest(request: okhttp3.Request): okhttp3.Request {
                 .header("User-Agent", SAFARI_UA)
                 .header("Origin", "https://www.youtube.com")
                 .header("Referer", "https://www.youtube.com/")
+                .header("Sec-Fetch-Dest", "empty")
+                .header("Sec-Fetch-Mode", "cors")
+                .header("Sec-Fetch-Site", "cross-site")
+                .build()
+        isGoogleVideo && client == "WEB_REMIX" ->
+            request.newBuilder()
+                .header("User-Agent", DESKTOP_UA)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
                 .header("Sec-Fetch-Dest", "empty")
                 .header("Sec-Fetch-Mode", "cors")
                 .header("Sec-Fetch-Site", "cross-site")
@@ -134,6 +149,8 @@ class AudioStore @Inject constructor(
     private val pinned = SimpleCache(File(context.filesDir,"offline"),NoOpCacheEvictor(),database)
     private val upstream = OkHttpDataSource.Factory(
         http.newBuilder()
+            .connectTimeout(7,java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(12,java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0,java.util.concurrent.TimeUnit.MILLISECONDS)
             .addInterceptor { chain ->
                 val req = youtubeStreamRequest(chain.request())
@@ -142,7 +159,7 @@ class AudioStore @Inject constructor(
                     runCatching {
                         android.util.Log.w(
                             "RegaliaYT",
-                            "gv HTTP ${res.code} host=${req.url.host} path=${req.url.encodedPath.take(90)} c=${req.url.queryParameter("c")} hasN=${"/n/" in req.url.encodedPath || req.url.queryParameter("n") != null} ua=${req.header("User-Agent")?.take(30)}"
+                            "Media HTTP ${res.code} host=${req.url.host}"
                         )
                     }
                 }
@@ -164,6 +181,17 @@ class AudioStore @Inject constructor(
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     fun online() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
         ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    val connected = callbackFlow {
+        val observer = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                trySend(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+            }
+            override fun onLost(network: Network) { trySend(false) }
+        }
+        val registered = runCatching { connectivity.registerDefaultNetworkCallback(observer) }.isSuccess
+        trySend(online())
+        awaitClose { if (registered) connectivity.unregisterNetworkCallback(observer) }
+    }.stateIn(scope, SharingStarted.Eagerly, online())
 
     init {
         scope.launch(Dispatchers.IO) {
@@ -183,7 +211,7 @@ class AudioStore @Inject constructor(
             }
             override fun onDownloadChanged(manager: DownloadManager, d: Download, finalException: Exception?) {
                 val id = d.request.id
-                if (d.isTerminalState) _progress.update { it - id }
+                if (d.isTerminalState && id !in pending) _progress.update { it - id }
                 when (d.state) {
                     Download.STATE_COMPLETED -> {
                         retry.remove(id)
@@ -201,7 +229,7 @@ class AudioStore @Inject constructor(
                 }
             }
             override fun onDownloadRemoved(manager: DownloadManager, d: Download) {
-                _progress.update { it - d.request.id }
+                if (d.request.id !in pending) _progress.update { it - d.request.id }
                 scope.launch { library.downloaded(d.request.id,false) }
             }
         })
@@ -215,6 +243,7 @@ class AudioStore @Inject constructor(
     }
 
     private fun update(d: Download) {
+        if (d.state == Download.STATE_REMOVING || d.request.id in pending) return
         _progress.update { it + (d.request.id to d.percentDownloaded.toInt().coerceIn(-1,100)) }
     }
     suspend fun used() = withContext(Dispatchers.IO) { transient.cacheSpace }
@@ -224,11 +253,18 @@ class AudioStore @Inject constructor(
     fun clearForced(id: String? = null) {
         if (id == null) forced.clear() else forced.remove(id)
     }
-    suspend fun address(song: Track, forDownload: Boolean = false): Address = withContext(Dispatchers.IO) {
-        val alternate = forced.contains(song.id)
-        val stored = library.dao.stream(song.id)
+    suspend fun address(
+        song: Track, forDownload: Boolean = false, retry: Boolean = false, failedUrl: String? = null,
+        failedUrls: List<String> = listOfNotNull(failedUrl)
+    ): Address = withContext(Dispatchers.IO) {
+        // Only the failed queue item needs a fresh YouTube URL. Keep future plays and
+        // downloads eligible for the normal cache, including any pinned offline copy.
+        val refresh = retry && online()
+        val alternate = forced.contains(song.id) || (refresh && !song.sc)
+        if (refresh) library.dao.forget(song.id)
+        val stored = if (refresh) null else library.dao.stream(song.id)
         val saved = stored?.takeIf { it.validFor(song,alternate) }
-        if (!forDownload) {
+        if (!forDownload && !refresh) {
             val request = manager.downloadIndex.getDownload(song.id)?.takeIf { it.state == Download.STATE_COMPLETED }?.request
             if (request != null && !alternate) {
                 val recording = request.data.takeIf { it.isNotEmpty() }?.decodeToString()
@@ -241,7 +277,9 @@ class AudioStore @Inject constructor(
         }
         if (saved != null &&
             (!online() || System.currentTimeMillis() - saved.resolved in 0..(12 * 60_000L))) return@withContext saved
-        val fresh = try { catalog.resolve(song,alternate) }
+        if (!forDownload && !online()) throw java.io.IOException("No offline recording")
+        val failedList = failedUrls.takeIf { refresh && !song.sc }.orEmpty()
+        val fresh = try { catalog.resolve(song, alternate, failedUrl.takeIf { refresh && !song.sc }, failedUrls = failedList) }
         catch (e: Exception) {
             if (e is CancellationException || saved == null || forDownload || alternate) throw e
             return@withContext saved
@@ -253,7 +291,7 @@ class AudioStore @Inject constructor(
         if (track.id in _progress.value) return
         if (!again) retry.remove(track.id)
         _progress.update { it + (track.id to -1) }
-        pending[track.id] = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 library.remember(track)
                 val audio = address(track, forDownload = true)
@@ -265,10 +303,14 @@ class AudioStore @Inject constructor(
                     .build()
                 DownloadService.sendAddDownload(context,OfflineService::class.java,request,true)
             } catch (e: Exception) {
-                _progress.update { it - track.id }
-                if (e !is CancellationException) failures.emit(track.id)
-            } finally { pending.remove(track.id) }
+                if (pending[track.id] === coroutineContext.job) {
+                    _progress.update { it - track.id }
+                    if (e !is CancellationException) failures.emit(track.id)
+                }
+            } finally { pending.remove(track.id, coroutineContext.job) }
         }
+        pending[track.id] = job
+        job.start()
     }
     fun remove(id: String) {
         pending.remove(id)?.cancel()

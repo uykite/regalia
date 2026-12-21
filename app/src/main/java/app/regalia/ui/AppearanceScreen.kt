@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
 import app.regalia.data.*
@@ -121,30 +122,33 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
     val chrome = if (draft.readable()) draft else initialLook
     ThemeProvider(chrome.copy(scale=100,textSize=100,font="inter")) {
         Column(Modifier.fillMaxSize().background(Ink)) {
-            Row(Modifier.fillMaxWidth().padding(start=4.dp,end=14.dp,top=6.dp,bottom=6.dp),
-                verticalAlignment=Alignment.CenterVertically) {
-                Action(Icons.AutoMirrored.Rounded.ArrowBack,R.string.back,click=close)
-                Label(stringResource(R.string.appearance),22,White,FontWeight.Bold,modifier=Modifier.weight(1f))
-                Action(Icons.Rounded.RestartAlt,R.string.reset,Quiet) { dialog="reset" }
+            Row(Modifier.fillMaxWidth().padding(start=14.dp,end=14.dp,top=10.dp,bottom=8.dp),
+                verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                DeckButton(Icons.AutoMirrored.Rounded.ArrowBack,R.string.back,size=38.dp,shape=13.dp,click=close)
+                Label(stringResource(R.string.appearance),21,White,FontWeight.Bold,modifier=Modifier.weight(1f).padding(start=4.dp))
+                DeckButton(Icons.Rounded.RestartAlt,R.string.reset,size=38.dp,shape=13.dp) { dialog="reset" }
                 Pill(stringResource(R.string.apply),true,onClick=apply)
             }
-            if (importing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (importing) LinearProgressIndicator(Modifier.fillMaxWidth(),color=Lilac,trackColor=Color.Transparent)
             val tabs = listOf(R.string.edit_style,R.string.layout,R.string.walls,R.string.font_style,R.string.manage_themes,R.string.profile)
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),
-                horizontalArrangement=Arrangement.spacedBy(21.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal=16.dp,vertical=8.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 tabs.forEachIndexed { index,id ->
-                    Column(Modifier.clickable { tab=index },horizontalAlignment=Alignment.CenterHorizontally) {
-                        Label(stringResource(id),15,if(tab==index) White else Quiet,FontWeight.SemiBold,
-                            modifier=Modifier.padding(top=10.dp,bottom=11.dp))
-                        Box(Modifier.height(3.dp).width(28.dp).background(if(tab==index) Lilac else Color.Transparent,CircleShape))
+                    val active=tab==index
+                    Box(Modifier.clip(CircleShape)
+                        .background(if(active) Lilac.copy(.16f) else White.copy(.05f))
+                        .border(1.dp,if(active) Lilac.copy(.48f) else Edge,CircleShape)
+                        .clickable { tab=index }
+                        .padding(horizontal=14.dp,vertical=8.dp)) {
+                        Label(stringResource(id),13,if(active) White else Quiet,if(active) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }
-            HorizontalDivider(color=Edge)
-            if (!draft.readable()) Label(stringResource(R.string.edit_contrast),13,Pink,lines=3,modifier=Modifier.padding(14.dp))
+            if (!draft.readable()) Label(stringResource(R.string.edit_contrast),13,Pink,lines=3,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp))
             key(tab) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal=16.dp).padding(top=16.dp,bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                    .padding(horizontal=16.dp).padding(top=10.dp,bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                     if (tab!=1 && tab!=5) ThemePreview(draft) { preview=true }
                     when(tab) {
                         0 -> ThemeStyle(draft,update)
@@ -157,14 +161,23 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
                                     title=if (draft.name in presets.map { it.name }) "" else draft.name
                                     dialog="save"
                                 }
-                                if(dialog=="save") Column(Modifier.padding(horizontal=16.dp,vertical=8.dp)) {
-                                    OutlinedTextField(title,{ title=it.take(60) },Modifier.fillMaxWidth(),singleLine=true,
-                                        label={ Text(stringResource(R.string.theme_name)) })
-                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
-                                        TextButton({ dialog="" }) { Text(stringResource(R.string.cancel)) }
-                                        TextButton(enabled=title.isNotBlank(),onClick={
-                                            if(saved.any { it.name==title.trim() }) dialog="replace" else save()
-                                        }) { Text(stringResource(R.string.save)) }
+                                if(dialog=="save") Column(Modifier.padding(horizontal=14.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                                    Label(stringResource(R.string.theme_name), 12, Quiet, FontWeight.SemiBold)
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        title,
+                                        { title = it.take(60) },
+                                        Modifier.fillMaxWidth().frost(14.dp, base = Ink.copy(.5f)).padding(horizontal = 14.dp, vertical = 12.dp),
+                                        singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = White, fontFamily = uiFont),
+                                        cursorBrush = SolidColor(Lilac)
+                                    )
+                                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp, Alignment.End)) {
+                                        Pill(stringResource(R.string.cancel), false) { dialog = "" }
+                                        Pill(stringResource(R.string.save), title.isNotBlank()) {
+                                            if (title.isNotBlank()) {
+                                                if(saved.any { it.name==title.trim() }) dialog="replace" else save()
+                                            }
+                                        }
                                     }
                                 }
                                 saved.forEach { theme ->
@@ -199,9 +212,11 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
                                         if (draft.avatar.isNotBlank()) AsyncImage(AppearanceFiles.file(context,draft.avatar),null,
                                             Modifier.matchParentSize(),contentScale=ContentScale.Crop)
                                     }
-                                    Column(Modifier.padding(start=16.dp)) {
+                                    Column(Modifier.padding(start=16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Label(draft.profile,19,weight=FontWeight.Bold)
-                                        TextButton({ title=draft.profile; dialog="name" }) { Text(stringResource(R.string.rename_profile)) }
+                                        Pill(stringResource(R.string.rename_profile), false, Icons.Rounded.Edit) {
+                                            title=draft.profile; dialog="name"
+                                        }
                                     }
                                 }
                                 MenuLine(Icons.Rounded.PhotoCamera,stringResource(R.string.art_profile)) { avatar.launch(arrayOf("image/*")) }
@@ -222,7 +237,7 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
                                         if(at>=0 && at<draft.pins.lastIndex) Action(Icons.Rounded.ArrowDownward,R.string.move_down,Quiet,19.dp) {
                                             draft=draft.copy(pins=draft.pins.moved(at,at+1))
                                         }
-                                        Switch(at>=0,{ checked ->
+                                        GlassSwitch(at>=0,{ checked ->
                                             draft=draft.copy(pins=if(checked) listOf(mix.id)+draft.pins else draft.pins-mix.id)
                                         },enabled=at>=0 || draft.pins.size<8)
                                     }
@@ -253,39 +268,44 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
                 "delete" -> R.string.theme_delete
                 else -> R.string.theme_session
             }
-            AlertDialog(onDismissRequest={ dialog="" },title={ Label(stringResource(label),21,weight=FontWeight.Bold,lines=3) },
-                text={
-                    if (input) Column(Modifier.fillMaxWidth()) {
-                        Label(stringResource(if(dialog=="name") R.string.short_name else R.string.theme_name),13,Quiet)
-                        androidx.compose.foundation.text.BasicTextField(title,{ title=it.take(if(dialog=="name") 45 else 60) },
-                            Modifier.fillMaxWidth().padding(top=8.dp).glass(12.dp,White.copy(.07f)).padding(14.dp),
-                            singleLine=true,textStyle=MaterialTheme.typography.bodyLarge.copy(color=White,fontFamily=uiFont),
-                            cursorBrush=SolidColor(Lilac))
-                    }
-                    else if (dialog=="delete" || dialog=="replace") Label(title,16)
-                },
-                confirmButton={
-                    TextButton(enabled=!input || title.isNotBlank(),onClick={
-                        when(dialog) {
-                            "replace" -> save()
-                            "delete" -> {
-                                saved.find { it.name==title }?.let { theme -> fileTask { model.settings.saveTheme(theme,true) } }
-                                dialog=""
-                            }
-                            "reset" -> { draft=initialLook.copy(profile=draft.profile,avatar=draft.avatar,pins=draft.pins); dialog="" }
-                            "name" -> { draft=draft.copy(profile=title.trim()); dialog="" }
-                            else -> { dialog=""; apply() }
+            GlassDialog(
+                title = stringResource(label),
+                onDismiss = { dialog = "" },
+                confirmLabel = stringResource(when(dialog) {
+                    "delete" -> R.string.delete
+                    "reset" -> R.string.reset
+                    else -> R.string.save
+                }),
+                confirmEnabled = !input || title.isNotBlank(),
+                destructive = dialog == "delete",
+                dismissLabel = stringResource(if (dialog == "leave") R.string.theme_discard else R.string.cancel),
+                onDismissAction = { if (dialog == "leave") nav.back(); dialog = "" },
+                onConfirm = {
+                    when(dialog) {
+                        "replace" -> save()
+                        "delete" -> {
+                            saved.find { it.name == title }?.let { theme -> fileTask { model.settings.saveTheme(theme, true) } }
+                            dialog = ""
                         }
-                    }) { Text(stringResource(when(dialog) {
-                        "delete" -> R.string.delete
-                        "reset" -> R.string.reset
-                        else -> R.string.save
-                    })) }
-                },dismissButton={
-                    TextButton({ if (dialog=="leave") nav.back(); dialog="" }) {
-                        Text(stringResource(if(dialog=="leave") R.string.theme_discard else R.string.cancel))
+                        "reset" -> { draft = initialLook.copy(profile = draft.profile, avatar = draft.avatar, pins = draft.pins); dialog = "" }
+                        "name" -> { draft = draft.copy(profile = title.trim()); dialog = "" }
+                        else -> { dialog = ""; apply() }
                     }
-                })
+                }
+            ) {
+                if (input) Column(Modifier.fillMaxWidth()) {
+                    Label(stringResource(if (dialog == "name") R.string.short_name else R.string.theme_name), 12, Quiet, FontWeight.SemiBold)
+                    androidx.compose.foundation.text.BasicTextField(
+                        title, { title = it.take(if (dialog == "name") 45 else 60) },
+                        Modifier.fillMaxWidth().padding(top = 8.dp).frost(14.dp, base = Ink.copy(.5f)).padding(14.dp),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = White, fontFamily = uiFont),
+                        cursorBrush = SolidColor(Lilac)
+                    )
+                } else if (dialog == "delete" || dialog == "replace") {
+                    Label(title, 15, Quiet)
+                }
+            }
         }
     }
 }

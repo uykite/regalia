@@ -4,9 +4,11 @@ import app.regalia.domain.*
 import app.regalia.playback.ANDROID_VR_UA
 import app.regalia.playback.IOS_UA
 import app.regalia.playback.MOBILE_UA
+import app.regalia.playback.youtubeStreamRequest
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Call
@@ -15,6 +17,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.encodeToString
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.schabi.newpipe.extractor.NewPipe
 import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.ServiceList
@@ -64,6 +68,12 @@ private fun JsonObject.array(key: String) = (get(key) as? JsonArray).orEmpty().f
 private fun String.large() = replace("-large.", "-t500x500.").replace("http://", "https://")
 private fun JsonObject.art() = str("artwork_url").ifBlank { obj("user").str("avatar_url") }.large()
 
+private val scTagRegex = Regex(""""([^"]+)"|(\S+)""")
+private fun parseScTags(raw: String): List<String> =
+    scTagRegex.findAll(raw).mapNotNull { m ->
+        (m.groupValues[1].ifBlank { m.groupValues[2] }).trim().takeIf { it.isNotBlank() }
+    }.distinct().take(12).toList()
+
 internal fun scTrack(o: JsonObject): Track {
     val full = maxOf(o.num("full_duration"), o.num("duration"))
     val audio = o.obj("media").array("transcodings")
@@ -74,7 +84,8 @@ internal fun scTrack(o: JsonObject): Track {
         publisher.str("artist").ifBlank { o.obj("user").str("username") },
         o.str("permalink_url"), o.str("artwork_url").large(), full, o.str("waveform_url"), preview, publisher.str("album_title"),
         isrc=publisher.str("isrc"), verified=o.obj("user").str("verified")=="true",
-        uploader=o.obj("user").str("username"),plays=o.num("playback_count"))
+        uploader=o.obj("user").str("username"),plays=o.num("playback_count"),
+        genre=o.str("genre").trim(), tags=parseScTags(o.str("tag_list")))
 }
 
 interface KeyStore {
@@ -87,20 +98,35 @@ private class Lookup(val active: () -> Boolean) {
     val call = AtomicReference<Call?>()
 }
 private val lookup = ThreadLocal<Lookup>()
-private fun Call.executeScoped(): okhttp3.Response {
+private fun checkLookupActive() {
+    if (lookup.get()?.active?.invoke() == false) throw CancellationException("Lookup cancelled")
+}
+internal fun Call.executeScoped(): okhttp3.Response {
     lookup.get()?.let { owner ->
         owner.call.set(this)
-        if (!owner.active()) cancel()
-        timeout().timeout(10,TimeUnit.SECONDS)
+        checkLookupActive()
+        timeout().timeout(8,TimeUnit.SECONDS)
     }
     return execute()
 }
-private suspend fun <T> lookupIo(block: () -> T) = withContext(Dispatchers.IO) {
+internal suspend fun <T> lookupIo(block: () -> T) = withContext(Dispatchers.IO) {
     suspendCancellableCoroutine<T> { continuation ->
         val owner = Lookup { continuation.isActive }
         continuation.invokeOnCancellation { owner.call.get()?.cancel() }
         lookup.set(owner)
         try { continuation.resumeWith(runCatching(block)) } finally { lookup.remove() }
+    }
+}
+
+internal class PlaylistPages {
+    // SoundCloud consumes a shrinking list of track IDs. YouTube can reuse one URL with new POST data.
+    private data class Cursor(val url: String?, val id: String?, val remaining: Int, val body: ByteString?)
+    private val seen = mutableSetOf<Cursor>()
+    fun advance(page: Page?): Boolean {
+        if (page == null || !Page.isValid(page)) return false
+        val cursor = Cursor(page.url, page.id, page.ids?.size ?: 0, page.body?.toByteString())
+        if (!seen.add(cursor)) throw IOException("Repeated playlist page")
+        return true
     }
 }
 
@@ -116,7 +142,20 @@ class PipeDownloader(private val http: OkHttpClient) : Downloader() {
             b.removeHeader(key)
             values.forEach { b.addHeader(key, it) }
         }
-        http.newCall(b.build()).executeScoped().use { r ->
+        val callRequest = b.build()
+        return try {
+            read(callRequest)
+        } catch (e: IOException) {
+            checkLookupActive()
+            // Retry this idempotent read only. Replaying all prior pages can duplicate a large import.
+            if (playlistData.get() == null || callRequest.method != "GET" ||
+                (e !is InterruptedIOException && e !is SocketException)) throw e
+            read(callRequest)
+        }
+    }
+
+    private fun read(request: Request): Response {
+        http.newCall(request).executeScoped().use { r ->
             val text = r.body?.string().orEmpty()
             val captured = playlistData.get()
             if (captured != null && r.request.url.host == "api-v2.soundcloud.com" && r.isSuccessful) {
@@ -163,11 +202,18 @@ class Catalog @Inject constructor(
     private val jsSolver: YoutubeJsSolver = NoopYoutubeJsSolver
 ) {
     val youtubeSignedIn: Boolean get() = ytAuth.signedIn
-    fun saveYoutubeCookies(cookie: String) { ytAuth.save(cookie) }
+    fun saveYoutubeCookies(cookie: String) {
+        ytAuth.save(cookie)
+        preferredYtClient = null
+    }
     fun clearYoutubeAuth() {
         ytAuth.clear()
         ytPoToken = ""
+        preferredYtClient = null
     }
+    @Volatile private var preferredYtClient: String? = null
+    private val playerFetchLock = Any()
+    private val visitorFetchLock = Any()
     @Volatile private var ytVisitorData: String = ""
     @Volatile private var ytVisitorFetched: Long = 0L
     @Volatile private var ytPoToken: String = ""
@@ -182,8 +228,10 @@ class Catalog @Inject constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,List<Int>>?) = size>24
     }
     private val waveLocks=Array(8) { Mutex() }
-    private val searches=object: LinkedHashMap<String,Pair<Long,List<Hit>>>(24,.75f,true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String,Pair<Long,List<Hit>>>?) = size>16
+    private data class SearchKey(val source: Source, val kind: Kind, val query: String, val music: Boolean)
+    private data class SearchPage(val at: Long, val hits: List<Hit>)
+    private val searches = object : LinkedHashMap<SearchKey, SearchPage>(48, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SearchKey, SearchPage>?) = size > 40
     }
     init { NewPipe.init(downloader) }
 
@@ -232,11 +280,12 @@ class Catalog @Inject constructor(
     private fun tracks(path: String, vararg args: Pair<String,String>) =
         api(path, *args, "limit" to "40").jsonObject.array("collection").map {
             scTrack((it["track"] as? JsonObject) ?: it)
-        }.filter { it.title.isNotBlank() && it.url.isNotBlank() }.distinctBy { it.id }
+        }.filter { it.id.removePrefix("sc:").toLongOrNull()?.let { id -> id > 0 } == true &&
+            it.title.isNotBlank() && webHost(it.url, "soundcloud.com") }.distinctBy { it.id }
 
-    suspend fun charts(genre: String) = withContext(Dispatchers.IO) {
+    suspend fun charts(genre: String) = readPublic {
         val tag="soundcloud:genres:$genre"
-        if(genre=="all-music") return@withContext tracks("charts","genre" to tag,"kind" to "trending")
+        if(genre=="all-music") return@readPublic tracks("charts","genre" to tag,"kind" to "trending")
         val chart=try {
             tracks("charts","genre" to tag,"kind" to "top")
         } catch(e: HttpFailure) {
@@ -255,16 +304,241 @@ class Catalog @Inject constructor(
             tracks("search/tracks","q" to term)
         }
     }
-    suspend fun related(track: Track): List<Track> = withContext(Dispatchers.IO) {
-        val id = if (track.sc) track.id.substringAfter(':') else {
-            tracks("search/tracks","q" to "${track.artist} ${track.title}").firstOrNull()
-                ?.id?.substringAfter(':') ?: return@withContext emptyList()
+    private fun parseDurationText(raw: String): Long {
+        val parts = raw.trim().split(':').mapNotNull { it.toLongOrNull() }
+        if (parts.isEmpty()) return 0L
+        return when (parts.size) {
+            2 -> (parts[0] * 60 + parts[1]) * 1000L
+            3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000L
+            else -> 0L
         }
-        tracks("tracks/$id/related").filterNot { it.id == track.id }
     }
+
+    private fun extractYtPanelTracks(element: JsonElement, out: MutableList<Track>) {
+        when (element) {
+            is JsonObject -> {
+                val renderer = element["playlistPanelVideoRenderer"] as? JsonObject
+                if (renderer != null) {
+                    val videoId = renderer.str("videoId")
+                    val title = renderer.obj("title").array("runs").joinToString("") { it.str("text") }.trim()
+                    val bylineRuns = renderer.obj("shortBylineText").array("runs")
+                        .ifEmpty { renderer.obj("longBylineText").array("runs") }
+                    val artist = bylineRuns.firstOrNull()?.str("text").orEmpty().trim()
+                    val lenText = renderer.obj("lengthText").array("runs").joinToString("") { it.str("text") }
+                        .ifBlank { renderer.obj("lengthText").str("simpleText") }
+                    val thumbs = renderer.obj("thumbnail").array("thumbnails")
+                    val art = thumbs.maxByOrNull { it.num("width") }?.str("url").orEmpty()
+                    if (videoId.matches(Regex("""[\w-]{6,32}""")) && title.isNotBlank()) {
+                        out.add(
+                            Track(
+                                id = "yt:$videoId",
+                                title = title,
+                                artist = youtubeArtistName(artist).ifBlank { artist },
+                                url = "https://www.youtube.com/watch?v=$videoId",
+                                art = art,
+                                duration = parseDurationText(lenText),
+                                musicCatalog = true,
+                                uploader = artist
+                            )
+                        )
+                    }
+                    return
+                }
+                element.values.forEach { extractYtPanelTracks(it, out) }
+            }
+            is JsonArray -> element.forEach { extractYtPanelTracks(it, out) }
+            else -> Unit
+        }
+    }
+
+    suspend fun youtubeRelated(track: Track): List<Track> = withContext(Dispatchers.IO) {
+        val videoId = if (!track.sc && track.id.startsWith("yt:")) track.id.removePrefix("yt:") else {
+            runCatching {
+                search("${track.artist} ${track.title}", Source.YT, Kind.TRACK)
+                    .firstOrNull()?.track?.id?.removePrefix("yt:")
+            }.getOrNull().orEmpty()
+        }
+        if (videoId.isBlank()) return@withContext emptyList()
+
+        val innerTubeTracks = runCatching {
+            val body = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20260707.12.00")
+                        put("hl", "en")
+                        put("gl", "US")
+                        if (ytVisitorData.isNotBlank()) put("visitorData", ytVisitorData)
+                    }
+                }
+                put("videoId", videoId)
+                put("playlistId", "RDAMVM$videoId")
+                put("isAudioOnly", true)
+            }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+
+            val req = Request.Builder()
+                .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                .header("User-Agent", BROWSER)
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .header("X-YouTube-Client-Name", "67")
+                .header("X-YouTube-Client-Version", "1.20260707.12.00")
+                .post(body)
+                .build()
+
+            val text = lookupIo {
+                http.newCall(req).executeScoped().use { r ->
+                    if (!r.isSuccessful) throw HttpFailure(r.code)
+                    r.body?.string().orEmpty()
+                }
+            }
+            val parsed = json.parseToJsonElement(text)
+            val collected = mutableListOf<Track>()
+            extractYtPanelTracks(parsed, collected)
+            collected.distinctBy(Track::id).filterNot { it.id == "yt:$videoId" || it.id == track.id }
+        }.getOrDefault(emptyList())
+
+        ensureActive()
+        if (innerTubeTracks.size >= 3) return@withContext innerTubeTracks.take(25)
+
+        val fallback = runCatching<List<Track>> {
+            lookupIo {
+                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                extractor.fetchPage()
+                extractor.relatedItems?.getItems().orEmpty()
+                    .filterIsInstance<StreamInfoItem>()
+                    .filter { it.duration > 0 }
+                    .map(::youtubeTrack)
+                    .filterNot { it.id == "yt:$videoId" || it.id == track.id }
+            }
+        }.getOrDefault(emptyList())
+
+        (innerTubeTracks + fallback).distinctBy(Track::id).take(25)
+    }
+
+    suspend fun related(track: Track): List<Track> = withContext(Dispatchers.IO) {
+        if (track.sc) {
+            val id = track.id.substringAfter(':')
+            return@withContext lookupIo { tracks("tracks/$id/related") }.filterNot { it.id == track.id }
+        }
+        val yt = runCatching { youtubeRelated(track) }.getOrDefault(emptyList())
+        if (yt.isNotEmpty()) return@withContext yt
+        relatedSoundCloudFallback(track)
+    }
+
+    private suspend fun relatedSoundCloudFallback(track: Track): List<Track> = try {
+        lookupIo {
+            val seed = tracks("search/tracks", "q" to "${track.artist} ${track.title}")
+                .firstOrNull()?.id?.substringAfter(':') ?: return@lookupIo emptyList()
+            tracks("tracks/$seed/related").filterNot { it.id == track.id }
+        }
+    } catch (_: Exception) {
+        currentCoroutineContext().ensureActive()
+        emptyList()
+    }
+
+    suspend fun relatedHybrid(track: Track): List<Track> = withContext(Dispatchers.IO) {
+        if (track.sc) {
+            val sc = try { related(track) } catch (_: Exception) { ensureActive(); emptyList() }
+            if (sc.size >= 6) return@withContext sc
+            val yt = runCatching { youtubeRelated(track) }.getOrDefault(emptyList())
+            (sc + yt).distinctBy(Track::id).filterNot { it.id == track.id }
+        } else {
+            val yt = runCatching { youtubeRelated(track) }.getOrDefault(emptyList())
+            if (yt.size >= 6) return@withContext yt
+            val sc = relatedSoundCloudFallback(track)
+            (yt + sc).distinctBy(Track::id).filterNot { it.id == track.id }
+        }
+    }
+
+    suspend fun moodTracks(mood: TrackMood, topGenre: String = ""): List<Track> = withContext(Dispatchers.IO) {
+        val baseQueries = when (mood) {
+            TrackMood.AGGRESSIVE -> listOf("phonk aggressive", "dark trap rage")
+            TrackMood.ENERGETIC -> listOf("energetic electronic dance", "upbeat hip hop workout")
+            TrackMood.HAPPY -> listOf("feel good indie pop", "upbeat pop summer")
+            TrackMood.CALM -> listOf("chill lofi ambient", "soft acoustic indie")
+            TrackMood.SAD -> listOf("sad melancholy indie", "post punk emotional")
+            TrackMood.NIGHT -> listOf("synthwave night drive", "late night atmospheric")
+        }
+        val q1 = if (topGenre.isNotBlank()) "${baseQueries.first()} $topGenre" else baseQueries.first()
+        val q2 = baseQueries.last()
+        supervisorScope {
+            val ytDeferred = async { runCatching { search(q1, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }.getOrDefault(emptyList()) }
+            val scDeferred = async { runCatching { search(q2, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }.getOrDefault(emptyList()) }
+            (ytDeferred.await().take(16) + scDeferred.await().take(16)).distinctBy(Track::id)
+        }
+    }
+
+    suspend fun artistTopTracks(artist: String, preferYt: Boolean): List<Track> = withContext(Dispatchers.IO) {
+        val clean = youtubeArtistName(artist).ifBlank { artist.trim() }
+        if (clean.isBlank()) return@withContext emptyList()
+        val source = if (preferYt) Source.YT else Source.SC
+        runCatching {
+            search(clean, source, Kind.TRACK).mapNotNull(Hit::track)
+                .filter { artistMatches(clean, it.artist) }
+                .take(12)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun explorationTracks(avoidGenres: Set<String>, mood: TrackMood?): List<Track> = withContext(Dispatchers.IO) {
+        val query = if (mood != null) {
+            when (mood) {
+                TrackMood.CALM -> listOf("modern jazz chill", "acoustic indie folk", "downtempo ambient")
+                TrackMood.AGGRESSIVE -> listOf("industrial electronic", "punk rock energy", "drum and bass heavy")
+                TrackMood.SAD -> listOf("shoegaze dreamy", "indie folk melancholy", "slow blues soul")
+                TrackMood.NIGHT -> listOf("deep house atmospheric", "trip hop dark", "darkwave electronic")
+                TrackMood.ENERGETIC -> listOf("funk groove upbeat", "uk garage dance", "indie rock drive")
+                TrackMood.HAPPY -> listOf("nu disco summer", "afrobeat groove", "bossa nova chill")
+            }.random()
+        } else {
+            val allStyles = listOf(
+                "indie" to "indie alternative",
+                "electronic" to "electronic synthwave",
+                "rock" to "alt rock indie",
+                "hiphoprap" to "hip hop funk soul",
+                "pop" to "indie pop nu disco",
+                "danceedm" to "uk garage house"
+            )
+            val normAvoid = avoidGenres.map(::normalized).filter(String::isNotBlank)
+            val fresh = allStyles.filter { (key, q) ->
+                val normKey = normalized(key)
+                val normQ = normalized(q)
+                normAvoid.none { avoid -> normKey.contains(avoid) || avoid.contains(normKey) || normQ.contains(avoid) }
+            }
+            (fresh.ifEmpty { allStyles }).random().second
+        }
+        val preferYt = kotlin.random.Random.nextBoolean()
+        val source = if (preferYt) Source.YT else Source.SC
+        val primary = runCatching { search(query, source, Kind.TRACK).mapNotNull(Hit::track) }.getOrDefault(emptyList())
+        if (primary.size >= 6) return@withContext primary.take(14)
+        val fallback = runCatching {
+            search(query, if (preferYt) Source.SC else Source.YT, Kind.TRACK).mapNotNull(Hit::track)
+        }.getOrDefault(emptyList())
+        (primary + fallback).distinctBy(Track::id).take(14)
+    }
+    internal fun scAlbumHit(item: JsonObject): Hit = Hit(
+        id = item.str("id"),
+        name = item.str("title"),
+        by = item.obj("user").str("username"),
+        art = item.art(),
+        url = item.str("permalink_url"),
+        source = Source.SC,
+        kind = Kind.ALBUM,
+        verified = item.obj("user").str("verified") == "true",
+        trackCount = item.str("track_count").toLongOrNull() ?: -1L,
+        year = item.str("release_date").ifBlank { item.str("display_date") }.take(4)
+    )
+
+    private fun JsonObject.scAlbums() = array("collection").map(::scAlbumHit)
+        .filter { it.id.isNotBlank() && webHost(it.url, "soundcloud.com") && it.name.isNotBlank() }
+        .distinctBy(Hit::id)
+
     private fun soundCloudSearch(term: String, kind: Kind): List<Hit> {
+        if (kind == Kind.ALBUM) {
+            return api("search/albums", "q" to term, "limit" to "45").jsonObject.scAlbums()
+        }
         val source = Source.SC
-        val type = when (kind) { Kind.TRACK -> "tracks"; Kind.ARTIST -> "users"; Kind.PLAYLIST -> "playlists" }
+        val type = when (kind) { Kind.TRACK -> "tracks"; Kind.ARTIST -> "users"; Kind.PLAYLIST -> "playlists"; Kind.ALBUM -> "albums" }
         return api("search/$type","q" to term,"limit" to "45").jsonObject.array("collection").map { item ->
             val song = if (kind == Kind.TRACK) scTrack(item) else null
             val artist = kind == Kind.ARTIST
@@ -276,7 +550,7 @@ class Catalog @Inject constructor(
                 followers=if (artist) item.str("followers_count").toLongOrNull() ?: -1L else -1L,
                 trackCount=if (artist) item.str("track_count").toLongOrNull() ?: -1L else -1L,
                 artistId=if (artist) item.str("id") else "")
-        }
+        }.filter { it.id.isNotBlank() && it.name.isNotBlank() && webHost(it.url,"soundcloud.com") }
     }
 
     private fun soundCloudSuggestions(term: String): List<String> = runCatching {
@@ -303,6 +577,7 @@ class Catalog @Inject constructor(
     private fun youtubeSearch(query: String, kind: Kind, music: Boolean = false): List<Hit> {
         val filter = when (kind) {
             Kind.TRACK -> if (music) "music_songs" else "videos"
+            Kind.ALBUM -> "music_albums"
             Kind.ARTIST -> if (music) "music_artists" else "channels"
             Kind.PLAYLIST -> "playlists"
         }
@@ -310,6 +585,18 @@ class Catalog @Inject constructor(
         extractor.fetchPage()
         return extractor.initialPage.items.mapNotNull { item ->
             val song = (item as? StreamInfoItem)?.takeIf { kind == Kind.TRACK && it.duration > 0 }?.let { youtubeTrack(it).copy(musicCatalog=music) }
+            if (item is PlaylistInfoItem && kind == Kind.ALBUM) {
+                return@mapNotNull Hit(
+                    id = item.url,
+                    name = item.name,
+                    by = item.uploaderName.orEmpty(),
+                    art = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                    url = item.url,
+                    source = Source.YT,
+                    kind = Kind.ALBUM,
+                    trackCount = item.streamCount
+                )
+            }
             if (item is ChannelInfoItem && kind == Kind.ARTIST) {
                 val channelId = youtubeChannelId(item.url)
                 return@mapNotNull Hit(
@@ -334,54 +621,101 @@ class Catalog @Inject constructor(
         }
     }
 
-    private suspend fun lookupArtists(query: String, source: Source): List<Hit> {
-        if (source == Source.SC) return readPublic { soundCloudSearch(query, Kind.ARTIST) }
-        return supervisorScope {
-            val jobs = listOf(true, false).map { music ->
-                async { runCatching { lookupIo { youtubeSearch(query, Kind.ARTIST, music) } } }
+    // Cache each catalogue independently. A failed video request must be retried even
+    // when the music page for the same query was complete and can be reused.
+    private suspend fun searchPage(query: String, source: Source, kind: Kind, music: Boolean = false): List<Hit> {
+        val key = SearchKey(source, kind, query.trim().lowercase(java.util.Locale.ROOT), music)
+        val cached = synchronized(searches) { searches[key] }
+        if (cached != null && System.nanoTime() - cached.at in 0..45_000_000_000L) return cached.hits
+        val hits = if (source == Source.SC) readPublic { soundCloudSearch(query, kind) }
+        else withTimeoutOrNull(10_000) {
+            // NewPipe can make several calls for a single page. Bound the whole operation.
+            lookupIo { youtubeSearch(query, kind, music) }
+        } ?: throw IOException("YouTube search timed out")
+        if (hits.isNotEmpty()) synchronized(searches) { searches[key] = SearchPage(System.nanoTime(), hits) }
+        return hits
+    }
+
+    // Search displays an early page and merges late results. Playback can finish on a
+    // confirmed match immediately, cancelling the other request when leaving this scope.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun <T> withYoutubePages(
+        query: String, kind: Kind,
+        consume: suspend (early: List<Hit>, all: suspend () -> List<Hit>) -> T
+    ): T = supervisorScope {
+        val music = async { runCatching { searchPage(query, Source.YT, kind, music = true) } }
+        val videos = async { runCatching { searchPage(query, Source.YT, kind) } }
+        try {
+            val first = select {
+                music.onAwait { it }
+                videos.onAwait { it }
+            }.getOrNull().orEmpty()
+            val early = if (music.isCompleted && videos.isCompleted) emptyList() else first
+            consume(early) {
+                // Provider order is stable regardless of which request won the race.
+                // Once one catalogue returned results, don't stall the UI for 10s on the other.
+                val pages = if (early.isNotEmpty()) {
+                    withTimeoutOrNull(3_000) { awaitAll(music, videos) } ?: listOfNotNull(
+                        if (music.isCompleted) music.getCompleted() else null,
+                        if (videos.isCompleted) videos.getCompleted() else null
+                    )
+                } else awaitAll(music, videos)
+                ensureActive()
+                if (pages.all { it.isFailure }) throw pages.first().exceptionOrNull()!!
+                pages.flatMap { it.getOrDefault(emptyList()) }
             }
-            val pages = jobs.awaitAll()
-            ensureActive()
-            if (pages.all { it.isFailure }) throw pages.first().exceptionOrNull()!!
-            pages.flatMap { it.getOrDefault(emptyList()) }
+        } finally {
+            music.cancel()
+            videos.cancel()
         }
     }
 
-    private suspend fun lookupTracks(query: String, source: Source): List<Hit> {
-        if (source==Source.SC) {
-            val key=query.trim().lowercase(java.util.Locale.ROOT)
-            val cached=synchronized(searches) { searches[key] }
-            if(cached!=null && System.nanoTime()-cached.first in 0..45_000_000_000L) return cached.second
-            val hits=readPublic { soundCloudSearch(query,Kind.TRACK) }
-            if(hits.isNotEmpty()) synchronized(searches) { searches[key]=System.nanoTime() to hits }
-            return hits
-        }
-        return supervisorScope {
-            // Search independently so a temporary failure in one YouTube catalogue cannot hide the other.
-            val jobs = listOf(true,false).map { music ->
-                async { runCatching { lookupIo { youtubeSearch(query,Kind.TRACK,music) } } }
+    private suspend fun lookupSearch(
+        query: String, source: Source, kind: Kind,
+        onPage: (suspend (List<Hit>) -> Unit)? = null
+    ): List<Hit> {
+        if (kind == Kind.ALBUM) {
+            return if (source == Source.SC) searchPage(query, Source.SC, Kind.ALBUM)
+            else {
+                val music = runCatching { searchPage(query, Source.YT, Kind.ALBUM, music = true) }
+                currentCoroutineContext().ensureActive()
+                music.getOrNull()?.takeIf { it.isNotEmpty() } ?: try {
+                    searchPage("$query album", Source.YT, Kind.PLAYLIST).map { it.copy(kind = Kind.ALBUM) }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    // A healthy, empty Music page is authoritative. Two failed lookups are not.
+                    if (music.isFailure) throw e
+                    emptyList()
+                }
             }
-            val pages = jobs.awaitAll()
-            ensureActive()
-            if (pages.all { it.isFailure }) throw pages.first().exceptionOrNull()!!
-            pages.flatMap { it.getOrDefault(emptyList()) }
+        }
+        if (source == Source.SC || kind == Kind.PLAYLIST) return searchPage(query, source, kind)
+        return withYoutubePages(query, kind) { early, all ->
+            if (early.isNotEmpty()) onPage?.invoke(early)
+            all()
         }
     }
 
-    suspend fun search(term: String, source: Source, kind: Kind): List<Hit> = withContext(Dispatchers.IO) {
+    private suspend fun lookupTracks(query: String, source: Source) = lookupSearch(query, source, Kind.TRACK)
+
+    suspend fun search(
+        term: String, source: Source, kind: Kind,
+        onPartial: (suspend (List<Hit>) -> Unit)? = null
+    ): List<Hit> = withContext(Dispatchers.IO) {
         val query = term.trim().replace(Regex("""\s+""")," ").take(300)
         if (query.isBlank()) return@withContext emptyList()
         if (kind == Kind.ARTIST) {
-            val raw = lookupArtists(query, source)
+            val raw = lookupSearch(query, source, kind) { onPartial?.invoke(rankArtists(query, it)) }
             var ranked = rankArtists(query, raw)
             if (!hasStrongArtistResult(query, ranked) && query.length in 3..80) {
+                if (source == Source.YT && ranked.isNotEmpty()) onPartial?.invoke(ranked)
                 val alternatives = buildList {
                     addAll(alternativeQueries(query))
                     if (source == Source.SC) addAll(lookupIo { soundCloudSuggestions(query) })
                 }.distinctBy { normalized(it) }.filter { normalized(it) != normalized(query) }.take(2)
                 for (alt in alternatives) {
                     ensureActive()
-                    val other = try { lookupArtists(alt, source) } catch (_: Exception) { ensureActive(); continue }
+                    val other = try { lookupSearch(alt, source, kind) } catch (_: Exception) { ensureActive(); continue }
                     if (other.isEmpty()) continue
                     val combined = rankArtists(query, other + raw)
                     val altRanked = rankArtists(alt, other)
@@ -393,17 +727,35 @@ class Catalog @Inject constructor(
             }
             return@withContext ranked
         }
-        if (kind == Kind.PLAYLIST) return@withContext lookupIo {
-            if (source==Source.SC) soundCloudSearch(query,kind) else youtubeSearch(query,kind)
-        }.distinctBy { it.id }
-        val raw = lookupTracks(query,source)
+        if (kind == Kind.ALBUM) {
+            val qNorm = normalized(query)
+            return@withContext lookupSearch(query, source, Kind.ALBUM)
+                .distinctBy(Hit::id)
+                .sortedByDescending { hit ->
+                    val nameNorm = normalized(hit.name)
+                    val byNorm = normalized(hit.by)
+                    var score = 0
+                    if (nameNorm == qNorm) score += 60
+                    else if (nameNorm.contains(qNorm)) score += 32
+                    if (byNorm == qNorm || (qNorm.isNotEmpty() && byNorm.contains(qNorm))) score += 26
+                    if (hit.trackCount > 0) score += 8
+                    if (hit.verified) score += 6
+                    score
+                }
+        }
+        if (kind == Kind.PLAYLIST) return@withContext searchPage(query, source, kind).distinctBy { it.id }
         fun ranked(text: String, hits: List<Hit>): List<Hit> {
             val byTrack = hits.associateBy { it.track }
             return rankTracks(text,hits.mapNotNull(Hit::track)).mapNotNull { byTrack[it] }
         }
+        val raw = lookupSearch(query, source, kind) { onPartial?.invoke(ranked(query, it)) }
         val initial = ranked(query,raw)
         if (!hasGoodResult(query,initial.mapNotNull(Hit::track)) && query.length in 3..80) {
-            for (alternative in alternativeQueries(query)) {
+            if (source == Source.YT && initial.isNotEmpty()) onPartial?.invoke(initial)
+            val alternatives = if (source == Source.YT && initial.isNotEmpty()) {
+                listOfNotNull(transliterationQuery(query))
+            } else alternativeQueries(query)
+            for (alternative in alternatives) {
                 ensureActive()
                 val other = try { lookupTracks(alternative,source) } catch (_: Exception) { ensureActive(); continue }
                 val candidates = ranked(alternative,other)
@@ -423,11 +775,18 @@ class Catalog @Inject constructor(
         initial
     }
 
+    private suspend fun <T> artistSection(block: () -> List<T>): Result<List<T>> = try {
+        Result.success(lookupIo(block))
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        Result.failure(e)
+    }
+
     private suspend fun openYoutubeArtist(hit: Hit): CollectionPage {
         val cleanName = youtubeArtistName(hit.name).ifBlank { hit.name.trim() }
         val channelId = youtubeChannelId(hit.artistId.ifBlank { hit.url })
         val isTopic = hit.musicArtist || hit.name != cleanName
-        var lastError: Throwable? = null
+        val lastError = AtomicReference<Throwable?>()
 
         suspend fun musicSongs(): List<Track> = try {
             lookupIo {
@@ -444,7 +803,7 @@ class Catalog @Inject constructor(
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            lastError = e
+            lastError.set(e)
             emptyList()
         }
 
@@ -461,7 +820,7 @@ class Catalog @Inject constructor(
                     }
                 } catch (e: Exception) {
                     currentCoroutineContext().ensureActive()
-                    lastError = e
+                    lastError.set(e)
                     emptyList()
                 }
                 if (result.isNotEmpty()) return result
@@ -494,31 +853,57 @@ class Catalog @Inject constructor(
             }
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            lastError = e
+            lastError.set(e)
             emptyList()
         }
 
-        val tracks = if (isTopic) {
-            val combined = supervisorScope {
+        return supervisorScope {
+            val albumsDeferred = async {
+                artistSection {
+                    youtubeSearch(cleanName, Kind.ALBUM, music = true)
+                        .filter { album ->
+                            album.by.isBlank() || artistMatches(cleanName, album.by) ||
+                                normalized(album.name).contains(normalized(cleanName))
+                        }
+                        .distinctBy(Hit::id)
+                        .take(16)
+                }
+            }
+            val tracks = if (isTopic) {
                 val music = async { musicSongs() }
                 val uploads = async { uploadsPlaylist() }
-                (music.await() + uploads.await()).distinctBy(Track::id)
+                (music.await() + uploads.await()).distinctBy(Track::id).ifEmpty { channelVideos() }
+            } else {
+                channelVideos().ifEmpty { uploadsPlaylist() }.ifEmpty { musicSongs() }
             }
-            combined.ifEmpty { channelVideos() }
-        } else {
-            channelVideos().ifEmpty { uploadsPlaylist() }.ifEmpty { musicSongs() }
+            val albums = albumsDeferred.await()
+            if (tracks.isEmpty() && albums.getOrNull().isNullOrEmpty()) {
+                lastError.get()?.let { throw it }
+                albums.getOrThrow()
+            }
+            CollectionPage(cleanName, tracks, albums.getOrNull().orEmpty())
         }
-        if (tracks.isEmpty() && lastError != null) throw lastError
-        return CollectionPage(cleanName, tracks)
     }
 
     suspend fun open(hit: Hit): CollectionPage = withContext(Dispatchers.IO) {
-        if (hit.kind == Kind.PLAYLIST) return@withContext playlist(hit.url,hit.source)
-        if (hit.source == Source.SC) return@withContext CollectionPage(hit.name,lookupIo { tracks("users/${hit.id}/tracks") })
+        if (hit.kind == Kind.PLAYLIST || hit.kind == Kind.ALBUM) return@withContext playlist(hit.url, hit.source)
+        if (hit.source == Source.SC) {
+            val songsDeferred = async { artistSection { tracks("users/${hit.id}/tracks") } }
+            val albumsDeferred = async {
+                artistSection { api("users/${hit.id}/albums", "limit" to "20").jsonObject.scAlbums() }
+            }
+            val songs = songsDeferred.await()
+            val albums = albumsDeferred.await()
+            if (songs.getOrNull().isNullOrEmpty() && albums.getOrNull().isNullOrEmpty()) {
+                songs.getOrThrow()
+                albums.getOrThrow()
+            }
+            return@withContext CollectionPage(hit.name, songs.getOrNull().orEmpty(), albums.getOrNull().orEmpty())
+        }
         openYoutubeArtist(hit)
     }
 
-    suspend fun playlist(raw: String, source: Source = Source.SC): CollectionPage = withContext(Dispatchers.IO) {
+    suspend fun playlist(raw: String, source: Source = Source.SC): CollectionPage = lookupIo {
         var link = raw.trim()
         if (source == Source.SC) {
             require(webHost(link,"soundcloud.com"))
@@ -535,19 +920,34 @@ class Catalog @Inject constructor(
             val extractor = service.getPlaylistExtractor(link)
             extractor.fetchPage()
             val result = mutableListOf<Track>()
+            val pages = PlaylistPages()
             var page = extractor.initialPage
             while (true) {
-                ensureActive()
+                checkLookupActive()
                 page.items.forEach {
+                    checkLookupActive()
                     result += if (source == Source.SC) captured[it.url]
                         ?: scTrack(api("resolve","url" to it.url).jsonObject) else youtubeTrack(it)
                 }
-                if (!Page.isValid(page.nextPage)) break
+                if (!pages.advance(page.nextPage)) break
                 page = extractor.getPage(page.nextPage)
             }
             require(result.isNotEmpty())
             CollectionPage(extractor.name, result)
         } finally { downloader.playlistData.remove() }
+    }
+
+    suspend fun warmYoutube() = withContext(Dispatchers.IO) {
+        try {
+            lookupIo { fetchVisitorData() }
+            val player = lookupIo { fetchYoutubePlayer() }
+            if (ytAuth.signedIn && player != null) {
+                jsSolver.warmup(player.first, player.second)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
     }
 
     private fun fetchYoutubePlayer(): Triple<String, String, Int?>? {
@@ -556,47 +956,59 @@ class Catalog @Inject constructor(
         if (h.isNotBlank() && js.isNotBlank() && System.currentTimeMillis() - ytPlayerFetched in 0..(6 * 3_600_000L)) {
             return Triple(h, js, ytPlayerSts)
         }
-        return runCatching {
-            val iframeReq = Request.Builder()
-                .url("https://www.youtube.com/iframe_api")
-                .header("User-Agent", BROWSER)
-                .build()
-            val iframeBody = http.newCall(iframeReq).executeScoped().use { r ->
-                if (!r.isSuccessful) {
-                    logYt("iframe_api HTTP ${r.code}")
-                    return@use ""
+        synchronized(playerFetchLock) {
+            val h2 = ytPlayerHash
+            val js2 = ytPlayerJs
+            if (h2.isNotBlank() && js2.isNotBlank() && System.currentTimeMillis() - ytPlayerFetched in 0..(6 * 3_600_000L)) {
+                return Triple(h2, js2, ytPlayerSts)
+            }
+            return try {
+                val iframeReq = Request.Builder()
+                    .url("https://www.youtube.com/iframe_api")
+                    .header("User-Agent", BROWSER)
+                    .build()
+                val iframeBody = http.newCall(iframeReq).executeScoped().use { r ->
+                    if (!r.isSuccessful) {
+                        logYt("iframe_api HTTP ${r.code}")
+                        return@use ""
+                    }
+                    r.body?.string().orEmpty()
                 }
-                r.body?.string().orEmpty()
-            }
-            val hash = playerHashRegex.find(iframeBody)?.groupValues?.get(1) ?: run {
-                logYt("iframe_api hash not found len=${iframeBody.length} sample=${iframeBody.take(180)}")
-                return@runCatching null
-            }
-            val baseReq = Request.Builder()
-                .url("https://www.youtube.com/s/player/$hash/player_ias.vflset/en_US/base.js")
-                .header("User-Agent", BROWSER)
-                .build()
-            val baseJs = http.newCall(baseReq).executeScoped().use { r ->
-                if (!r.isSuccessful) {
-                    logYt("base.js HTTP ${r.code} hash=$hash")
-                    return@use ""
+                val hash = playerHashRegex.find(iframeBody)?.groupValues?.get(1) ?: run {
+                    logYt("iframe_api hash not found len=${iframeBody.length}")
+                    return null
                 }
-                r.body?.string().orEmpty()
+                val baseReq = Request.Builder()
+                    .url("https://www.youtube.com/s/player/$hash/player_ias.vflset/en_US/base.js")
+                    .header("User-Agent", BROWSER)
+                    .build()
+                val baseJs = http.newCall(baseReq).executeScoped().use { r ->
+                    if (!r.isSuccessful) {
+                        logYt("base.js HTTP ${r.code} hash=$hash")
+                        return@use ""
+                    }
+                    r.body?.string().orEmpty()
+                }
+                if (baseJs.isBlank()) return null
+                val sts = stsRegex.find(baseJs)?.groupValues?.get(1)?.toIntOrNull()
+                ytPlayerHash = hash
+                ytPlayerJs = baseJs
+                ytPlayerSts = sts
+                ytPlayerFetched = System.currentTimeMillis()
+                logYt("loaded base.js hash=$hash len=${baseJs.length} sts=$sts")
+                Triple(hash, baseJs, sts)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logYt("fetchYoutubePlayer failed: ${e.javaClass.simpleName}")
+                null
             }
-            if (baseJs.isBlank()) return@runCatching null
-            val sts = stsRegex.find(baseJs)?.groupValues?.get(1)?.toIntOrNull()
-            ytPlayerHash = hash
-            ytPlayerJs = baseJs
-            ytPlayerSts = sts
-            ytPlayerFetched = System.currentTimeMillis()
-            logYt("loaded base.js hash=$hash len=${baseJs.length} sts=$sts")
-            Triple(hash, baseJs, sts)
-        }.onFailure {
-            logYt("fetchYoutubePlayer failed: ${it.javaClass.simpleName}: ${it.message}")
-        }.getOrNull()
+        }
     }
 
-    private fun resolveFormatUrl(videoId: String, fmt: JsonObject): String? {
+    private data class ResolvedFormat(val url: String, val unsolvedN: Boolean = false)
+
+    private fun resolveFormatUrl(videoId: String, fmt: JsonObject): ResolvedFormat? {
         val itag = fmt.str("itag")
         val direct = fmt.str("url")
         val cipher = fmt.str("signatureCipher").ifBlank { fmt.str("cipher") }
@@ -613,7 +1025,7 @@ class Catalog @Inject constructor(
                 return null
             }
             val parsed = runCatching { "https://x/?$cipher".toHttpUrl() }.getOrElse {
-                logYt("format video=$videoId itag=$itag bad cipher url: ${it.message}")
+                logYt("format video=$videoId itag=$itag bad cipher url")
                 return null
             }
             baseUrl = parsed.queryParameter("url")?.takeIf { it.startsWith("https://") } ?: run {
@@ -632,7 +1044,8 @@ class Catalog @Inject constructor(
         var sig: String? = null
         var newN: String? = null
         if (s != null || nParam != null) {
-            val ejsResult = fetchYoutubePlayer()?.let { (hash, js, _) ->
+            val player = fetchYoutubePlayer()
+            val ejsResult = player?.let { (hash, js, _) ->
                 jsSolver.solve(
                     playerHash = hash,
                     playerJs = js,
@@ -640,42 +1053,54 @@ class Catalog @Inject constructor(
                     sigChallenges = listOfNotNull(s)
                 )
             }
+            val allowRhinoFallback = jsSolver === NoopYoutubeJsSolver || player == null
             if (s != null) {
                 sig = ejsResult?.sig?.get(s)?.takeIf { it.isNotBlank() }
-                if (sig == null) {
+                if (sig == null && allowRhinoFallback) {
                     sig = try {
                         YoutubeJavaScriptPlayerManager.deobfuscateSignature(videoId, s).takeIf { it.isNotBlank() }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        logYt("deobfSig video=$videoId itag=$itag failed: ${e.javaClass.simpleName}: ${e.message}")
+                        logYt("deobfSig video=$videoId itag=$itag failed: ${e.javaClass.simpleName}")
                         null
                     }
                 }
             }
             if (nParam != null) {
                 newN = ejsResult?.n?.get(nParam)?.takeIf { it.isNotBlank() && it != nParam }
+                if (newN == null) {
+                    logYt("ejsFmt video=$videoId itag=$itag nUnsolved=true")
+                }
             }
             logYt("ejsFmt video=$videoId itag=$itag sigSolved=${sig != null} nSolved=${newN != null}")
-        }
-        if (s != null && sig == null) return null
-        val withSig = if (s != null && sig != null) {
-            baseUrl.toHttpUrl().newBuilder().setQueryParameter(sp, sig).build().toString()
-        } else baseUrl
-        if (nParam != null && newN != null) {
-            return withSig.toHttpUrl().newBuilder().setQueryParameter("n", newN).build().toString()
-        }
-        return if (nParam != null) {
-            try {
-                YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, withSig)
-            } catch (e: Exception) {
-                logYt("deobfN video=$videoId itag=$itag failed: ${e.javaClass.simpleName}: ${e.message}")
-                withSig
+            if (s != null && sig == null) return null
+            val withSig = if (s != null && sig != null) {
+                baseUrl.toHttpUrl().newBuilder().setQueryParameter(sp, sig).build().toString()
+            } else baseUrl
+            if (nParam != null && newN != null) {
+                return ResolvedFormat(withSig.toHttpUrl().newBuilder().setQueryParameter("n", newN).build().toString(), false)
             }
-        } else withSig
+            return if (nParam != null) {
+                val resolved = try {
+                    YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(videoId, withSig)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logYt("deobfN video=$videoId itag=$itag failed: ${e.javaClass.simpleName}")
+                    withSig
+                }
+                val stillUnsolved = resolved.toHttpUrlOrNull()?.queryParameter("n") == nParam
+                ResolvedFormat(resolved, stillUnsolved)
+            } else ResolvedFormat(withSig, false)
+        }
+        return ResolvedFormat(baseUrl, false)
     }
 
     private fun resolveHlsUrl(videoId: String, rawHls: String): String =
         deobfuscateManifestN(rawHls) { challenge ->
-            val ejsSolved = fetchYoutubePlayer()?.let { (hash, js, _) ->
+            val player = fetchYoutubePlayer()
+            val ejsSolved = player?.let { (hash, js, _) ->
                 val solved = jsSolver.solve(hash, js, nChallenges = listOf(challenge)).n[challenge]
                 if (!solved.isNullOrBlank() && solved != challenge) {
                     logYt("ejsHlsN video=$videoId hash=$hash solved=true")
@@ -683,6 +1108,7 @@ class Catalog @Inject constructor(
                 } else null
             }
             if (ejsSolved != null) return@deobfuscateManifestN ejsSolved
+            if (jsSolver !== NoopYoutubeJsSolver && player != null) return@deobfuscateManifestN null
             try {
                 val resolved = YoutubeJavaScriptPlayerManager.getUrlWithThrottlingParameterDeobfuscated(
                     videoId, "https://x/?n=$challenge"
@@ -690,15 +1116,29 @@ class Catalog @Inject constructor(
                 val newN = resolved.toHttpUrl().queryParameter("n")
                 logYt("deobfHlsN video=$videoId changed=${!newN.isNullOrBlank() && newN != challenge}")
                 newN
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                logYt("deobfHlsN video=$videoId failed: ${e.javaClass.simpleName}: ${e.message}")
+                logYt("deobfHlsN video=$videoId failed: ${e.javaClass.simpleName}")
                 null
             }
         }
 
+    private fun matchesFailedUrl(candidate: String, failedUrl: String?): Boolean {
+        if (failedUrl.isNullOrBlank()) return false
+        if (candidate == failedUrl) return true
+        val c = candidate.toHttpUrlOrNull() ?: return false
+        val f = failedUrl.toHttpUrlOrNull() ?: return false
+        if (c.host != f.host || c.encodedPath != f.encodedPath) return false
+        val ci = c.queryParameter("itag")
+        val fi = f.queryParameter("itag")
+        return ci != null && ci == fi
+    }
+
     private fun extractFromPlayerJson(
         root: JsonObject, videoId: String, item: Track, original: Track?, preferHls: Boolean,
-        relaxed: Boolean = false
+        relaxed: Boolean = false, failedUrls: List<String> = emptyList(),
+        onUnsolvedN: () -> Unit = {}
     ): Address? {
         if (!root.obj("playabilityStatus").str("status").equals("OK", true)) return null
         val details = root.obj("videoDetails")
@@ -716,7 +1156,7 @@ class Catalog @Inject constructor(
             stream
         }
         val sd = root.obj("streamingData")
-        val hlsUrl = sd.str("hlsManifestUrl").takeIf { it.startsWith("https://") }?.let { resolveHlsUrl(videoId, it) }
+        val rawHls = sd.str("hlsManifestUrl").takeIf { it.startsWith("https://") }
         val audioFormats = sd.array("adaptiveFormats").filter { it.str("mimeType").startsWith("audio/", true) }
         val sortedAudio = audioFormats.sortedWith(
             compareByDescending<JsonObject> { fmt ->
@@ -731,23 +1171,42 @@ class Catalog @Inject constructor(
         } else {
             logYt("audioSample video=$videoId count=0 adaptive=${sd.array("adaptiveFormats").size} formats=${sd.array("formats").size} sabr=${sd.str("serverAbrStreamingUrl").isNotEmpty()}")
         }
-        val audioUrl = sortedAudio.firstNotNullOfOrNull { resolveFormatUrl(videoId, it) }
-        val muxedUrl = if (audioUrl != null || hlsUrl != null) null else sd.array("formats")
-            .sortedBy { it.num("bitrate").takeIf { b -> b > 0 } ?: Long.MAX_VALUE }
-            .firstNotNullOfOrNull { resolveFormatUrl(videoId, it) }
-        val recording = if (original != null) json.encodeToString(Recording(actual)) else null
-        return when {
-            preferHls && hlsUrl != null -> {
-                logYt("selected hls=${hlsUrl.take(100)}")
-                Address(original?.id ?: item.id, hlsUrl, true, System.currentTimeMillis(), original != null, recording)
+        val recording by lazy { if (original != null) json.encodeToString(Recording(actual)) else null }
+        fun address(url: String, hls: Boolean) =
+            Address(original?.id ?: item.id, url, hls, System.currentTimeMillis(), original != null, recording)
+        fun tryHls(): Address? {
+            if (rawHls == null) return null
+            val resolved = resolveHlsUrl(videoId, rawHls)
+            if (failedUrls.any { matchesFailedUrl(resolved, it) }) return null
+            logYt("selected HLS stream")
+            return address(resolved, true)
+        }
+        fun tryAudio(): Address? {
+            for (fmt in sortedAudio) {
+                val resolved = resolveFormatUrl(videoId, fmt) ?: continue
+                if (!failedUrls.any { matchesFailedUrl(resolved.url, it) }) {
+                    if (resolved.unsolvedN) onUnsolvedN()
+                    return address(resolved.url, false)
+                }
             }
-            audioUrl != null -> Address(original?.id ?: item.id, audioUrl, false, System.currentTimeMillis(), original != null, recording)
-            hlsUrl != null -> {
-                logYt("selected hls=${hlsUrl.take(100)}")
-                Address(original?.id ?: item.id, hlsUrl, true, System.currentTimeMillis(), original != null, recording)
+            return null
+        }
+        fun tryMuxed(): Address? {
+            val muxed = sd.array("formats")
+                .sortedBy { it.num("bitrate").takeIf { b -> b > 0 } ?: Long.MAX_VALUE }
+            for (fmt in muxed) {
+                val resolved = resolveFormatUrl(videoId, fmt) ?: continue
+                if (!failedUrls.any { matchesFailedUrl(resolved.url, it) }) {
+                    if (resolved.unsolvedN) onUnsolvedN()
+                    return address(resolved.url, false)
+                }
             }
-            muxedUrl != null -> Address(original?.id ?: item.id, muxedUrl, false, System.currentTimeMillis(), original != null, recording)
-            else -> null
+            return null
+        }
+        return if (preferHls) {
+            tryHls() ?: tryAudio() ?: tryMuxed()
+        } else {
+            tryAudio() ?: tryHls() ?: tryMuxed()
         }
     }
 
@@ -756,33 +1215,43 @@ class Catalog @Inject constructor(
         if (cached.isNotBlank() && System.currentTimeMillis() - ytVisitorFetched in 0..(6 * 3_600_000L)) {
             return cached
         }
-        val body = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "WEB")
-                    put("clientVersion", "2.20260805.01.00")
-                    put("hl", "en")
-                    put("gl", "US")
+        synchronized(visitorFetchLock) {
+            val cached2 = ytVisitorData
+            if (cached2.isNotBlank() && System.currentTimeMillis() - ytVisitorFetched in 0..(6 * 3_600_000L)) {
+                return cached2
+            }
+            val body = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20260805.01.00")
+                        put("hl", "en")
+                        put("gl", "US")
+                    }
                 }
+            }
+            return try {
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
+                    .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("User-Agent", BROWSER)
+                    .build()
+                http.newCall(req).executeScoped().use { r ->
+                    if (!r.isSuccessful) return@use ""
+                    val data = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                        .obj("responseContext").str("visitorData")
+                    if (data.isNotBlank()) {
+                        ytVisitorData = data
+                        ytVisitorFetched = System.currentTimeMillis()
+                    }
+                    data
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
             }
         }
-        return runCatching {
-            val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false")
-                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", BROWSER)
-                .build()
-            http.newCall(req).executeScoped().use { r ->
-                if (!r.isSuccessful) return@use ""
-                val data = json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
-                    .obj("responseContext").str("visitorData")
-                if (data.isNotBlank()) {
-                    ytVisitorData = data
-                    ytVisitorFetched = System.currentTimeMillis()
-                }
-                data
-            }
-        }.getOrDefault("")
     }
 
     private fun postInnertubePlayer(
@@ -801,16 +1270,77 @@ class Catalog @Inject constructor(
         }
     }
 
+    private data class FailedStream(val client: String?, val hls: Boolean)
+    private fun parseFailedStream(failedUrl: String?): FailedStream? {
+        if (failedUrl.isNullOrBlank()) return null
+        val parsed = failedUrl.toHttpUrlOrNull() ?: return FailedStream(null, ".m3u8" in failedUrl || "/hls_" in failedUrl)
+        val path = parsed.encodedPath
+        val rawClient = parsed.queryParameter("c")
+            ?: Regex("""/c/([^/]+)/""").find(path)?.groupValues?.get(1)
+        val normalized = rawClient?.uppercase(java.util.Locale.ROOT)
+        val mapped = if (ytAuth.signedIn) when (normalized) {
+            "WEB_REMIX" -> "WEB_REMIX_AUTH"
+            "TVHTML5" -> "TVHTML5_SAMSUNG_AUTH"
+            "WEB" -> "WEB_SAFARI_AUTH"
+            "MWEB" -> "MWEB_AUTH"
+            else -> normalized
+        } else normalized
+        val hls = ".m3u8" in path || "/hls_" in path || ".m3u8" in failedUrl
+        return FailedStream(mapped, hls)
+    }
+
+    private fun verifyYoutubeStream(clientName: String, address: Address): Boolean {
+        if (!webHost(address.url, "googlevideo.com")) return true
+        return try {
+            val builder = Request.Builder().url(address.url)
+            if (!address.hls) builder.header("Range", "bytes=0-0")
+            val req = youtubeStreamRequest(builder.build())
+            val call = http.newCall(req)
+            lookup.get()?.let { owner ->
+                owner.call.set(call)
+                checkLookupActive()
+            }
+            call.timeout().timeout(5, TimeUnit.SECONDS)
+            call.execute().use { r ->
+                if (!r.isSuccessful) {
+                    logYt("probe $clientName HTTP ${r.code} hls=${address.hls} host=${req.url.host}")
+                    false
+                } else true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logYt("probe $clientName failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
     private fun youtubeInnertubePlayer(
         videoId: String, item: Track, original: Track?, preferHls: Boolean,
-        skipVisionOs: Boolean = false, relaxed: Boolean = false, skipWebSafari: Boolean = false
+        skipVisionOs: Boolean = false, relaxed: Boolean = false, skipWebSafari: Boolean = false,
+        failedUrl: String? = null, failedUrls: List<String> = listOfNotNull(failedUrl),
+        verifyStreams: Boolean = false
     ): Address {
         var sawBotCheck = false
         var sawAgeRestricted = false
         var lastReason = ""
+        val allFailed = (failedUrls + listOfNotNull(failedUrl)).distinct()
+        val failedStreams = allFailed.mapNotNull(::parseFailedStream)
+        val skipClients = failedStreams.mapNotNull { it.client }.toSet()
+        if (preferredYtClient in skipClients) preferredYtClient = null
         val visitorData = fetchVisitorData()
-        val player = fetchYoutubePlayer()
-        val sts = player?.third ?: runCatching { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }.getOrNull()
+        var stsLoaded = false
+        var cachedSts: Int? = null
+        fun ensureSts(): Int? {
+            if (!stsLoaded) {
+                stsLoaded = true
+                cachedSts = fetchYoutubePlayer()?.third
+                    ?: if (jsSolver === NoopYoutubeJsSolver) {
+                        runCatching { YoutubeJavaScriptPlayerManager.getSignatureTimestamp(videoId) }.getOrNull()
+                    } else null
+            }
+            return cachedSts
+        }
         val cpn = runCatching { YoutubeParsingHelper.generateContentPlaybackNonce() }.getOrDefault("")
 
         fun inspect(clientName: String, root: JsonObject) {
@@ -818,7 +1348,7 @@ class Catalog @Inject constructor(
             val status = ps.str("status")
             val reason = ps.str("reason")
             val sd = root.obj("streamingData")
-            logYt("$clientName video=$videoId status=$status reason=$reason adaptive=${sd.array("adaptiveFormats").size} formats=${sd.array("formats").size} hls=${sd.str("hlsManifestUrl").isNotEmpty()}")
+            logYt("$clientName video=$videoId status=$status adaptive=${sd.array("adaptiveFormats").size} formats=${sd.array("formats").size} hls=${sd.str("hlsManifestUrl").isNotEmpty()}")
             if (status.equals("LOGIN_REQUIRED", true)) {
                 val lower = reason.lowercase(java.util.Locale.ROOT)
                 if ("bot" in lower) { sawBotCheck = true; lastReason = reason }
@@ -827,10 +1357,12 @@ class Catalog @Inject constructor(
         }
 
         fun JsonObjectBuilder.playbackCtx(withSts: Boolean) {
-            if (withSts && sts != null) {
-                putJsonObject("playbackContext") {
-                    putJsonObject("contentPlaybackContext") {
-                        put("signatureTimestamp", sts)
+            if (withSts) {
+                ensureSts()?.let { sts ->
+                    putJsonObject("playbackContext") {
+                        putJsonObject("contentPlaybackContext") {
+                            put("signatureTimestamp", sts)
+                        }
                     }
                 }
             }
@@ -840,14 +1372,34 @@ class Catalog @Inject constructor(
             clientName: String,
             body: JsonObject,
             headers: Map<String, String>,
-            endpoint: String = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
-        ): Address? = try {
-            val parsed = postInnertubePlayer(body, headers, endpoint)
-            inspect(clientName, parsed)
-            extractFromPlayerJson(parsed, videoId, item, original, preferHls, relaxed)
-        } catch (e: Exception) {
-            logYt("$clientName video=$videoId error=${e.javaClass.simpleName}: ${e.message}")
-            null
+            endpoint: String = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+            autoPreferHls: Boolean = false,
+            ignoreFailedMatch: Boolean = false
+        ): Address? {
+            checkLookupActive()
+            return try {
+                val parsed = postInnertubePlayer(body, headers, endpoint)
+                inspect(clientName, parsed)
+                val hasHls = parsed.obj("streamingData").str("hlsManifestUrl").startsWith("https://")
+                val effectivePreferHls = preferHls || (autoPreferHls && ytPoToken.isBlank() && hasHls)
+                var unsolvedN = false
+                val candidate = extractFromPlayerJson(
+                    parsed, videoId, item, original, effectivePreferHls, relaxed,
+                    failedUrls = if (ignoreFailedMatch) emptyList() else allFailed,
+                    onUnsolvedN = { unsolvedN = true }
+                ) ?: return null
+                val needsProbe = verifyStreams ||
+                    (clientName in setOf("WEB_REMIX_AUTH", "MWEB_AUTH", "MWEB") && !candidate.hls && "pot=" !in candidate.url) ||
+                    unsolvedN
+                if (needsProbe && !verifyYoutubeStream(clientName, candidate)) return null
+                preferredYtClient = clientName
+                candidate
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                logYt("$clientName video=$videoId error=${e.javaClass.simpleName}")
+                null
+            }
         }
 
         fun baseHeaders(name: String, version: String): MutableMap<String, String> = mutableMapOf(
@@ -857,7 +1409,15 @@ class Catalog @Inject constructor(
             if (visitorData.isNotBlank()) put("X-Goog-Visitor-Id", visitorData)
         }
 
-        // 1. Authenticated clients when user signed in to YouTube.
+        class ClientSpec(
+            val name: String,
+            val anonymous: Boolean,
+            val run: () -> Address?
+        )
+
+        val specs = mutableListOf<ClientSpec>()
+
+        // 1. Authenticated clients ordered by live latency and HTTP 206 reliability.
         if (ytAuth.signedIn) {
             val cookies = ytAuth.cookies
             val safariUa = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)"
@@ -869,13 +1429,17 @@ class Catalog @Inject constructor(
             val mwebOriginAuth = sapisidHash(cookies, "https://m.youtube.com") ?: ytOriginAuth
 
             if (ytOriginAuth != null) {
-                if (!skipWebSafari) {
-                    val webSafariBody = buildJsonObject {
+                specs += ClientSpec("TVHTML5_SAMSUNG_AUTH", false) {
+                    val tvSamsungBody = buildJsonObject {
                         putJsonObject("context") {
                             putJsonObject("client") {
-                                put("clientName", "WEB")
-                                put("clientVersion", "2.20260708.00.00")
-                                put("userAgent", safariUa)
+                                put("clientName", "TVHTML5")
+                                put("clientVersion", "5.20260707")
+                                put("deviceMake", "Samsung")
+                                put("deviceModel", "UKS9800")
+                                put("userAgent", samsungUa)
+                                put("osName", "Tizen")
+                                put("osVersion", "2.4.0")
                                 put("hl", "en")
                                 put("gl", "US")
                                 if (visitorData.isNotBlank()) put("visitorData", visitorData)
@@ -886,248 +1450,209 @@ class Catalog @Inject constructor(
                         put("contentCheckOk", true)
                         put("racyCheckOk", true)
                     }
-                    val webSafariHeaders = baseHeaders("1", "2.20260708.00.00").apply {
-                        put("User-Agent", safariUaHeader)
+                    val tvSamsungHeaders = baseHeaders("7", "5.20260707").apply {
+                        put("User-Agent", samsungUa)
                         put("Cookie", cookies)
                         put("Authorization", ytOriginAuth)
                         put("Origin", "https://www.youtube.com")
-                        put("Referer", "https://www.youtube.com/watch?v=$videoId")
                         put("X-Origin", "https://www.youtube.com")
                         put("X-Goog-AuthUser", "0")
                     }
-                    attempt("WEB_SAFARI_AUTH", webSafariBody, webSafariHeaders)?.let { return it }
+                    attempt("TVHTML5_SAMSUNG_AUTH", tvSamsungBody, tvSamsungHeaders, ignoreFailedMatch = verifyStreams && allFailed.size == 1 && "TVHTML5_SAMSUNG_AUTH" in skipClients)
                 }
 
-                val mwebAuthBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "MWEB")
-                            put("clientVersion", "2.20260708.05.00")
-                            put("userAgent", ipadUa)
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                if (!skipWebSafari) {
+                    specs += ClientSpec("WEB_SAFARI_AUTH", false) {
+                        val webSafariBody = buildJsonObject {
+                            putJsonObject("context") {
+                                putJsonObject("client") {
+                                    put("clientName", "WEB")
+                                    put("clientVersion", "2.20260708.00.00")
+                                    put("userAgent", safariUa)
+                                    put("hl", "en")
+                                    put("gl", "US")
+                                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                                }
+                            }
+                            playbackCtx(withSts = true)
+                            put("videoId", videoId)
+                            put("contentCheckOk", true)
+                            put("racyCheckOk", true)
                         }
+                        val webSafariHeaders = baseHeaders("1", "2.20260708.00.00").apply {
+                            put("User-Agent", safariUaHeader)
+                            put("Cookie", cookies)
+                            put("Authorization", ytOriginAuth)
+                            put("Origin", "https://www.youtube.com")
+                            put("Referer", "https://www.youtube.com/watch?v=$videoId")
+                            put("X-Origin", "https://www.youtube.com")
+                            put("X-Goog-AuthUser", "0")
+                        }
+                        attempt("WEB_SAFARI_AUTH", webSafariBody, webSafariHeaders, autoPreferHls = true)
                     }
-                    playbackCtx(withSts = true)
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
                 }
-                val mwebAuthHeaders = baseHeaders("2", "2.20260708.05.00").apply {
-                    put("User-Agent", ipadUaHeader)
-                    put("Cookie", cookies)
-                    put("Authorization", mwebOriginAuth ?: ytOriginAuth)
-                    put("Origin", "https://m.youtube.com")
-                    put("Referer", "https://m.youtube.com/watch?v=$videoId")
-                    put("X-Origin", "https://m.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("MWEB_AUTH", mwebAuthBody, mwebAuthHeaders)?.let { return it }
 
-                val tvSamsungBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "TVHTML5")
-                            put("clientVersion", "5.20260707")
-                            put("deviceMake", "Samsung")
-                            put("deviceModel", "UKS9800")
-                            put("userAgent", samsungUa)
-                            put("osName", "Tizen")
-                            put("osVersion", "2.4.0")
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                specs += ClientSpec("MWEB_AUTH", false) {
+                    val mwebAuthBody = buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", "MWEB")
+                                put("clientVersion", "2.20260708.05.00")
+                                put("userAgent", ipadUa)
+                                put("hl", "en")
+                                put("gl", "US")
+                                if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                            }
                         }
+                        playbackCtx(withSts = true)
+                        put("videoId", videoId)
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
                     }
-                    playbackCtx(withSts = true)
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
-                }
-                val tvSamsungHeaders = baseHeaders("7", "5.20260707").apply {
-                    put("User-Agent", samsungUa)
-                    put("Cookie", cookies)
-                    put("Authorization", ytOriginAuth)
-                    put("Origin", "https://www.youtube.com")
-                    put("X-Origin", "https://www.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("TVHTML5_SAMSUNG_AUTH", tvSamsungBody, tvSamsungHeaders)?.let { return it }
-
-                val webEmbeddedBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "WEB_EMBEDDED_PLAYER")
-                            put("clientVersion", "2.20260708.00.00")
-                            put("userAgent", safariUa)
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                        }
-                        putJsonObject("thirdParty") {
-                            put("embedUrl", "https://www.reddit.com/")
-                        }
+                    val mwebAuthHeaders = baseHeaders("2", "2.20260708.05.00").apply {
+                        put("User-Agent", ipadUaHeader)
+                        put("Cookie", cookies)
+                        put("Authorization", mwebOriginAuth ?: ytOriginAuth)
+                        put("Origin", "https://m.youtube.com")
+                        put("Referer", "https://m.youtube.com/watch?v=$videoId")
+                        put("X-Origin", "https://m.youtube.com")
+                        put("X-Goog-AuthUser", "0")
                     }
-                    playbackCtx(withSts = true)
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
+                    attempt("MWEB_AUTH", mwebAuthBody, mwebAuthHeaders, "https://m.youtube.com/youtubei/v1/player?prettyPrint=false")
                 }
-                val webEmbeddedHeaders = baseHeaders("56", "2.20260708.00.00").apply {
-                    put("User-Agent", safariUaHeader)
-                    put("Cookie", cookies)
-                    put("Authorization", ytOriginAuth)
-                    put("Origin", "https://www.youtube.com")
-                    put("Referer", "https://www.reddit.com/")
-                    put("X-Origin", "https://www.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("WEB_EMBEDDED_AUTH", webEmbeddedBody, webEmbeddedHeaders)?.let { return it }
-
-                val tvSimplyBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "TVHTML5_SIMPLY")
-                            put("clientVersion", "1.0")
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                        }
-                    }
-                    playbackCtx(withSts = true)
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
-                }
-                val tvSimplyHeaders = baseHeaders("75", "1.0").apply {
-                    put("User-Agent", BROWSER)
-                    put("Cookie", cookies)
-                    put("Authorization", ytOriginAuth)
-                    put("Origin", "https://www.youtube.com")
-                    put("X-Origin", "https://www.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("TVHTML5_SIMPLY_AUTH", tvSimplyBody, tvSimplyHeaders)?.let { return it }
-
-                val tvBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "TVHTML5")
-                            put("clientVersion", "7.20260707.07.00")
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                        }
-                    }
-                    playbackCtx(withSts = true)
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
-                }
-                val tvHeaders = baseHeaders("7", "7.20260707.07.00").apply {
-                    put("User-Agent", BROWSER)
-                    put("Cookie", cookies)
-                    put("Authorization", ytOriginAuth)
-                    put("Origin", "https://www.youtube.com")
-                    put("X-Origin", "https://www.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("TVHTML5_AUTH", tvBody, tvHeaders)?.let { return it }
             }
+
             sapisidHash(cookies, "https://music.youtube.com")?.let { auth ->
-                val remixBody = buildJsonObject {
-                    putJsonObject("context") {
-                        putJsonObject("client") {
-                            put("clientName", "WEB_REMIX")
-                            put("clientVersion", "1.20260707.12.00")
-                            put("hl", "en")
-                            put("gl", "US")
-                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                specs += ClientSpec("WEB_REMIX_AUTH", false) {
+                    val remixBody = buildJsonObject {
+                        putJsonObject("context") {
+                            putJsonObject("client") {
+                                put("clientName", "WEB_REMIX")
+                                put("clientVersion", "1.20260707.12.00")
+                                put("hl", "en")
+                                put("gl", "US")
+                                if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                            }
                         }
-                    }
-                    playbackCtx(withSts = true)
-                    if (ytPoToken.isNotBlank()) {
-                        putJsonObject("serviceIntegrityDimensions") {
-                            put("poToken", ytPoToken)
+                        playbackCtx(withSts = true)
+                        if (ytPoToken.isNotBlank()) {
+                            putJsonObject("serviceIntegrityDimensions") {
+                                put("poToken", ytPoToken)
+                            }
                         }
+                        put("videoId", videoId)
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
                     }
-                    put("videoId", videoId)
-                    put("contentCheckOk", true)
-                    put("racyCheckOk", true)
+                    val remixHeaders = baseHeaders("67", "1.20260707.12.00").apply {
+                        put("User-Agent", BROWSER)
+                        put("Cookie", cookies)
+                        put("Authorization", auth)
+                        put("Origin", "https://music.youtube.com")
+                        put("Referer", "https://music.youtube.com/")
+                        put("X-Origin", "https://music.youtube.com")
+                        put("X-Goog-AuthUser", "0")
+                    }
+                    attempt("WEB_REMIX_AUTH", remixBody, remixHeaders, "https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
                 }
-                val remixHeaders = baseHeaders("67", "1.20260707.12.00").apply {
-                    put("User-Agent", BROWSER)
-                    put("Cookie", cookies)
-                    put("Authorization", auth)
-                    put("Origin", "https://music.youtube.com")
-                    put("Referer", "https://music.youtube.com/")
-                    put("X-Origin", "https://music.youtube.com")
-                    put("X-Goog-AuthUser", "0")
-                }
-                attempt("WEB_REMIX_AUTH", remixBody, remixHeaders, "https://music.youtube.com/youtubei/v1/player?prettyPrint=false")?.let { return it }
             }
         }
 
         // 2. Anonymous clients.
-        val iosProducerBody = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "IOS_PRODUCER")
-                    put("clientVersion", "0.147.945")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("userAgent", "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", "en")
-                    put("gl", "US")
-                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                }
-            }
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
-        }
-        attempt(
-            "IOS_PRODUCER",
-            iosProducerBody,
-            baseHeaders("92", "0.147.945").apply {
-                put("User-Agent", "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
-            }
-        )?.let { return it }
-        val vrBody = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "ANDROID_VR")
-                    put("clientVersion", "1.65.10")
-                    put("deviceMake", "Oculus")
-                    put("deviceModel", "Quest 3")
-                    put("osName", "Android")
-                    put("osVersion", "12L")
-                    put("androidSdkVersion", 32)
-                    put("hl", "en")
-                    put("gl", "US")
-                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                }
-            }
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
-        }
-        attempt("ANDROID_VR", vrBody, baseHeaders("28", "1.65.10").apply { put("User-Agent", ANDROID_VR_UA) })?.let { return it }
-
-        if (!skipVisionOs) {
-            val visionBody = buildJsonObject {
+        specs += ClientSpec("IOS_PRODUCER", true) {
+            val iosProducerBody = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
-                        put("clientName", "VISIONOS")
-                        put("clientVersion", "1.04")
-                        put("clientScreen", "WATCH")
+                        put("clientName", "IOS_PRODUCER")
+                        put("clientVersion", "0.147.945")
                         put("deviceMake", "Apple")
-                        put("deviceModel", "RealityDevice17,1")
-                        put("osName", "visionOS")
-                        put("osVersion", "26.6.0.23O770")
+                        put("deviceModel", "iPhone16,2")
+                        put("userAgent", "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+                        put("osName", "iPhone")
+                        put("osVersion", "18.3.2.22D82")
+                        put("hl", "en")
+                        put("gl", "US")
+                        if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                    }
+                }
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            attempt(
+                "IOS_PRODUCER",
+                iosProducerBody,
+                baseHeaders("92", "0.147.945").apply {
+                    put("User-Agent", "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)")
+                }
+            )
+        }
+        specs += ClientSpec("ANDROID_VR", true) {
+            val vrBody = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "ANDROID_VR")
+                        put("clientVersion", "1.65.10")
+                        put("deviceMake", "Oculus")
+                        put("deviceModel", "Quest 3")
+                        put("osName", "Android")
+                        put("osVersion", "12L")
+                        put("androidSdkVersion", 32)
+                        put("hl", "en")
+                        put("gl", "US")
+                        if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                    }
+                }
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            attempt("ANDROID_VR", vrBody, baseHeaders("28", "1.65.10").apply { put("User-Agent", ANDROID_VR_UA) })
+        }
+
+        if (!skipVisionOs) {
+            specs += ClientSpec("VISIONOS", true) {
+                val visionBody = buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "VISIONOS")
+                            put("clientVersion", "1.04")
+                            put("clientScreen", "WATCH")
+                            put("deviceMake", "Apple")
+                            put("deviceModel", "RealityDevice17,1")
+                            put("osName", "visionOS")
+                            put("osVersion", "26.6.0.23O770")
+                            put("hl", "en")
+                            put("gl", "US")
+                            if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                        }
+                    }
+                    put("videoId", videoId)
+                    if (cpn.isNotBlank()) put("cpn", cpn)
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                }
+                attempt(
+                    "VISIONOS",
+                    visionBody,
+                    baseHeaders("101", "1.04").apply {
+                        put("User-Agent", YoutubeParsingHelper.getVisionOsUserAgent(Localization.DEFAULT))
+                        put("X-Goog-Api-Format-Version", "2")
+                    }
+                )
+            }
+        }
+
+        specs += ClientSpec("IOS", true) {
+            val iosBody = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "IOS")
+                        put("clientVersion", "20.10.4")
+                        put("deviceMake", "Apple")
+                        put("deviceModel", "iPhone16,2")
+                        put("osName", "iPhone")
+                        put("osVersion", "18.3.2.22D82")
                         put("hl", "en")
                         put("gl", "US")
                         if (visitorData.isNotBlank()) put("visitorData", visitorData)
@@ -1138,95 +1663,89 @@ class Catalog @Inject constructor(
                 put("contentCheckOk", true)
                 put("racyCheckOk", true)
             }
+            attempt("IOS", iosBody, baseHeaders("5", "20.10.4").apply { put("User-Agent", IOS_UA) })
+        }
+
+        specs += ClientSpec("TVHTML5_SIMPLY_EMBEDDED_PLAYER", true) {
+            val embedBody = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
+                        put("clientVersion", "2.0")
+                        put("clientScreen", "EMBED")
+                        put("hl", "en")
+                        put("gl", "US")
+                        if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                    }
+                    putJsonObject("thirdParty") {
+                        put("embedUrl", "https://www.youtube.com/")
+                    }
+                }
+                playbackCtx(withSts = true)
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
             attempt(
-                "VISIONOS",
-                visionBody,
-                baseHeaders("101", "1.04").apply {
-                    put("User-Agent", YoutubeParsingHelper.getVisionOsUserAgent(Localization.DEFAULT))
-                    put("X-Goog-Api-Format-Version", "2")
+                "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+                embedBody,
+                baseHeaders("85", "2.0").apply {
+                    put("User-Agent", BROWSER)
+                    put("Origin", "https://www.youtube.com")
+                    put("Referer", "https://www.youtube.com/")
                 }
-            )?.let { return it }
+            )
         }
 
-        val iosBody = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "IOS")
-                    put("clientVersion", "20.10.4")
-                    put("deviceMake", "Apple")
-                    put("deviceModel", "iPhone16,2")
-                    put("osName", "iPhone")
-                    put("osVersion", "18.3.2.22D82")
-                    put("hl", "en")
-                    put("gl", "US")
-                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
+        specs += ClientSpec("MWEB", true) {
+            val mwebBody = buildJsonObject {
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "MWEB")
+                        put("clientVersion", "2.20250925.01.00")
+                        put("hl", "en")
+                        put("gl", "US")
+                        if (visitorData.isNotBlank()) put("visitorData", visitorData)
+                    }
                 }
+                playbackCtx(withSts = true)
+                if (ytPoToken.isNotBlank()) {
+                    putJsonObject("serviceIntegrityDimensions") {
+                        put("poToken", ytPoToken)
+                    }
+                }
+                put("videoId", videoId)
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
             }
-            put("videoId", videoId)
-            if (cpn.isNotBlank()) put("cpn", cpn)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
+            attempt(
+                "MWEB",
+                mwebBody,
+                baseHeaders("2", "2.20250925.01.00").apply {
+                    put("User-Agent", MOBILE_UA)
+                    put("Origin", "https://m.youtube.com")
+                    put("Referer", "https://m.youtube.com/")
+                }
+            )
         }
-        attempt("IOS", iosBody, baseHeaders("5", "20.10.4").apply { put("User-Agent", IOS_UA) })?.let { return it }
 
-        val embedBody = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
-                    put("clientVersion", "2.0")
-                    put("clientScreen", "EMBED")
-                    put("hl", "en")
-                    put("gl", "US")
-                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                }
-                putJsonObject("thirdParty") {
-                    put("embedUrl", "https://www.youtube.com/")
-                }
-            }
-            playbackCtx(withSts = true)
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
-        }
-        attempt(
-            "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-            embedBody,
-            baseHeaders("85", "2.0").apply {
-                put("User-Agent", BROWSER)
-                put("Origin", "https://www.youtube.com")
-                put("Referer", "https://www.youtube.com/")
-            }
-        )?.let { return it }
+        val hlsClients = setOf("WEB_SAFARI_AUTH", "IOS_PRODUCER", "IOS", "VISIONOS")
+        val preferred = preferredYtClient
+        val ordered = specs
+            .filterNot { it.name in skipClients }
+            .sortedWith(
+                compareBy<ClientSpec> { if (it.name == preferred) 0 else 1 }
+                    .thenBy { if (preferHls && it.name !in hlsClients) 1 else 0 }
+            )
 
-        val mwebBody = buildJsonObject {
-            putJsonObject("context") {
-                putJsonObject("client") {
-                    put("clientName", "MWEB")
-                    put("clientVersion", "2.20250925.01.00")
-                    put("hl", "en")
-                    put("gl", "US")
-                    if (visitorData.isNotBlank()) put("visitorData", visitorData)
-                }
-            }
-            playbackCtx(withSts = true)
-            if (ytPoToken.isNotBlank()) {
-                putJsonObject("serviceIntegrityDimensions") {
-                    put("poToken", ytPoToken)
-                }
-            }
-            put("videoId", videoId)
-            put("contentCheckOk", true)
-            put("racyCheckOk", true)
+        for (spec in ordered) {
+            if (ytAuth.signedIn && spec.anonymous && sawBotCheck) break
+            spec.run()?.let { return it }
         }
-        attempt(
-            "MWEB",
-            mwebBody,
-            baseHeaders("2", "2.20250925.01.00").apply {
-                put("User-Agent", MOBILE_UA)
-                put("Origin", "https://m.youtube.com")
-                put("Referer", "https://m.youtube.com/")
-            }
-        )?.let { return it }
+
+        if (verifyStreams && allFailed.size == 1 && "TVHTML5_SAMSUNG_AUTH" in skipClients) {
+            specs.firstOrNull { it.name == "TVHTML5_SAMSUNG_AUTH" }?.run()?.let { return it }
+        }
 
         if (sawBotCheck || sawAgeRestricted) throw YoutubeAccessException(sawBotCheck, sawAgeRestricted, lastReason)
         throw IOException("Audio unavailable")
@@ -1282,7 +1801,7 @@ class Catalog @Inject constructor(
         } catch (e: DifferentRecordingException) {
             throw e
         } catch (e: Exception) {
-            logYt("NewPipe video=$videoId failed: ${e.javaClass.simpleName}: ${e.message}")
+            logYt("NewPipe video=$videoId failed: ${e.javaClass.simpleName}")
             if (videoId.isBlank()) throw e
             return youtubeInnertubePlayer(videoId, item, original, preferHls, relaxed = relaxed)
         }
@@ -1291,22 +1810,41 @@ class Catalog @Inject constructor(
 
     private class DifferentRecordingException : IOException("Different recording")
 
-    private suspend fun youtubeAlternative(song: Track,query: String): Address? {
-        val candidates=lookupTracks(query,Source.YT).mapNotNull(Hit::track).filter { it.id != song.id }
+    private suspend fun youtubeAlternative(
+        song: Track, query: String
+    ): Address? = withYoutubePages(query, Kind.TRACK) { early, all ->
+        fun otherTracks(page: List<Hit>) = page.mapNotNull(Hit::track).filter { it.id != song.id }
+        var botBlocked = false
+        suspend fun attempt(match: Track, relaxed: Boolean = false): Address? = try {
+            youtubeAddress(match, song, relaxed = relaxed)
+        } catch (e: YoutubeAccessException) {
+            if (e.botCheck) botBlocked = true
+            null
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            null
+        }
+        val first = matches(song, otherTracks(early)).firstOrNull()
+        if (first != null) {
+            attempt(first)?.let { return@withYoutubePages it }
+            if (botBlocked) return@withYoutubePages null
+        }
+        val candidates = otherTracks(all())
         val strict = matches(song, candidates)
-        for (match in strict.take(3)) {
-            try { return lookupIo { youtubeAddress(match, song) } }
-            catch (_: Exception) { currentCoroutineContext().ensureActive() }
+        val remaining = if (first == null) 3 else 2
+        for (match in strict.filterNot { it.id == first?.id }.take(remaining)) {
+            attempt(match)?.let { return@withYoutubePages it }
+            if (botBlocked) return@withYoutubePages null
         }
         if (!song.sc) {
             val strictIds = strict.mapTo(mutableSetOf()) { it.id }
             val relaxed = looseYoutubeMatches(song, candidates).filter { it.id !in strictIds }
             for (match in relaxed.take(2)) {
-                try { return lookupIo { youtubeAddress(match, song, relaxed = true) } }
-                catch (_: Exception) { currentCoroutineContext().ensureActive() }
+                attempt(match, relaxed = true)?.let { return@withYoutubePages it }
+                if (botBlocked) return@withYoutubePages null
             }
         }
-        return null
+        null
     }
 
     private fun publicBytes(link: String,limit: Int,range: Boolean=false): ByteArray {
@@ -1429,9 +1967,14 @@ class Catalog @Inject constructor(
         } catch (e: Exception) { currentCoroutineContext().ensureActive(); missing.addSuppressed(e); null }
         val music=async { attempt { youtubeAlternative(song,query) } }
         val duplicate=async {
-            // Avoid extra requests when a catalogue recording loads promptly.
-            val early=withTimeoutOrNull(1200) { music.await() }
-            early ?: attempt { soundCloudAlternative(song,query) }
+            if (!song.sc) {
+                // Original YouTube playback already failed; race SoundCloud immediately.
+                attempt { soundCloudAlternative(song,query) }
+            } else {
+                // Avoid extra requests when a catalogue recording loads promptly.
+                val early=withTimeoutOrNull(1200) { music.await() }
+                early ?: attempt { soundCloudAlternative(song,query) }
+            }
         }
         try {
             val first=select<Deferred<Address?>> {
@@ -1446,23 +1989,41 @@ class Catalog @Inject constructor(
         }
     }
 
-    suspend fun resolve(song: Track, forceAlternate: Boolean = false): Address = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        song: Track, forceAlternate: Boolean = false, failedUrl: String? = null,
+        failedUrls: List<String> = listOfNotNull(failedUrl)
+    ): Address = withContext(Dispatchers.IO) {
         if (!song.sc) {
             val videoId = youtubeVideoId(song)
             var primaryError: Exception
             if (forceAlternate) {
-                if (videoId.isNotBlank()) {
-                    val direct = try {
-                        lookupIo {
-                            youtubeInnertubePlayer(videoId, song, null, preferHls = true, skipVisionOs = true, skipWebSafari = true)
+                val allFailed = (failedUrls + listOfNotNull(failedUrl)).distinct()
+                val failedInfo = parseFailedStream(failedUrl ?: allFailed.lastOrNull())
+                val preferHls = failedInfo?.hls == false
+                primaryError = if (videoId.isNotBlank()) {
+                    try {
+                        return@withContext lookupIo {
+                            youtubeInnertubePlayer(
+                                videoId, song, null,
+                                preferHls = preferHls,
+                                skipVisionOs = true,
+                                failedUrl = failedUrl,
+                                failedUrls = allFailed,
+                                verifyStreams = true
+                            )
                         }
-                    } catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
-                    if (direct != null) return@withContext direct
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        e
+                    }
+                } else {
+                    try {
+                        return@withContext lookupIo { youtubeAddress(song, preferHls = true) }
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        e
+                    }
                 }
-                val hlsRetry = try { lookupIo { youtubeAddress(song, preferHls = true) } }
-                    catch (e: Exception) { currentCoroutineContext().ensureActive(); primaryError = e; null }
-                if (hlsRetry != null) return@withContext hlsRetry
-                primaryError = IOException("Audio unavailable")
             } else {
                 primaryError = try {
                     return@withContext lookupIo { youtubeAddress(song) }
@@ -1473,7 +2034,7 @@ class Catalog @Inject constructor(
             }
             if (videoId.isNotBlank()) {
                 val web = try { webResolver.resolve(videoId) }
-                    catch (e: Exception) { currentCoroutineContext().ensureActive(); logYt("WebView error video=$videoId: ${e.message}"); null }
+                    catch (e: Exception) { currentCoroutineContext().ensureActive(); logYt("WebView error ${e.javaClass.simpleName}"); null }
                 if (web != null) {
                     if (web.visitorData.isNotBlank()) {
                         ytVisitorData = web.visitorData
@@ -1505,7 +2066,7 @@ class Catalog @Inject constructor(
             if (!allowAlternate) throw NoRecordingException()
             return alternate(fresh)
         }
-        val o = api("tracks/" + song.id.substringAfter(':')).jsonObject
+        val o = lookupIo { api("tracks/" + song.id.substringAfter(':')).jsonObject }
         val fresh = scTrack(o)
         if (fresh.preview) return replacement(fresh)
         if (o.str("policy") == "BLOCK") throw IOException("Unavailable")
@@ -1522,32 +2083,38 @@ class Catalog @Inject constructor(
         for (v in variants) {
             if (isPreview("",false,v.num("duration"),song.duration)) continue
             val address = try {
-                api(v.str("url"),"track_authorization" to o.str("track_authorization")).jsonObject.str("url")
-            } catch (_: IOException) { continue }
+                lookupIo { api(v.str("url"),"track_authorization" to o.str("track_authorization")).jsonObject.str("url") }
+            } catch (_: IOException) { currentCoroutineContext().ensureActive(); continue }
             if (address.startsWith("https://")) return Address(song.id,address,
                 v.obj("format").str("protocol") == "hls",System.currentTimeMillis())
         }
         throw IOException("No public audio")
     }
 
-    suspend fun wave(song: Track): List<Float> = withContext(Dispatchers.IO) {
-        if (!webHost(song.wave,"sndcdn.com")) return@withContext waveform(emptyList(),song.id)
-        waveform(envelope(song),song.id)
+    internal suspend fun measuredWave(song: Track): List<Float> = withContext(Dispatchers.IO) {
+        if (!webHost(song.wave,"sndcdn.com")) return@withContext emptyList()
+        val samples = envelope(song)
+        if (samples.isEmpty()) emptyList() else waveform(samples, song.id)
     }
+
+    suspend fun wave(song: Track): List<Float> = measuredWave(song).ifEmpty { waveform(emptyList(), song.id) }
 
     suspend fun lyrics(song: Track): Lyrics = withContext(Dispatchers.IO) {
         val title = song.title.substringAfter(" - ").replace(Regex("""(?i)\s*[(\[](official|lyrics|audio|video).*$"""),"").trim()
         val artist = song.title.substringBefore(" - ",song.artist).removeSuffix(" - Topic").trim()
         val params = arrayOf("artist_name" to artist,"track_name" to title)
-        val exact = runCatching {
+        val exact = try { lookupIo {
             json.parseToJsonElement(get(url("https://lrclib.net/api/get",*params,
                 "album_name" to song.album,"duration" to (song.duration / 1000).toString()))).jsonObject
-        }.getOrNull()
-        val found = exact?.takeIf { it.str("syncedLyrics").isNotBlank() } ?: run {
-            val options = json.parseToJsonElement(get(url("https://lrclib.net/api/search",*params))).jsonArray
-            options.map { it.jsonObject }.filter { it.str("plainLyrics").isNotBlank() || it.str("syncedLyrics").isNotBlank() }
+        } } catch (_: Exception) { ensureActive(); null }
+        val found = exact?.takeIf { it.str("syncedLyrics").isNotBlank() } ?: try {
+            val options = lookupIo { json.parseToJsonElement(get(url("https://lrclib.net/api/search",*params))).jsonArray }
+            options.filterIsInstance<JsonObject>().filter { it.str("plainLyrics").isNotBlank() || it.str("syncedLyrics").isNotBlank() }
                 .minByOrNull { abs((it.str("duration").toDoubleOrNull() ?: 0.0) - song.duration / 1000.0) +
                     (if (it.str("syncedLyrics").isBlank()) 5 else 0) }
+        } catch (e: Exception) {
+            ensureActive()
+            exact?.takeIf { it.str("plainLyrics").isNotBlank() } ?: throw e
         } ?: exact ?: return@withContext Lyrics()
         Lyrics(parseLrc(found.str("syncedLyrics")),found.str("plainLyrics"))
     }

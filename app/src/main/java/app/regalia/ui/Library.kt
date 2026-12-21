@@ -1,6 +1,7 @@
 package app.regalia.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatDelegate
@@ -9,18 +10,25 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
@@ -31,51 +39,315 @@ import app.regalia.domain.*
     val model = vm
     val lib by model.library.collectAsStateWithLifecycle()
     val importing by model.importing.collectAsStateWithLifecycle()
+    val spotifyState by model.spotifyState.collectAsStateWithLifecycle()
     val style = look
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=LocalBottom.current + 18.dp)) {
-        item {
-            MobileHeading(R.string.your_library) {
-                Action(Icons.Rounded.Add,R.string.new_playlist,size=28.dp) { nav.overlay(Overlay.Edit()) }
-            }
+    val glass = style.mode != "spotify"
+    var gridView by rememberSaveable { mutableStateOf(true) }
+    var menuMixId by remember { mutableStateOf<String?>(null) }
+    val visible = style.library.filter { style.visible("library", it) }
+    val groups = remember(visible) {
+        val out = mutableListOf<List<String>>()
+        for (item in visible) {
+            if (item == "playlists") out.add(listOf(item))
+            else if (out.isNotEmpty() && out.last().first() != "playlists") {
+                out[out.lastIndex] = out.last() + item
+            } else out.add(listOf(item))
         }
-        style.library.filter { style.visible("library",it) }.forEach { section ->
-            if(section!="playlists") item(section) {
-                val (res,num,icon) = when(section) {
-                    "likes" -> Triple(R.string.likes,lib.likes.size,1)
-                    "offline" -> Triple(R.string.downloads,lib.downloads.size,2)
-                    else -> Triple(R.string.history,lib.recent.size,3)
-                }
-                Row(Modifier.fillMaxWidth().then(if(style.mode=="wave") Modifier.padding(horizontal=16.dp,vertical=4.dp).frost(15.dp) else Modifier)
-                    .clickable { nav.go("list/"+section) }.padding(horizontal=if(style.mode=="wave") 11.dp else 16.dp,vertical=9.dp),verticalAlignment=Alignment.CenterVertically) {
-                    ShortcutIcon(icon,Modifier.size(if(style.compact) 45.dp else if(style.mode=="wave") 52.dp else 66.dp).clip(RoundedCornerShape(radius)))
-                    Column(Modifier.weight(1f).padding(start=13.dp)) {
-                        Label(stringResource(res),16,White,FontWeight.Bold)
-                        Label(stringResource(R.string.count,num),13,Quiet,modifier=Modifier.padding(top=6.dp))
+        out
+    }
+    fun meta(id: String) = when (id) {
+        "likes" -> Triple(R.string.likes, lib.likes.size, 1)
+        "offline" -> Triple(R.string.downloads, lib.downloads.size, 2)
+        else -> Triple(R.string.history, lib.recent.size, 3)
+    }
+    @Composable fun MixMenu(mix: Mix, expanded: Boolean, onDismiss: () -> Unit) {
+        val pinned = mix.id in style.pins
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = onDismiss,
+            containerColor = Panel
+        ) {
+            DropdownMenuItem(
+                text = { Label(stringResource(R.string.rename), 14) },
+                leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = Quiet, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); nav.overlay(Overlay.Edit(mix)) }
+            )
+            DropdownMenuItem(
+                text = { Label(stringResource(if (pinned) R.string.unpin else R.string.pin), 14) },
+                leadingIcon = { Icon(Icons.Rounded.PushPin, null, tint = if (pinned) Lilac else Quiet, modifier = Modifier.size(18.dp)) },
+                onClick = {
+                    onDismiss()
+                    model.edit {
+                        appearance(style.copy(pins = if (pinned) style.pins - mix.id else (listOf(mix.id) + style.pins).take(8)))
                     }
-                    if(style.mode=="wave") Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,Modifier.size(20.dp),tint=Quiet)
+                }
+            )
+            DropdownMenuItem(
+                text = { Label(stringResource(R.string.delete), 14, Pink) },
+                leadingIcon = { Icon(Icons.Rounded.DeleteOutline, null, tint = Pink, modifier = Modifier.size(18.dp)) },
+                onClick = { onDismiss(); nav.overlay(Overlay.Delete(mix)) }
+            )
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottom.current + 18.dp)) {
+        item {
+            if (glass) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Label(stringResource(R.string.your_library), 26, White, FontWeight.ExtraBold,
+                        modifier = Modifier.weight(1f))
+                    DeckButton(Icons.Rounded.Add, R.string.new_playlist, size = 36.dp) { nav.overlay(Overlay.Edit()) }
+                    Spacer(Modifier.width(7.dp))
+                    DeckButton(Icons.Outlined.Settings, R.string.settings, size = 36.dp) { nav.go("settings") }
                 }
             } else {
-                item {
-                    Section(stringResource(R.string.playlists))
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),
-                        horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                        Pill(stringResource(R.string.create),true,Icons.Rounded.Add) { nav.overlay(Overlay.Edit()) }
-                        Pill(stringResource(R.string.import_action),false,Icons.Rounded.Link) { nav.overlay(Overlay.Import) }
-                    }
-                    Spacer(Modifier.height(15.dp))
-                    if (importing) Loading()
-                    else if (lib.mixes.isEmpty()) Notice(Icons.AutoMirrored.Rounded.QueueMusic,R.string.no_playlists)
+                MobileHeading(R.string.your_library) {
+                    Action(Icons.Rounded.Add, R.string.new_playlist, size = 28.dp) { nav.overlay(Overlay.Edit()) }
                 }
-                items(lib.mixes,key={ it.id }) { mix ->
-                    val songs = lib.entries(mix.id)
-                    Row(Modifier.fillMaxWidth().clickable { nav.go("list/${mix.id}") }
-                        .padding(start=19.dp,end=8.dp,top=8.dp,bottom=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                        MixCover(songs,Modifier.size(64.dp))
-                        Column(Modifier.weight(1f).padding(horizontal=14.dp)) {
-                            Label(mix.name,17,weight=FontWeight.SemiBold)
-                            Label(stringResource(R.string.count,songs.size),13,Quiet,modifier=Modifier.padding(top=5.dp))
+            }
+        }
+        groups.forEach { group ->
+            if (group.first() == "playlists") {
+                item("playlists-header") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Label(stringResource(R.string.playlists), 19, White, FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                        if (glass) {
+                            Row(
+                                Modifier.clip(CircleShape)
+                                    .background(White.copy(0.055f))
+                                    .border(1.dp, Edge, CircleShape)
+                                    .padding(3.dp)
+                            ) {
+                                listOf(true, false).forEach { isGrid ->
+                                    val active = gridView == isGrid
+                                    Box(
+                                        Modifier.size(32.dp, 26.dp)
+                                            .clip(CircleShape)
+                                            .background(if (active) White.copy(0.14f) else Color.Transparent)
+                                            .clickable { gridView = isGrid },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            if (isGrid) Icons.Rounded.GridView else Icons.AutoMirrored.Rounded.FormatListBulleted,
+                                            contentDescription = stringResource(if (isGrid) R.string.grid_view else R.string.list),
+                                            tint = if (active) White else Quiet,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        Action(Icons.Rounded.Edit,R.string.rename,Quiet,size=19.dp) { nav.overlay(Overlay.Edit(mix)) }
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!glass) {
+                            Pill(stringResource(R.string.create), true, Icons.Rounded.Add) { nav.overlay(Overlay.Edit()) }
+                        }
+                        Pill(stringResource(R.string.from_spotify), false, Icons.Rounded.LibraryAdd) { nav.go("spotify_import") }
+                        Pill(stringResource(R.string.import_link), false, Icons.Rounded.Link) { nav.overlay(Overlay.Import) }
+                    }
+                    val showSpotifyBanner = spotifyState.active ||
+                        (spotifyState.phase in listOf(ImportPhase.DONE, ImportPhase.CANCELLED) &&
+                            (spotifyState.matched > 0 || spotifyState.unmatched.isNotEmpty()))
+                    if (showSpotifyBanner) {
+                        Spacer(Modifier.height(10.dp))
+                        SpotifyStatusBanner(
+                            state = spotifyState,
+                            onOpen = { nav.go("spotify_import") },
+                            onStop = { model.stopSpotifyImport() },
+                            onDismiss = { model.dismissSpotifyReport() }
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    if (importing) Loading()
+                    else if (lib.mixes.isEmpty()) Notice(Icons.AutoMirrored.Rounded.QueueMusic, R.string.no_playlists)
+                }
+                if (glass && gridView && lib.mixes.isNotEmpty()) {
+                    val rows = lib.mixes.chunked(2)
+                    items(rows, key = { row -> "grid-" + row.joinToString("-") { it.id } }) { rowItems ->
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            rowItems.forEach { mix ->
+                                val songs = lib.entries(mix.id)
+                                Column(
+                                    Modifier.weight(1f)
+                                        .combinedClickable(
+                                            onClick = { nav.go("list/${mix.id}") },
+                                            onLongClick = { menuMixId = mix.id }
+                                        )
+                                ) {
+                                    Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
+                                        MixArtwork(songs.firstOrNull(), Modifier.matchParentSize(), 16.dp)
+                                        Box(
+                                            Modifier.matchParentSize().border(
+                                                1.dp,
+                                                Brush.linearGradient(listOf(White.copy(0.22f), White.copy(0.05f), White.copy(0.10f))),
+                                                RoundedCornerShape(16.dp)
+                                            )
+                                        )
+                                        Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
+                                            Box(
+                                                Modifier.size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(0.46f))
+                                                    .border(1.dp, Color.White.copy(0.16f), CircleShape)
+                                                    .clickable { menuMixId = mix.id },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.MoreHoriz,
+                                                    contentDescription = stringResource(R.string.more),
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                            MixMenu(mix, menuMixId == mix.id) { menuMixId = null }
+                                        }
+                                    }
+                                    Label(mix.name, 15, White, FontWeight.Bold, lines = 1, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
+                                    Label(stringResource(R.string.count, songs.size), 12, Quiet, modifier = Modifier.padding(top = 2.dp, start = 2.dp))
+                                }
+                            }
+                            if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                        }
+                    }
+                } else {
+                    itemsIndexed(lib.mixes, key = { _, it -> it.id }) { idx, mix ->
+                        val songs = lib.entries(mix.id)
+                        if (glass) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .combinedClickable(
+                                            onClick = { nav.go("list/${mix.id}") },
+                                            onLongClick = { menuMixId = mix.id }
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    MixCover(songs, Modifier.size(54.dp))
+                                    Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                                        Label(mix.name, 15, White, FontWeight.SemiBold)
+                                        Label(stringResource(R.string.count, songs.size), 12, Quiet, modifier = Modifier.padding(top = 2.dp))
+                                    }
+                                    Box {
+                                        Action(Icons.Rounded.MoreHoriz, R.string.more, Quiet, size = 21.dp) {
+                                            menuMixId = mix.id
+                                        }
+                                        MixMenu(mix, menuMixId == mix.id) { menuMixId = null }
+                                    }
+                                }
+                                if (idx < lib.mixes.lastIndex) RowDivider(start = 83.dp)
+                            }
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { nav.go("list/${mix.id}") }
+                                    .padding(start = 19.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                MixCover(songs, Modifier.size(64.dp))
+                                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                    Label(mix.name, 17, weight = FontWeight.SemiBold)
+                                    Label(stringResource(R.string.count, songs.size), 13, Quiet, modifier = Modifier.padding(top = 5.dp))
+                                }
+                                Action(Icons.Rounded.Edit, R.string.rename, Quiet, size = 19.dp) { nav.overlay(Overlay.Edit(mix)) }
+                            }
+                        }
+                    }
+                }
+            } else if (!glass) {
+                group.forEach { section ->
+                    item(section) {
+                        val (res, num, icon) = meta(section)
+                        Row(
+                            Modifier.fillMaxWidth().clickable { nav.go("list/$section") }
+                                .padding(horizontal = 16.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ShortcutIcon(icon, Modifier.size(if (style.compact) 45.dp else 66.dp).clip(RoundedCornerShape(radius)))
+                            Column(Modifier.weight(1f).padding(start = 13.dp)) {
+                                Label(stringResource(res), 16, White, FontWeight.Bold)
+                                Label(stringResource(R.string.count, num), 13, Quiet, modifier = Modifier.padding(top = 6.dp))
+                            }
+                        }
+                    }
+                }
+            } else {
+                item("collections-" + group.joinToString("-")) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val rows = when (group.size) {
+                            2 -> listOf(group)
+                            else -> listOf(listOf(group.first())) + group.drop(1).chunked(2)
+                        }
+                        rows.forEach { rowItems ->
+                            if (rowItems.size == 1) {
+                                val section = rowItems.first()
+                                val (res, num, icon) = meta(section)
+                                val accent = collectionAccent(icon)
+                                val previewArts = if (section == "likes") lib.likes.take(3) else emptyList()
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .frost(18.dp, base = lerp(Ink, Panel, .55f))
+                                        .border(1.dp, accent.copy(0.22f), RoundedCornerShape(18.dp))
+                                        .pressClick(0.98f) { nav.go("list/$section") }
+                                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CollectionBadge(icon, Modifier.size(44.dp), 12.dp)
+                                    Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
+                                        Label(stringResource(res), 16, White, FontWeight.Bold)
+                                        Label(stringResource(R.string.count, num), 12, Quiet, modifier = Modifier.padding(top = 2.dp))
+                                    }
+                                    if (previewArts.isNotEmpty()) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy((-8).dp), modifier = Modifier.padding(end = 6.dp)) {
+                                            previewArts.forEach { song ->
+                                                Box(
+                                                    Modifier.size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .border(1.5.dp, Ink, CircleShape)
+                                                ) {
+                                                    Cover(song, Modifier.matchParentSize(), 14.dp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
+                                }
+                            } else {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    rowItems.forEach { section ->
+                                        val (res, num, icon) = meta(section)
+                                        Row(
+                                            Modifier.weight(1f)
+                                                .frost(15.dp, base = lerp(Ink, Panel, .55f))
+                                                .pressClick(0.97f) { nav.go("list/$section") }
+                                                .padding(horizontal = 11.dp, vertical = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            CollectionBadge(icon, Modifier.size(34.dp), 10.dp)
+                                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                                val label = if (section == "history") R.string.history_short else res
+                                                Label(stringResource(label), 13, White, FontWeight.SemiBold, lines = 2)
+                                                Label(stringResource(R.string.count, num), 11, Quiet, modifier = Modifier.padding(top = 1.dp))
+                                            }
+                                        }
+                                    }
+                                    if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -84,7 +356,14 @@ import app.regalia.domain.*
 }
 
 @Composable private fun MixCover(songs: List<Track>, mod: Modifier) {
-    MixArtwork(songs.firstOrNull(),mod,radius)
+    MixArtwork(songs.firstOrNull(), mod, thumbRadius)
+}
+
+private enum class LikesSort(val labelRes: Int) {
+    RECENT(R.string.likes_sort_recent),
+    ARTIST(R.string.likes_sort_artist),
+    TITLE(R.string.likes_sort_title),
+    FREQUENT(R.string.likes_sort_frequent)
 }
 
 @Composable internal fun Detail(key: String) {
@@ -96,10 +375,13 @@ import app.regalia.domain.*
     val daily by model.daily.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
     val progress by model.audio.progress.collectAsStateWithLifecycle()
+    val trackFeatures by model.trackFeatures.collectAsStateWithLifecycle()
+    val analyzingLikes by model.analyzingLikes.collectAsStateWithLifecycle()
     val style = look
+    val isLikes = key == "likes"
     val mix = lib.mixes.find { it.id == key }
     val collection = remote.takeIf { key == "remote" }
-    val (title,songs) = when (key) {
+    val (title, rawSongs) = when (key) {
         "daily" -> stringResource(R.string.daily) to daily
         "chart" -> stringResource(R.string.popular_now) to feed.items
         "likes" -> stringResource(R.string.likes) to lib.likes
@@ -111,60 +393,320 @@ import app.regalia.domain.*
         "remote" -> collection?.title.orEmpty() to collection?.items.orEmpty()
         else -> mix?.name.orEmpty() to lib.entries(key)
     }
-    Column(Modifier.fillMaxSize()) {
-        TitleBar(title,true) {
-            if (mix != null) {
-                val pinned = mix.id in style.pins
-                Action(Icons.Rounded.PushPin,if(pinned) R.string.unpin else R.string.pin,if(pinned) Lilac else Quiet) {
-                    model.edit { appearance(style.copy(pins=if(pinned) style.pins - mix.id else (listOf(mix.id)+style.pins).take(8))) }
-                }
-                Action(Icons.Rounded.Edit,R.string.rename) { nav.overlay(Overlay.Edit(mix)) }
-                Action(Icons.Rounded.DeleteOutline,R.string.delete,Quiet) { nav.overlay(Overlay.Delete(mix)) }
-            } else if (key == "remote" && songs.isNotEmpty()) {
-                Action(Icons.Rounded.LibraryAdd,R.string.save_playlist,Lilac) { model.playlist(title,songs) }
+
+    var likesQuery by rememberSaveable { mutableStateOf("") }
+    var likesSortId by rememberSaveable { mutableStateOf(LikesSort.RECENT.name) }
+    var selectedMoodId by rememberSaveable { mutableStateOf("") }
+    var selectedGenre by rememberSaveable { mutableStateOf("") }
+    var sortMenu by remember { mutableStateOf(false) }
+
+    val likesSort = LikesSort.entries.firstOrNull { it.name == likesSortId } ?: LikesSort.RECENT
+    val selectedMood = selectedMoodId.takeIf { it.isNotEmpty() }?.let(TrackMood::fromId)
+
+    val moodCounts = remember(rawSongs, trackFeatures, isLikes) {
+        if (!isLikes) emptyMap()
+        else buildMap<TrackMood, Int> {
+            rawSongs.forEach { song ->
+                val feat = trackFeatures[song.id] ?: model.quickTrackFeatures(song)
+                feat.moodSet().forEach { m -> put(m, (get(m) ?: 0) + 1) }
             }
         }
-        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(bottom=LocalBottom.current + 18.dp)) {
+    }
+    val topGenres = remember(rawSongs, trackFeatures, isLikes) {
+        if (!isLikes) emptyList()
+        else rawSongs.mapNotNull { song ->
+            val feat = trackFeatures[song.id] ?: model.quickTrackFeatures(song)
+            feat.genre.trim().takeIf { it.isNotBlank() }
+        }.groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .take(5)
+            .map { it.key }
+    }
+    val playCounts = remember(lib.rows, isLikes) {
+        if (!isLikes) emptyMap() else lib.rows.associate { it.track.id to it.plays }
+    }
+    val songs = remember(rawSongs, trackFeatures, isLikes, likesQuery, likesSort, selectedMood, selectedGenre, playCounts) {
+        if (!isLikes) rawSongs
+        else {
+            val q = normalized(likesQuery)
+            val filtered = rawSongs.filter { song ->
+                val feat = trackFeatures[song.id] ?: model.quickTrackFeatures(song)
+                val moodOk = selectedMood == null || selectedMood in feat.moodSet()
+                val genreOk = selectedGenre.isEmpty() || feat.genre.equals(selectedGenre, ignoreCase = true)
+                val queryOk = q.isEmpty() ||
+                    normalized(song.title).contains(q) ||
+                    normalized(song.artist).contains(q)
+                moodOk && genreOk && queryOk
+            }
+            when (likesSort) {
+                LikesSort.RECENT -> filtered
+                LikesSort.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
+                LikesSort.TITLE -> filtered.sortedBy { it.title.lowercase() }
+                LikesSort.FREQUENT -> filtered.sortedByDescending { playCounts[it.id] ?: 0 }
+            }
+        }
+    }
+
+    val badgeId = when (key) {
+        "likes" -> 1
+        "offline" -> 2
+        "history" -> 3
+        else -> 0
+    }
+    val artist = collection?.hit?.takeIf { it.kind == Kind.ARTIST }
+    val albumHit = collection?.hit?.takeIf { it.kind == Kind.ALBUM }
+    val artistAlbums = if (artist != null) collection.albums else emptyList()
+    val goBack: () -> Unit = {
+        if (key != "remote" || !model.popRemote()) nav.back()
+    }
+    BackHandler(enabled = key == "remote" && model.canPopRemote()) {
+        model.popRemote()
+    }
+    val heroSubtitle = when {
+        artist != null -> null
+        albumHit != null -> listOfNotNull(
+            albumHit.by.takeIf { it.isNotBlank() },
+            albumHit.year.takeIf { it.isNotBlank() },
+            stringResource(R.string.count, songs.size)
+        ).joinToString(" · ")
+        else -> stringResource(R.string.count, songs.size)
+    }
+    val rightButtons: @Composable RowScope.() -> Unit = {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (mix != null) {
+                val pinned = mix.id in style.pins
+                DeckButton(Icons.Rounded.PushPin, if (pinned) R.string.unpin else R.string.pin,
+                    active = pinned, size = 38.dp, shape = 13.dp) {
+                    model.edit { appearance(style.copy(pins = if (pinned) style.pins - mix.id else (listOf(mix.id) + style.pins).take(8))) }
+                }
+                DeckButton(Icons.Rounded.Edit, R.string.rename, size = 38.dp, shape = 13.dp) { nav.overlay(Overlay.Edit(mix)) }
+                DeckButton(Icons.Rounded.DeleteOutline, R.string.delete, size = 38.dp, shape = 13.dp) {
+                    nav.overlay(Overlay.Delete(mix, fromDetail = true))
+                }
+            } else if (key == "daily") {
+                DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
+                    model.refreshDaily()
+                }
+            } else if (key == "remote" && rawSongs.isNotEmpty()) {
+                DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, active = true, size = 38.dp, shape = 13.dp) {
+                    model.playlist(title, rawSongs)
+                }
+            }
+        }
+    }
+    if (collection?.loading == true || collection?.issue != null || (rawSongs.isEmpty() && artistAlbums.isEmpty())) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            TitleBar(title, true, onBack = goBack, right = rightButtons)
             when {
-                collection?.loading == true -> item { Loading() }
-                collection?.issue != null -> item {
-                    Notice(Icons.Rounded.CloudOff,collection.issue) { model.open(collection.hit) }
-                }
-                songs.isEmpty() -> item {
-                    Notice(Icons.Rounded.MusicNote,when (key) {
-                        "likes" -> R.string.no_likes
-                        "offline" -> R.string.no_downloads
-                        "history","frequent" -> R.string.no_history
-                        "remote" -> R.string.no_results
-                        else -> R.string.no_tracks
-                    })
-                }
-                else -> {
-                    item {
-                        if (mix != null || key == "remote") {
-                            Row(Modifier.padding(horizontal=20.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-                                val artist=collection?.hit?.takeIf { it.kind == Kind.ARTIST }
-                                if (artist != null && artist.art.isNotBlank())
-                                    Cover(artist.art,Modifier.size(105.dp),53.dp,artist.id)
-                                else MixCover(songs,Modifier.size(105.dp))
-                                Column(Modifier.weight(1f).padding(start=16.dp)) {
-                                    if (artist != null) ArtistIdentity(artist,title,large=true)
-                                    else Label(title,21,weight=FontWeight.Bold,lines=3)
-                                    Label(stringResource(R.string.count,songs.size),14,Quiet,modifier=Modifier.padding(top=6.dp))
+                collection?.loading == true -> Loading()
+                collection?.issue != null -> Notice(Icons.Rounded.CloudOff, collection.issue) { model.open(collection.hit, push = model.canPopRemote()) }
+                else -> Notice(Icons.Rounded.MusicNote, when (key) {
+                    "likes" -> R.string.no_likes
+                    "offline" -> R.string.no_downloads
+                    "history", "frequent" -> R.string.no_history
+                    "remote" -> R.string.no_results
+                    else -> R.string.no_tracks
+                })
+            }
+        }
+    } else {
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottom.current + 18.dp)) {
+            item("hero") {
+                CollectionHero(
+                    title = title,
+                    subtitle = heroSubtitle,
+                    songs = songs,
+                    accentOverride = if (badgeId != 0) collectionAccent(badgeId) else null,
+                    badgeId = badgeId,
+                    artist = artist,
+                    playLabel = R.string.play_all,
+                    showDownload = key != "offline",
+                    onBack = goBack,
+                    rightActions = rightButtons
+                )
+            }
+            if (isLikes) {
+                item("likes-filters") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                Modifier.weight(1f).height(42.dp).frost(14.dp, base = lerp(Ink, Panel, .55f))
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Search, null, Modifier.size(18.dp), tint = Quiet)
+                                Box(Modifier.weight(1f).padding(horizontal = 8.dp)) {
+                                    if (likesQuery.isEmpty()) {
+                                        Label(stringResource(R.string.likes_search), 13, Quiet.copy(0.7f))
+                                    }
+                                    BasicTextField(
+                                        value = likesQuery,
+                                        onValueChange = { likesQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = White, fontFamily = uiFont, fontSize = 13.sp),
+                                        cursorBrush = SolidColor(Lilac),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                                if (likesQuery.isNotEmpty()) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.clear),
+                                        tint = Quiet,
+                                        modifier = Modifier.size(17.dp).clickable { likesQuery = "" }
+                                    )
+                                }
+                            }
+                            Box {
+                                Row(
+                                    Modifier.height(42.dp).frost(14.dp, base = lerp(Ink, Panel, .55f))
+                                        .clickable { sortMenu = true }
+                                        .padding(horizontal = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Sort, null, Modifier.size(17.dp), tint = Lilac)
+                                    Label(stringResource(likesSort.labelRes), 12, White, FontWeight.SemiBold, lines = 1)
+                                }
+                                DropdownMenu(
+                                    expanded = sortMenu,
+                                    onDismissRequest = { sortMenu = false },
+                                    containerColor = Panel
+                                ) {
+                                    LikesSort.entries.forEach { opt ->
+                                        DropdownMenuItem(
+                                            text = { Label(stringResource(opt.labelRes), 14, if (opt == likesSort) Lilac else White) },
+                                            trailingIcon = { if (opt == likesSort) Icon(Icons.Rounded.Check, null, tint = Lilac) },
+                                            onClick = { likesSortId = opt.name; sortMenu = false }
+                                        )
+                                    }
                                 }
                             }
                         }
-                        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=19.dp,vertical=14.dp),
-                            horizontalArrangement=Arrangement.spacedBy(9.dp)) {
-                            Pill(stringResource(R.string.play_all),true,Icons.Rounded.PlayArrow) { model.player.play(songs) }
-                            if (key != "offline") Pill(stringResource(R.string.download_all),false,Icons.Rounded.Download) {
-                                nav.download(songs)
+
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val allSelected = selectedMood == null && selectedGenre.isEmpty()
+                            Pill(stringResource(R.string.all), allSelected) {
+                                selectedMoodId = ""
+                                selectedGenre = ""
+                            }
+                            TrackMood.entries.forEach { mood ->
+                                val count = moodCounts[mood] ?: 0
+                                if (count > 0 || selectedMood == mood) {
+                                    val label = if (count > 0) "${stringResource(moodLabelRes(mood))} · $count"
+                                    else stringResource(moodLabelRes(mood))
+                                    Pill(
+                                        text = label,
+                                        selected = selectedMood == mood,
+                                        icon = moodIcon(mood)
+                                    ) {
+                                        selectedMoodId = if (selectedMood == mood) "" else mood.id
+                                    }
+                                }
+                            }
+                            topGenres.forEach { g ->
+                                Pill(text = g, selected = selectedGenre.equals(g, ignoreCase = true)) {
+                                    selectedGenre = if (selectedGenre.equals(g, ignoreCase = true)) "" else g
+                                }
+                            }
+                        }
+
+                        analyzingLikes?.let { (done, total) ->
+                            if (total > 0) {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp)
+                                        .clip(CircleShape)
+                                        .background(Lilac.copy(0.12f))
+                                        .border(1.dp, Lilac.copy(0.28f), CircleShape)
+                                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), color = Lilac, strokeWidth = 1.6.dp)
+                                    Label(stringResource(R.string.likes_analyzing, done, total), 11, Lilac, FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
-                    itemsIndexed(songs) { i,song ->
-                        TrackRow(song,mix=mix?.id,index=i) { model.player.play(songs,i) }
+                }
+            }
+            if (artist != null && artistAlbums.isNotEmpty()) {
+                val topSongs = songs.take(5)
+                val restSongs = songs.drop(5)
+                if (topSongs.isNotEmpty()) {
+                    item("artist-top-header") {
+                        Section(stringResource(R.string.artist_top_tracks))
                     }
+                }
+                itemsIndexed(topSongs) { i, song ->
+                    TrackRow(song, rank = i + 1) { model.player.play(songs, i) }
+                }
+                item("artist-albums") {
+                    Section(stringResource(R.string.artist_albums))
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        items(artistAlbums, key = Hit::id) { alb ->
+                            Column(
+                                Modifier.width(138.dp).pressClick(0.95f) {
+                                    model.open(alb, push = true)
+                                }
+                            ) {
+                                Box(Modifier.size(138.dp)) {
+                                    Cover(alb.art, Modifier.matchParentSize(), 14.dp, alb.id)
+                                    Box(Modifier.matchParentSize().border(1.dp, White.copy(.12f), RoundedCornerShape(14.dp)))
+                                }
+                                Label(alb.name, 14, White, FontWeight.SemiBold, lines = 2, modifier = Modifier.padding(top = 8.dp))
+                                val meta = listOfNotNull(
+                                    alb.year.takeIf { it.isNotBlank() },
+                                    alb.trackCount.takeIf { it > 0 }?.let { stringResource(R.string.count, it.toInt()) }
+                                ).joinToString(" · ")
+                                if (meta.isNotBlank()) {
+                                    Label(meta, 11, Quiet, modifier = Modifier.padding(top = 2.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (restSongs.isNotEmpty()) {
+                    item("artist-more-header") {
+                        Section(stringResource(R.string.artist_more_tracks))
+                    }
+                    itemsIndexed(restSongs) { idx, song ->
+                        val realIndex = idx + 5
+                        TrackRow(song) { model.player.play(songs, realIndex) }
+                    }
+                }
+            } else if (isLikes && songs.isEmpty()) {
+                item("likes-empty-filter") {
+                    Column(
+                        Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Notice(Icons.Rounded.FilterAltOff, R.string.likes_no_matches)
+                        Pill(stringResource(R.string.likes_reset_filters), true) {
+                            likesQuery = ""
+                            selectedMoodId = ""
+                            selectedGenre = ""
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(songs) { i, song ->
+                    TrackRow(song, mix = mix?.id, index = i, rank = if (albumHit != null) i + 1 else null) { model.player.play(songs, i) }
                 }
             }
         }
@@ -176,72 +718,209 @@ import app.regalia.domain.*
     val nav = actions
     val prefs by model.prefs.collectAsStateWithLifecycle()
     val used by model.cache.collectAsStateWithLifecycle()
+    val disliked by model.dislikedTracks.collectAsStateWithLifecycle()
+    val ytSignedIn by model.youtubeSignedIn.collectAsStateWithLifecycle()
+    val spSignedIn by model.spotifySignedIn.collectAsStateWithLifecycle()
+    val spName by model.spotifyProfile.collectAsStateWithLifecycle()
     var restore by remember { mutableStateOf<Uri?>(null) }
+    var confirmResetWave by remember { mutableStateOf(false) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) {
-        it?.let { model.backup(it,false) }
+        it?.let { model.backup(it, false) }
     }
-    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restore=it }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { restore = it }
     LaunchedEffect(prefs.gb) { model.refreshCache() }
     Column(Modifier.fillMaxSize()) {
-        TitleBar(stringResource(R.string.settings),true)
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal=16.dp).padding(bottom=LocalBottom.current + 24.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            Column(Modifier.fillMaxWidth().glass(16.dp,lerp(Ink,Panel,.44f))) {
-                MenuLine(Icons.Rounded.Palette,stringResource(R.string.appearance),stringResource(R.string.appearance_hint),
-                    end={ Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet) }) { nav.go("appearance") }
-                if (!look.visible("nav","search")) MenuLine(Icons.Rounded.Search,stringResource(R.string.search)) { nav.go("search") }
-                if (!look.visible("nav","library")) MenuLine(Icons.Rounded.LibraryMusic,stringResource(R.string.library)) { nav.go("library") }
+        TitleBar(stringResource(R.string.settings), true)
+        Column(
+            Modifier.verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 4.dp, bottom = LocalBottom.current + 28.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            Column(Modifier.fillMaxWidth().frost(18.dp, base = lerp(Ink, Panel, .55f))) {
+                MenuLine(
+                    Icons.Rounded.Palette,
+                    stringResource(R.string.appearance),
+                    stringResource(R.string.appearance_hint),
+                    end = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet) }
+                ) { nav.go("appearance") }
+                if (!look.visible("nav", "search")) {
+                    RowDivider()
+                    MenuLine(Icons.Rounded.Search, stringResource(R.string.search)) { nav.go("search") }
+                }
+                if (!look.visible("nav", "library")) {
+                    RowDivider()
+                    MenuLine(Icons.Rounded.LibraryMusic, stringResource(R.string.library)) { nav.go("library") }
+                }
             }
-            PanelGroup(R.string.language,Icons.Rounded.Language) {
+
+            SettingsSection(R.string.my_wave) {
+                MenuLine(
+                    Icons.Rounded.ThumbDownOffAlt,
+                    stringResource(R.string.wave_dislikes),
+                    end = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (disliked.isNotEmpty()) StatusBadge(disliked.size.toString(), true)
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet)
+                        }
+                    }
+                ) { nav.overlay(Overlay.WaveDislikes) }
+                RowDivider()
+                MenuLine(
+                    Icons.Rounded.RestartAlt,
+                    stringResource(R.string.wave_reset_taste),
+                    tint = Pink
+                ) { confirmResetWave = true }
+            }
+
+            SettingsSection(R.string.settings_playback) {
+                MenuLine(
+                    Icons.Rounded.GraphicEq,
+                    stringResource(R.string.equalizer),
+                    end = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusBadge(
+                                stringResource(if (prefs.tone.enabled) R.string.settings_on else R.string.settings_off),
+                                prefs.tone.enabled
+                            )
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet)
+                        }
+                    }
+                ) { nav.overlay(Overlay.Eq) }
+                RowDivider()
+                MenuLine(
+                    Icons.Rounded.AllInclusive,
+                    stringResource(R.string.radio),
+                    stringResource(R.string.radio_info),
+                    end = { GlassSwitch(prefs.radio, { model.edit { radio(it) } }) }
+                ) { model.edit { radio(!prefs.radio) } }
+            }
+
+            SettingsSection(R.string.settings_accounts) {
+                MenuLine(
+                    Icons.Rounded.SmartDisplay,
+                    "YouTube",
+                    stringResource(if (ytSignedIn) R.string.yt_signed_in else R.string.yt_sign_in_info),
+                    tint = Color(0xFFFF5E62),
+                    end = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusBadge(
+                                stringResource(if (ytSignedIn) R.string.settings_connected else R.string.settings_not_connected),
+                                ytSignedIn
+                            )
+                            Icon(
+                                if (ytSignedIn) Icons.AutoMirrored.Rounded.Logout else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                null,
+                                tint = Quiet,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                ) {
+                    if (ytSignedIn) model.signOutYoutube() else nav.overlay(Overlay.YoutubeLogin)
+                }
+                RowDivider()
+                MenuLine(
+                    Icons.Rounded.LibraryMusic,
+                    "Spotify",
+                    if (spSignedIn) spName.ifBlank { stringResource(R.string.spotify_signed_in) }
+                    else stringResource(R.string.spotify_sign_in_info),
+                    tint = Color(0xFF1ED760),
+                    end = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatusBadge(
+                                stringResource(if (spSignedIn) R.string.settings_connected else R.string.settings_not_connected),
+                                spSignedIn
+                            )
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet)
+                        }
+                    }
+                ) {
+                    if (spSignedIn) nav.go("spotify_import") else nav.overlay(Overlay.SpotifyLogin)
+                }
+                if (spSignedIn) {
+                    RowDivider()
+                    MenuLine(
+                        Icons.AutoMirrored.Rounded.Logout,
+                        stringResource(R.string.spotify_sign_out),
+                        tint = Quiet
+                    ) { model.signOutSpotify() }
+                }
+            }
+
+            SettingsSection(R.string.language) {
                 val current = AppCompatDelegate.getApplicationLocales().toLanguageTags().substringBefore('-')
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=14.dp,vertical=10.dp),
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    listOf("" to stringResource(R.string.system),"ru" to "Русский","en" to "English").forEach { (tag,label) ->
-                        Pill(label,current == tag) { AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag)) }
+                val tags = listOf("", "ru", "en")
+                val labels = listOf(stringResource(R.string.system), "Русский", "English")
+                val idx = tags.indexOf(current).coerceAtLeast(0)
+                Box(Modifier.padding(10.dp)) {
+                    SegmentedControl(labels, idx) { selected ->
+                        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tags[selected]))
                     }
                 }
             }
-            PanelGroup(R.string.audio,Icons.Rounded.GraphicEq) {
-                MenuLine(Icons.Rounded.Tune,stringResource(R.string.equalizer),end={
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet)
-                }) { nav.overlay(Overlay.Eq) }
-                MenuLine(Icons.Rounded.AllInclusive,stringResource(R.string.radio),stringResource(R.string.radio_info),
-                    end={ Switch(prefs.radio,{ model.edit { radio(it) } }) }) { model.edit { radio(!prefs.radio) } }
-            }
-            PanelGroup(R.string.yt_account,Icons.Rounded.SmartDisplay) {
-                val ytSignedIn by model.youtubeSignedIn.collectAsStateWithLifecycle()
-                if (ytSignedIn) {
-                    MenuLine(Icons.AutoMirrored.Rounded.Logout,stringResource(R.string.yt_sign_out),stringResource(R.string.yt_signed_in)) {
-                        model.signOutYoutube()
-                    }
-                } else {
-                    MenuLine(Icons.AutoMirrored.Rounded.Login,stringResource(R.string.yt_sign_in),stringResource(R.string.yt_sign_in_info),
-                        end={ Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,tint=Quiet) }) {
-                        nav.overlay(Overlay.YoutubeLogin)
+
+            SettingsSection(R.string.settings_storage) {
+                val sizes = listOf(1, 2, 5)
+                val labels = sizes.map { stringResource(R.string.gb, it) }
+                val idx = sizes.indexOf(prefs.gb).coerceAtLeast(0)
+                Box(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                    SegmentedControl(labels, idx) { selected ->
+                        model.edit { size(sizes[selected]) }
                     }
                 }
+                RowDivider(start = 16.dp)
+                MenuLine(
+                    Icons.Rounded.CleaningServices,
+                    stringResource(R.string.clear_cache),
+                    stringResource(R.string.cache_info),
+                    end = {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(8.dp))
+                                .background(White.copy(0.06f))
+                                .border(1.dp, Edge, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.mb, used shr 20),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = Quiet,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                ) { model.refreshCache(true) }
             }
-            PanelGroup(R.string.cache,Icons.Rounded.Storage) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=14.dp).padding(top=14.dp),verticalAlignment=Alignment.CenterVertically,
-                    horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    listOf(1,2,5).forEach { value -> Pill(stringResource(R.string.gb,value),prefs.gb == value) {
-                        model.edit { size(value) }
-                    } }
+
+            SettingsSection(R.string.data) {
+                MenuLine(Icons.Rounded.IosShare, stringResource(R.string.export)) { export.launch("Regalia.json") }
+                RowDivider()
+                MenuLine(Icons.Rounded.FileOpen, stringResource(R.string.restore)) {
+                    open.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
                 }
-                MenuLine(Icons.Rounded.CleaningServices,stringResource(R.string.clear_cache),
-                    stringResource(R.string.cache_info),end={
-                        Label(stringResource(R.string.mb,used shr 20),13,Quiet,modifier=Modifier.padding(start=9.dp))
-                    }) { model.refreshCache(true) }
-            }
-            PanelGroup(R.string.data,Icons.Rounded.FolderOpen) {
-                MenuLine(Icons.Rounded.IosShare,stringResource(R.string.export)) { export.launch("Regalia.json") }
-                MenuLine(Icons.Rounded.FileOpen,stringResource(R.string.restore)) { open.launch(arrayOf("application/json","text/plain","application/octet-stream")) }
             }
         }
     }
     restore?.let { uri ->
-        AlertDialog(onDismissRequest={ restore=null }, title={ Text(stringResource(R.string.restore_title)) },
-            text={ Text(stringResource(R.string.restore_note)) },
-            confirmButton={ TextButton({ model.backup(uri,true); restore=null }) { Text(stringResource(R.string.restore)) } },
-            dismissButton={ TextButton({ restore=null }) { Text(stringResource(R.string.cancel)) } })
+        GlassDialog(
+            title = stringResource(R.string.restore_title),
+            onDismiss = { restore = null },
+            confirmLabel = stringResource(R.string.restore),
+            onConfirm = { model.backup(uri, true); restore = null }
+        ) {
+            Label(stringResource(R.string.restore_note), 14, Quiet, lines = 4)
+        }
+    }
+    if (confirmResetWave) {
+        GlassDialog(
+            title = stringResource(R.string.wave_reset_title),
+            onDismiss = { confirmResetWave = false },
+            confirmLabel = stringResource(R.string.reset),
+            destructive = true,
+            onConfirm = { model.resetWaveTaste(); confirmResetWave = false }
+        ) {
+            Label(stringResource(R.string.wave_reset_note), 14, Quiet, lines = 4)
+        }
     }
 }

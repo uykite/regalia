@@ -39,7 +39,7 @@ internal val LocalRail = compositionLocalOf { false }
     val nav=actions
     val style=look
     val library by vm.library.collectAsStateWithLifecycle()
-    Column(mod.background(lerp(Ink,Panel,.62f).copy(.95f)).statusBarsPadding().padding(horizontal=10.dp),
+    Column(mod.background(lerp(Ink,Panel,.62f).copy(.95f)).statusBarsPadding().navigationBarsPadding().padding(horizontal=10.dp),
         horizontalAlignment=Alignment.CenterHorizontally) {
         if(style.avatar.isNotEmpty() || style.profile!="Regalia") Row(Modifier.fillMaxWidth().height(55.dp).padding(start=4.dp),verticalAlignment=Alignment.CenterVertically) {
             Avatar()
@@ -60,7 +60,10 @@ internal val LocalRail = compositionLocalOf { false }
         Column(Modifier.weight(1f).padding(top=8.dp).verticalScroll(rememberScrollState())) {
             style.nav.filter { style.visible("nav",it) }.forEach { id ->
                 when(id) {
-                    "home" -> navRow(id,R.string.home,Icons.Outlined.Home)
+                    "home" -> {
+                        navRow(id,R.string.home,Icons.Outlined.Home)
+                        navRow("wave",R.string.my_wave,Icons.Rounded.AutoAwesome)
+                    }
                     "library" -> navRow(id,R.string.library,Icons.Outlined.LibraryMusic)
                     else -> navRow(id,R.string.search,Icons.Outlined.Search)
                 }
@@ -98,14 +101,16 @@ internal val LocalRail = compositionLocalOf { false }
         else -> emptyList()
     }
     Column(Modifier.fillMaxWidth().padding(top=10.dp)) {
-        Box(Modifier.fillMaxWidth(),contentAlignment=Alignment.Center) {
+        Box(Modifier.fillMaxWidth()) {
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=16.dp),
-                horizontalArrangement=Arrangement.spacedBy(3.dp),verticalAlignment=Alignment.CenterVertically) {
+                horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically) {
                 entries.forEachIndexed { i,title ->
                     val active=i==index
-                    Label(stringResource(title),12,if(active) Ink else Quiet,FontWeight.SemiBold,
-                        modifier=Modifier.clip(CircleShape).background(if(active) White else Color.Transparent)
-                            .clickable { index=i }.padding(horizontal=12.dp,vertical=8.dp))
+                    val bg=if(active) Lilac.copy(.16f) else White.copy(.045f)
+                    val rim=if(active) Lilac.copy(.48f) else Edge
+                    Label(stringResource(title),12,if(active) White else Quiet,if(active) FontWeight.Bold else FontWeight.Medium,
+                        modifier=Modifier.clip(CircleShape).background(bg).border(1.dp,rim,CircleShape)
+                            .clickable { index=i }.padding(horizontal=13.dp,vertical=7.dp))
                 }
             }
         }
@@ -115,27 +120,27 @@ internal val LocalRail = compositionLocalOf { false }
                 val mixes=if(index==0) style.pins.mapNotNull { id -> lib.mixes.find { it.id==id } } else lib.mixes
                 items(mixes) { mix ->
                     DesktopTile(mix.name,{ nav.go("list/"+mix.id) }) {
-                        Cover(lib.entries(mix.id).firstOrNull()?.art.orEmpty(),Modifier.fillMaxSize(),radius,mix.id)
+                        Cover(lib.entries(mix.id).firstOrNull()?.art.orEmpty(),Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp),mix.id)
                     }
                 }
             }
             when(index) {
                 0 -> {
-                    item { DesktopTile(stringResource(R.string.likes),{ nav.go("list/likes") }) { ShortcutIcon(1,Modifier.fillMaxSize()) } }
+                    item { DesktopTile(stringResource(R.string.likes),{ nav.go("list/likes") }) { CollectionBadge(1,Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp)) } }
                     item { DesktopTile(stringResource(R.string.daily),{ nav.go("list/daily") }) {
-                        MixArtwork(mixLead("daily"),Modifier.fillMaxSize())
+                        MixArtwork(mixLead("daily"),Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp))
                     } }
                     items(lib.recent.take(style.rows*2)) { song ->
                         DesktopTile(song.title,{ model.player.play(lib.recent,lib.recent.indexOf(song)) }) {
-                            Cover(song,Modifier.fillMaxSize(),radius)
+                            Cover(song,Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp))
                         }
                     }
                     items(moods) { item -> DesktopTile(stringResource(item.title),{ nav.go("mood/"+item.id) }) {
-                        MixArtwork(mixLead(item.id),Modifier.fillMaxSize())
+                        MixArtwork(mixLead(item.id),Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp))
                     } }
                 }
                 3 -> item { DesktopTile(stringResource(R.string.create),{ nav.overlay(Overlay.Edit()) }) {
-                    Icon(Icons.Rounded.Add,null,Modifier.size(35.dp),tint=Quiet)
+                    Icon(Icons.Rounded.Add,null,Modifier.size(34.dp),tint=Lilac)
                 } }
                 else -> {
                     if(selection.isEmpty()) item {
@@ -143,7 +148,7 @@ internal val LocalRail = compositionLocalOf { false }
                             14,Quiet,lines=2,modifier=Modifier.widthIn(max=300.dp).padding(vertical=19.dp))
                     }
                     items(selection) { item -> DesktopTile(item.title,{ model.player.play(selection,selection.indexOf(item)) }) {
-                        Cover(item,Modifier.fillMaxSize(),radius)
+                        Cover(item,Modifier.fillMaxSize(),cardRadius.coerceAtMost(14.dp))
                     } }
                 }
             }
@@ -152,9 +157,13 @@ internal val LocalRail = compositionLocalOf { false }
 }
 
 @Composable private fun DesktopTile(title: String,click: () -> Unit,art: @Composable () -> Unit) {
+    val corner=cardRadius.coerceAtMost(14.dp)
     Column(Modifier.width((look.shelf*.73f).dp).clickable(onClick=click)) {
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(radius)).background(Panel),
-            contentAlignment=Alignment.Center) { art() }
-        Label(title,13,weight=FontWeight.SemiBold,modifier=Modifier.padding(top=6.dp))
+        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(corner)).background(Panel),
+            contentAlignment=Alignment.Center) {
+            art()
+            Box(Modifier.matchParentSize().border(1.dp,White.copy(.11f),RoundedCornerShape(corner)))
+        }
+        Label(title,12,White.copy(.92f),FontWeight.SemiBold,modifier=Modifier.padding(top=7.dp))
     }
 }

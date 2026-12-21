@@ -32,15 +32,15 @@ private val editions = mapOf(
     "extended" to "extended|loop(?:ed)?|1 hour|8d|bass boosted|full album"
 ).mapValues { Regex("(?:^| )(?:${it.value})(?= |$)") }
 
-private fun versions(value: String): Set<String> = editions.filterValues { it.containsMatchIn(value) }.keys
+internal fun versions(value: String): Set<String> = editions.filterValues { it.containsMatchIn(value) }.keys
 private val decorations = Regex("""(?:^| )(?:(?:official |original )?(?:music video|lyric video|lyrics video|audio|visuali[sz]er|video|lyrics|hd audio)|official|explicit|hq|hd|4k|официальн(?:ое|ый) (?:видео|клип|аудио)|текст песни)(?= |$)""")
 private val featuring = Regex("""(?i)\s*[(\[]?\s*\b(?:feat(?:uring)?|ft)\.?\s+.*$""")
 private val artistSeparator = Regex("""(?i)\s+(?:x|&|and|feat\.?|ft\.?|with)\s+|\s*[,;]\s*""")
 private val topic = Regex("""(?i)(?:\s*[-–—]\s*topic|\s+official(?:\s+music)?|vevo)$""")
 private val titleParts = Regex("""\s+[-–—|]\s+""")
-private fun artistName(s: String) = normalized(s.trim().replace(topic,""))
-private fun mainArtist(s: String) = artistName(s.split(artistSeparator,limit=2).first())
-private fun plainTitle(title: String, artist: String): String {
+internal fun artistName(s: String) = normalized(s.trim().replace(topic,""))
+internal fun mainArtist(s: String) = artistName(s.split(artistSeparator,limit=2).first())
+internal fun plainTitle(title: String, artist: String): String {
     val parts = title.split(titleParts, limit=2)
     val raw = when {
         parts.size < 2 -> title
@@ -72,6 +72,15 @@ private fun transliterate(input: String): String = buildString {
     }
 }
 
+internal fun transliterationQuery(term: String): String? {
+    val lower = term.lowercase(Locale.ROOT).trim()
+    val ru = lower.count { it in CYRILLIC }
+    val en = lower.count { it in 'a'..'z' }
+    if (ru < 3 || en > 0) return null
+    val result = transliterate(lower)
+    return result.takeIf { it != lower && normalized(it).isNotBlank() }
+}
+
 /** Only try a second spelling when the original service response is a poor match. */
 internal fun alternativeQueries(term: String): List<String> {
     val lower = term.lowercase(Locale.ROOT).trim()
@@ -97,12 +106,32 @@ private fun oneTypo(a: String,b: String): Boolean {
         short.substring(i+2)==long.substring(i+2)
 }
 
-private val nonSongVideo = Regex("""(?:^| )(?:shorts|interviews?|podcasts?|documentary|full concert|интервью|подкаст|документальный фильм)(?= |$)""")
+internal val nonSongVideo = Regex("""(?:^| )(?:shorts|interviews?|podcasts?|documentary|full concert|интервью|подкаст|документальный фильм)(?= |$)""")
 
 private data class Query(val text: String) {
     val tokens = text.split(' ').filter(String::isNotEmpty).distinct().take(24)
+    private val translitText = transliterationQuery(text)
+    private val translitTokens = translitText?.split(' ')?.filter(String::isNotEmpty)?.distinct()?.take(24).orEmpty()
     val wanted = versions(text)
     private val compact = text.removeSuffix(" topic").replace(" ","")
+
+    private fun tokenMatches(token: String, word: String): Boolean {
+        if (token == word) return true
+        return token.length >= 3 && token.replace('y', 'i') == word.replace('y', 'i')
+    }
+
+    private fun prefixMatches(token: String, word: String): Boolean =
+        token.length >= 3 && (word.startsWith(token) || word.replace('y', 'i').startsWith(token.replace('y', 'i')))
+
+    private fun tokenCoverage(list: List<String>, words: List<String>): Double =
+        if (list.isEmpty()) 0.0 else list.sumOf { token ->
+            when {
+                words.any { tokenMatches(token, it) } -> 1.0
+                token.length >= 3 && words.any { prefixMatches(token, it) } -> .84
+                words.any { oneTypo(token, it) } -> .78
+                else -> 0.0
+            }
+        } / list.size.coerceAtLeast(1)
 
     // A named artist can be one of several credits. Compare the complete credit, never a
     // substring of a channel name. Spelling tolerance belongs to discovery only.
@@ -131,17 +160,17 @@ private data class Query(val text: String) {
         val rawTitle = normalized(track.title)
         val credit = youtubeCredit(track,artist,title)
         val words = (full+" "+rawTitle).split(' ').distinct().take(90)
-        val coverage = if (credit>0) 1.0 else tokens.sumOf { token ->
-            when {
-                token in words -> 1.0
-                token.length>=3 && words.any { it.startsWith(token) } -> .84
-                words.any { oneTypo(token,it) } -> .78
-                else -> 0.0
-            }
-        } / tokens.size.coerceAtLeast(1)
+        val directCoverage = if (credit>0) 1.0 else tokenCoverage(tokens, words)
+        val translitCoverage = if (credit>0 || translitTokens.isEmpty()) 0.0 else tokenCoverage(translitTokens, words) * .96
+        val coverage = maxOf(directCoverage, translitCoverage)
+        val translitCompact = translitText?.replace(" ", "")?.replace('y', 'i').orEmpty()
+        val artistNorm = artist.replace(" ", "").replace('y', 'i')
+        val fullNorm = full.replace(" ", "").replace('y', 'i')
         val exact = when {
             text==full || text=="$title $artist" -> 46
             text==title || text==artist -> 34
+            translitCompact.isNotEmpty() && translitCompact == fullNorm -> 42
+            translitCompact.isNotEmpty() && translitCompact == artistNorm -> 30
             text.isNotEmpty() && (" $full ".contains(" $text ") || " $title $artist ".contains(" $text ")) -> 16
             else -> 0
         }

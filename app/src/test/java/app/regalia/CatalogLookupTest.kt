@@ -3,6 +3,7 @@ package app.regalia
 import app.regalia.data.*
 import app.regalia.domain.*
 import app.regalia.playback.ANDROID_VR_UA
+import app.regalia.playback.IOS_PRODUCER_UA
 import app.regalia.playback.IOS_UA
 import app.regalia.playback.MOBILE_UA
 import app.regalia.playback.SAFARI_UA
@@ -11,11 +12,13 @@ import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
+import org.schabi.newpipe.extractor.Page
 import org.schabi.newpipe.extractor.services.youtube.YoutubeParsingHelper
 
 class CatalogLookupTest {
@@ -47,6 +50,51 @@ class CatalogLookupTest {
         }}
     """.trimIndent()
 
+    @Test fun lyricsKeepExactPlainTextWhenTheTimedSearchFails() = runBlocking {
+        val http=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            if (request.url.encodedPath=="/api/get") response(request,"""{"plainLyrics":"Exact plain text","syncedLyrics":null}""")
+            else throw IOException("search unavailable")
+        }.build()
+        val track=Track("sc:123","Test Song","Artist","https://soundcloud.com/test/song")
+        val result=Catalog(http,keys).lyrics(track)
+        assertEquals("Exact plain text",result.plain)
+        assertTrue(result.lines.isEmpty())
+    }
+
+    @Test fun lyricsKeepTheNetworkErrorIfNeitherEndpointResponds() = runBlocking {
+        val http=OkHttpClient.Builder().addInterceptor { throw IOException("offline") }.build()
+        val track=Track("sc:123","Test Song","Artist","https://soundcloud.com/test/song")
+        val error=runCatching { Catalog(http,keys).lyrics(track) }.exceptionOrNull()
+        assertTrue(error is IOException)
+    }
+
+    @Test fun chartsRetryTransientFailureAndSkipIncompleteRows() = runBlocking {
+        val requests = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            if (requests.incrementAndGet() == 1) throw java.net.SocketTimeoutException("temporary")
+            response(chain.request(),"""{"collection":[
+                {"track":{"title":"No id","permalink_url":"https://soundcloud.com/test/missing"}},
+                {"track":{"id":12,"title":"Real song","permalink_url":"https://soundcloud.com/test/song","duration":180000}},
+                {"track":{"id":12,"title":"Duplicate","permalink_url":"https://soundcloud.com/test/song"}}
+            ]}""")
+        }.build()
+        val tracks = Catalog(http,keys).charts("all-music")
+        assertEquals(2,requests.get())
+        assertEquals(listOf("sc:12"),tracks.map { it.id })
+    }
+
+    @Test fun failedAlbumSearchDoesNotReportAnEmptyCatalogue() = runBlocking {
+        val requests = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor {
+            requests.incrementAndGet()
+            throw IOException("offline")
+        }.build()
+        val error = runCatching { Catalog(http,keys).search("test", Source.YT, Kind.ALBUM) }.exceptionOrNull()
+        assertTrue("Should surface the lookup failure",error != null && error !is CancellationException)
+        assertTrue(requests.get() >= 2)
+    }
+
     @Test fun musicCatalogueIsParsedWhenVideoSearchFails() = runBlocking {
         val page="""{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
           {"musicShelfRenderer":{"contents":[
@@ -76,6 +124,114 @@ class CatalogLookupTest {
         assertEquals(listOf(best),matches(best.copy(id="sc:1",preview=true),results))
     }
 
+    @Test fun youtubeShowsRankedSongsBeforeSlowVideoSearchAndRetriesOnlyFailedPage() = runBlocking {
+        val page = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            ${song("11111111111","Human After All (Instrumental)","2hollis","3:37")},
+            ${song("22222222222","Human After All","2hollis","3:37")}
+          ]}}
+        ]}}}}]}}}"""
+        val partialShown = CountDownLatch(1)
+        val musicRequests = AtomicInteger()
+        val videoRequests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "api-v2.soundcloud.com" -> response(req, """{"collection":[
+                    {"id":42,"title":"Human After All","user":{"username":"2hollis"},
+                     "permalink_url":"https://soundcloud.com/test/track","duration":217000}
+                ]}""")
+                req.url.host != "music.youtube.com" -> {
+                    videoRequests.incrementAndGet()
+                    partialShown.await(3, TimeUnit.SECONDS)
+                    throw IOException("Video catalogue offline")
+                }
+                "get_search_suggestions" in req.url.encodedPath -> response(req, "{}".repeat(300))
+                req.url.encodedPath.endsWith("/search") -> {
+                    musicRequests.incrementAndGet()
+                    response(req, page)
+                }
+                else -> throw IOException("Unexpected endpoint")
+            }
+        }.build()
+        val catalog = Catalog(client, keys)
+        val query = "2hollis Human After All"
+        val partial = mutableListOf<List<Hit>>()
+        val final = catalog.search(query, Source.YT, Kind.TRACK) { hits ->
+            partial.add(hits)
+            partialShown.countDown()
+        }
+        assertEquals(listOf(final), partial)
+        assertEquals("yt:22222222222", final.first().track?.id)
+        val beforeRetry = videoRequests.get()
+        assertTrue(beforeRetry > 0)
+        assertEquals(final, catalog.search(query.uppercase(), Source.YT, Kind.TRACK))
+        assertTrue(videoRequests.get() > beforeRetry)
+        assertEquals(1, musicRequests.get())
+        assertEquals("sc:42", catalog.search(query, Source.SC, Kind.TRACK).single().track?.id)
+    }
+
+    @Test fun verifiedMusicMatchCancelsSlowVideoSearchDuringPlayback() = runBlocking {
+        val id = "22222222222"
+        val page = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[${song(id,"Human After All","2hollis","3:37")}]}}
+        ]}}}}]}}}"""
+        val player = """{"playabilityStatus":{"status":"OK"},
+          "videoDetails":{"videoId":"$id","title":"Human After All","author":"2hollis","lengthSeconds":"217"},
+          "streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4",
+            "url":"https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140"}]}}"""
+        val videoStarted = CountDownLatch(1)
+        val videoCancelled = AtomicBoolean()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") -> {
+                    if (!videoStarted.await(3, TimeUnit.SECONDS)) throw IOException("Video search not started")
+                    response(req, page)
+                }
+                req.url.host == "www.youtube.com" && videoStarted.count > 0 -> {
+                    videoStarted.countDown()
+                    val until = System.nanoTime() + 5_000_000_000L
+                    while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(5)
+                    videoCancelled.set(chain.call().isCanceled())
+                    throw IOException("Slow video catalogue")
+                }
+                req.url.encodedPath.endsWith("/player") -> response(req, player)
+                req.url.host == "api-v2.soundcloud.com" -> response(req, """{"collection":[]}""")
+                else -> response(req, "{}")
+            }
+        }.build()
+        val original = Track("sc:42", "Human After All", "2hollis", "https://soundcloud.com/test/track",
+            duration = 217_000, preview = true)
+        val result = Catalog(client, keys).resolve(original)
+        assertEquals("yt:$id", result.actual()?.id)
+        assertTrue("Playback waited for the other catalogue", videoCancelled.get())
+    }
+
+    @Test fun cancellingYoutubeSearchStopsBothCatalogues() = runBlocking {
+        val started = CountDownLatch(2)
+        val cancelled = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (!chain.call().isCanceled()) {
+                started.countDown()
+                val until = System.nanoTime() + 5_000_000_000L
+                while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(5)
+                if (chain.call().isCanceled()) cancelled.incrementAndGet()
+            }
+            throw IOException("cancelled")
+        }.build()
+        val catalog = Catalog(client, keys)
+        val job = launch(Dispatchers.IO) { catalog.search("old search", Source.YT, Kind.TRACK) }
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+        } finally {
+            withTimeout(2_000) { job.cancelAndJoin() }
+        }
+        assertEquals(2, cancelled.get())
+    }
+
     @Test fun keyboardCorrectionAndExplicitSource() = runBlocking {
         val requests=mutableListOf<String>()
         val client=OkHttpClient.Builder().addInterceptor { chain ->
@@ -93,7 +249,50 @@ class CatalogLookupTest {
         assertTrue(result.single().track!!.verified)
     }
 
-    @Test fun replacingQueryCancelsTheCallInFlight() = runBlocking {
+    @Test fun replacingQueryCancelsTheCallInFlight() = checkLookupCancellation {
+        it.search("old search",Source.SC,Kind.TRACK)
+    }
+
+    @Test fun leavingPlaylistClosesAnUnfinishedRedirect() = checkLookupCancellation {
+        it.playlist("https://on.soundcloud.com/test")
+    }
+
+    @Test fun playlistPaginationAcceptsProgressAndRejectsACycle() {
+        val pages=PlaylistPages()
+        val url="https://www.youtube.com/playlist"
+        assertTrue(pages.advance(Page(url, byteArrayOf(1))))
+        assertTrue(pages.advance(Page(url, byteArrayOf(2))))
+        assertTrue(runCatching { pages.advance(Page(url, byteArrayOf(1))) }.exceptionOrNull() is IOException)
+        assertTrue(pages.advance(Page(listOf("1","2","3"))))
+        assertTrue(pages.advance(Page(listOf("3"))))
+        assertFalse(pages.advance(null))
+    }
+
+    @Test fun playlistRetriesOnlyTheFailedReadAndOnlyOnce() = runBlocking {
+        val requests=AtomicInteger()
+        val http=OkHttpClient.Builder().addInterceptor { chain ->
+            if (requests.incrementAndGet()!=2) throw java.net.SocketTimeoutException("temporary")
+            response(chain.request(),"""{"tracks":[]}""")
+        }.build()
+        val downloader=PipeDownloader(http)
+        val page=org.schabi.newpipe.extractor.downloader.Request("GET",
+            "https://api-v2.soundcloud.com/playlists/123", emptyMap(),null,null,false)
+        lookupIo {
+            downloader.playlistData.set(mutableMapOf())
+            try {
+                assertEquals(200,downloader.execute(page).responseCode())
+                assertEquals(2,requests.get())
+                assertThrows(java.net.SocketTimeoutException::class.java) { downloader.execute(page) }
+                assertEquals(4,requests.get())
+            } finally { downloader.playlistData.remove() }
+        }
+    }
+
+    @Test fun stoppingRecommendationsCancelsTheCurrentFetch() = checkLookupCancellation {
+        it.relatedHybrid(Track("sc:123","Test","Artist","https://soundcloud.com/test/song"))
+    }
+
+    private fun checkLookupCancellation(lookup: suspend (Catalog) -> Unit) = runBlocking {
         val entered=CountDownLatch(1)
         val cancelled=AtomicBoolean(false)
         val client=OkHttpClient.Builder().addInterceptor { chain ->
@@ -104,7 +303,7 @@ class CatalogLookupTest {
             throw IOException("cancelled")
         }.build()
         val catalog=Catalog(client,keys)
-        val job=launch(Dispatchers.IO) { catalog.search("old search",Source.SC,Kind.TRACK) }
+        val job=launch(Dispatchers.IO) { lookup(catalog) }
         assertTrue(entered.await(3,TimeUnit.SECONDS))
         withTimeout(2000) { job.cancelAndJoin() }
         assertTrue(cancelled.get())
@@ -224,6 +423,11 @@ class CatalogLookupTest {
         assertEquals("https://www.youtube.com", webOut.header("Origin"))
         assertEquals("https://www.youtube.com", webOut.header("Referer"))
 
+        val remix = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX&itag=251").build()
+        val remixOut = youtubeStreamRequest(remix)
+        assertEquals("https://music.youtube.com", remixOut.header("Origin"))
+        assertEquals("https://music.youtube.com/", remixOut.header("Referer"))
+
         val vr = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140").build()
         val vrOut = youtubeStreamRequest(vr)
         assertEquals(ANDROID_VR_UA, vrOut.header("User-Agent"))
@@ -322,6 +526,9 @@ class CatalogLookupTest {
     @Test fun youtubeStreamRequestHandlesIosAndMweb() {
         val ios = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=IOS&itag=140").build()
         assertEquals(IOS_UA, youtubeStreamRequest(ios).header("User-Agent"))
+
+        val iosProducer = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=140").build()
+        assertEquals(IOS_PRODUCER_UA, youtubeStreamRequest(iosProducer).header("User-Agent"))
 
         val mweb = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=MWEB&itag=140").build()
         val mwebOut = youtubeStreamRequest(mweb)
@@ -543,5 +750,296 @@ class CatalogLookupTest {
         assertFalse(address.hls)
         assertTrue(address.url.contains("sig=SIGSOLVED"))
         assertTrue(address.url.contains("n=NSOLVED"))
+    }
+
+    @Test fun lazyFormatResolutionSkipsUnusedSolverWork() = runBlocking {
+        val videoId = "lazyFmt1234"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val nCalls = mutableListOf<String>()
+        val solver = object : YoutubeJsSolver {
+            override fun solve(
+                playerHash: String,
+                playerJs: String,
+                nChallenges: List<String>,
+                sigChallenges: List<String>
+            ): JsSolveResult {
+                nCalls += nChallenges
+                return JsSolveResult(
+                    n = nChallenges.associateWith { "SOLVED_$it" },
+                    sig = sigChallenges.associateWith { "SIG_$it" }
+                )
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.encodedPath == "/iframe_api" -> response(req, "/s/player/deadbeef/")
+                req.url.encodedPath.endsWith("/base.js") -> response(req, "var x={signatureTimestamp:20456};")
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/player") -> response(req, """
+                    {"playabilityStatus":{"status":"OK"},
+                     "videoDetails":{"videoId":"$videoId","title":"Track","author":"Artist","lengthSeconds":"180"},
+                     "streamingData":{
+                       "hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/n/HLS_N/file/index.m3u8",
+                       "adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4","averageBitrate":128000,
+                         "url":"https://rr1.googlevideo.com/videoplayback?c=WEB_REMIX&itag=140&n=AUDIO_N"}]
+                     }}
+                """.trimIndent())
+                else -> response(req, "{}")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "Track", "Artist", "https://www.youtube.com/watch?v=$videoId", duration = 180_000)
+        val address = Catalog(client, keys, ytAuth = auth, jsSolver = solver).resolve(track)
+        assertFalse(address.hls)
+        assertEquals(listOf("AUDIO_N"), nCalls)
+        assertTrue(address.url.contains("n=SOLVED_AUDIO_N"))
+    }
+
+    @Test fun stickyClientReusedAndClearedOnFailedUrlWithoutDoubleInnertube() = runBlocking {
+        val videoId = "sticky12345"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val calls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            if (req.url.encodedPath.endsWith("/player")) {
+                when {
+                    req.url.host == "music.youtube.com" -> {
+                        calls += "WEB_REMIX"
+                        response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                    }
+                    "\"TVHTML5\"" in body -> {
+                        calls += "TVHTML5"
+                        response(req, """
+                            {"playabilityStatus":{"status":"OK"},
+                             "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                             "streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4",
+                               "url":"https://rr2.googlevideo.com/videoplayback?c=TVHTML5&itag=140"}]}}
+                        """.trimIndent())
+                    }
+                    "\"WEB\"" in body -> {
+                        calls += "WEB"
+                        response(req, """
+                            {"playabilityStatus":{"status":"OK"},
+                             "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                             "streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/file/index.m3u8"}}
+                        """.trimIndent())
+                    }
+                    else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+            } else response(req, "{}")
+        }.build()
+        val catalog = Catalog(client, keys, ytAuth = auth)
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+
+        // First resolve picks TVHTML5 directly (ahead of WEB_REMIX).
+        val first = catalog.resolve(track)
+        assertTrue(first.url.contains("c=TVHTML5"))
+        assertEquals(listOf("TVHTML5"), calls)
+
+        // Second resolve goes straight to sticky TVHTML5 in 1 request.
+        calls.clear()
+        val second = catalog.resolve(track)
+        assertTrue(second.url.contains("c=TVHTML5"))
+        assertEquals(listOf("TVHTML5"), calls)
+
+        // Recovery with failedUrl skips TVHTML5 and picks WEB HLS in one pass (no duplicate player loop).
+        calls.clear()
+        val recovered = catalog.resolve(track, forceAlternate = true, failedUrl = first.url)
+        assertTrue(recovered.hls)
+        assertFalse("TVHTML5" in calls)
+        assertEquals(1, calls.count { it == "WEB" })
+    }
+
+    @Test fun webRemix403ProbeIsRejectedWithoutSettingStickyClient() = runBlocking {
+        val videoId = "remix403tst"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val playerCalls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            when {
+                req.url.host == "rr2.googlevideo.com" && req.url.queryParameter("c") == "WEB_REMIX" -> {
+                    assertEquals("https://music.youtube.com", req.header("Origin"))
+                    assertEquals("bytes=0-0", req.header("Range"))
+                    Response.Builder().request(req).code(403).message("Forbidden")
+                        .protocol(Protocol.HTTP_1_1).body("".toResponseBody()).build()
+                }
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/player") -> {
+                    playerCalls += "WEB_REMIX"
+                    response(req, """
+                        {"playabilityStatus":{"status":"OK"},
+                         "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                         "streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm",
+                           "url":"https://rr2.googlevideo.com/videoplayback?c=WEB_REMIX&itag=251"}]}}
+                    """.trimIndent())
+                }
+                req.url.encodedPath.endsWith("/player") && "\"TVHTML5\"" in body -> {
+                    playerCalls += "TVHTML5"
+                    response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                req.url.encodedPath.endsWith("/player") -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                req.url.host == "api-v2.soundcloud.com" -> response(req, """{"collection":[]}""")
+                else -> response(req, "{}")
+            }
+        }.build()
+        val web = object : YoutubeWebResolver {
+            override suspend fun resolve(videoId: String) = WebPlaybackResult(
+                url = "https://rr3.googlevideo.com/videoplayback?mime=audio&pot=tok",
+                hls = false, visitorData = "vis", poToken = "tok"
+            )
+        }
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+        val catalog = Catalog(client, keys, ytAuth = auth, webResolver = web)
+        val address = catalog.resolve(track)
+        assertEquals("https://rr3.googlevideo.com/videoplayback?mime=audio&pot=tok", address.url)
+        assertTrue("WEB_REMIX" in playerCalls)
+        assertTrue(playerCalls.indexOf("TVHTML5") < playerCalls.indexOf("WEB_REMIX"))
+    }
+
+    @Test fun failedUrlsSkipsAllPreviouslyFailedClients() = runBlocking {
+        val videoId = "multiSkip12"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val calls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            if (req.url.encodedPath.endsWith("/player")) {
+                when {
+                    "\"TVHTML5\"" in body -> { calls += "TVHTML5"; response(req, """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},"streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm","url":"https://rr1.googlevideo.com/videoplayback?c=TVHTML5&itag=251"}]}}""") }
+                    "\"WEB\"" in body -> { calls += "WEB"; response(req, """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},"streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/file/index.m3u8"}}""") }
+                    "\"MWEB\"" in body -> { calls += "MWEB"; response(req, """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},"streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4","url":"https://rr2.googlevideo.com/videoplayback?c=MWEB&itag=140"}]}}""") }
+                    "\"IOS_PRODUCER\"" in body -> { calls += "IOS_PRODUCER"; response(req, """{"playabilityStatus":{"status":"OK"},"videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},"streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4","url":"https://rr3.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=140"}]}}""") }
+                    else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+            } else response(req, "{}")
+        }.build()
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+        val address = Catalog(client, keys, ytAuth = auth).resolve(
+            track,
+            forceAlternate = true,
+            failedUrl = "https://rr2.googlevideo.com/videoplayback?c=MWEB&itag=140",
+            failedUrls = listOf(
+                "https://rr1.googlevideo.com/videoplayback?c=TVHTML5&itag=251",
+                "https://rr2.googlevideo.com/videoplayback?c=WEB&itag=140",
+                "https://rr2.googlevideo.com/videoplayback?c=MWEB&itag=140"
+            )
+        )
+        assertTrue(address.url.contains("c=IOS_PRODUCER"))
+        assertFalse("TVHTML5" in calls)
+        assertFalse("WEB" in calls)
+        assertFalse("MWEB" in calls)
+    }
+
+    @Test fun cancellingYoutubeResolveStopsBeforeNextClient() = runBlocking {
+        val entered = CountDownLatch(1)
+        val requests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.encodedPath.endsWith("/player")) {
+                requests.incrementAndGet()
+                entered.countDown()
+                val until = System.nanoTime() + 5_000_000_000L
+                while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(5)
+                throw IOException("cancelled")
+            }
+            response(chain.request(), "{}")
+        }.build()
+        val track = Track("yt:cancel12345", "T", "A", "https://www.youtube.com/watch?v=cancel12345")
+        val job = launch(Dispatchers.IO) { Catalog(client, keys).resolve(track) }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+        withTimeout(2_000) { job.cancelAndJoin() }
+        assertEquals(1, requests.get())
+    }
+
+    @Test fun failedYoutubeTrackRacesSoundCloudImmediately() = runBlocking {
+        val videoId = "scRace12345"
+        val scStarted = java.util.concurrent.atomic.AtomicLong()
+        val ytFailed = java.util.concurrent.atomic.AtomicLong()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host.contains("youtube.com") -> {
+                    if (req.url.encodedPath.endsWith("/search")) {
+                        val until = System.nanoTime() + 2_500_000_000L
+                        while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(10)
+                        throw IOException("yt slow")
+                    }
+                    if (req.url.encodedPath.endsWith("/player")) {
+                        ytFailed.compareAndSet(0L, System.nanoTime())
+                    }
+                    throw IOException("yt blocked")
+                }
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/search/tracks" -> {
+                    scStarted.compareAndSet(0L, System.nanoTime())
+                    response(req, """{"collection":[
+                        {"id":777,"title":"Another High","duration":139000,"full_duration":139000,
+                         "permalink_url":"https://soundcloud.com/snow-strippers/another-high",
+                         "user":{"username":"Snow Strippers","verified":true},
+                         "media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/777/stream/progressive","duration":139000,"snipped":false,"format":{"protocol":"progressive"}}]}}
+                    ]}""")
+                }
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/tracks/777" -> response(req, """
+                    {"id":777,"title":"Another High","duration":139000,"full_duration":139000,
+                     "permalink_url":"https://soundcloud.com/snow-strippers/another-high",
+                     "track_authorization":"auth",
+                     "user":{"username":"Snow Strippers","verified":true},
+                     "media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/777/stream/progressive","duration":139000,"snipped":false,"format":{"protocol":"progressive"}}]}}
+                """)
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/media/777/stream/progressive" ->
+                    response(req, """{"url":"https://cf-media.sndcdn.com/song.mp3"}""")
+                else -> response(req, "{}")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "Another High", "Snow Strippers", "https://www.youtube.com/watch?v=$videoId", duration = 139_000)
+        val t0 = System.nanoTime()
+        val address = Catalog(client, keys).resolve(track)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue(address.alternate)
+        assertEquals("sc:777", address.actual()?.id)
+        assertTrue("Expected parallel SC fallback (<1000ms), took ${elapsedMs}ms", elapsedMs < 1_000L)
+    }
+
+    @Test fun youtubeSearchBoundsWaitAfterEarlyPageArrives() = runBlocking {
+        val page = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[${song("22222222222","Human After All","2hollis","3:37")}]}}
+        ]}}}}]}}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    response(req, page)
+                else -> {
+                    val until = System.nanoTime() + 9_000_000_000L
+                    while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(10)
+                    throw IOException("hung video search")
+                }
+            }
+        }.build()
+        val t0 = System.nanoTime()
+        val hits = Catalog(client, keys).search("2hollis Human After All", Source.YT, Kind.TRACK)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertEquals("yt:22222222222", hits.single().track?.id)
+        assertTrue("Expected bounded merge wait (<5000ms), took ${elapsedMs}ms", elapsedMs < 5_000L)
     }
 }

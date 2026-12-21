@@ -16,6 +16,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[35])
 class LibraryTest {
+    @Test fun passiveSignalsNeverReplaceAnExplicitLikeOrDislike() = runBlocking {
+        val db=Room.inMemoryDatabaseBuilder(ApplicationProvider.getApplicationContext<Context>(),MusicDb::class.java).build()
+        try {
+            val store=LibraryStore(db)
+            val song=Track("sc:19","Song","Artist","https://soundcloud.com/test/song")
+            store.like(song)
+            store.recordWaveFeedback(song,-1,false)
+            assertEquals(2,store.waveFeedback.first().single().rating)
+            store.recordWaveFeedback(song,-2,true)
+            store.recordWaveFeedback(song,1,false)
+            assertTrue(store.waveFeedback.first().single().disliked)
+            assertTrue(store.library.first().likes.isEmpty())
+        } finally { db.close() }
+    }
+
     @Test fun restoreIsAtomicAndIdempotent() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context,MusicDb::class.java).build()

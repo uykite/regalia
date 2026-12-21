@@ -19,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -34,16 +36,15 @@ import coil.compose.AsyncImage
 import kotlin.math.abs
 
 @Composable internal fun DiscoverCatalog() {
-    val model=vm
     val style=look
-    val feed by model.feed.collectAsStateWithLifecycle()
+    val feed by vm.feed.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth()) {
         style.browse.filter { style.visible("browse",it) }.forEach { section ->
             key(section) {
                 when(section) {
                     "featured" -> FeaturedMixes()
                     "genres" -> GenreCatalog()
-                    "artists" -> if(feed.items.isNotEmpty()) ArtistRail(feed.items)
+                    "artists" -> ArtistRail(feed.items)
                     "popular" -> if(feed.items.isNotEmpty()) Shelf(R.string.popular_now,feed.items.take(12),"chart")
                 }
             }
@@ -161,12 +162,14 @@ import kotlin.math.abs
                     if(first!=null && !compact) Label(first.artist,13,Color.White.copy(.73f),FontWeight.Medium)
                     Spacer(Modifier.height(if(compact) 10.dp else 13.dp))
                     val label=stringResource(if(playing) R.string.pause else R.string.listen)
-                    Row(Modifier.heightIn(min=37.dp).clip(CircleShape).background(Color.White)
+                    Row(Modifier.heightIn(min=36.dp).clip(CircleShape)
+                        .background(Brush.verticalGradient(listOf(Color.White.copy(.96f),Color.White.copy(.82f))))
+                        .border(1.dp,Color.White.copy(.55f),CircleShape)
                         .clickable(onClick=play,role=Role.Button).padding(start=11.dp,end=15.dp,top=6.dp,bottom=6.dp),
                         verticalAlignment=Alignment.CenterVertically) {
                         if(pending && mood==null) CircularProgressIndicator(Modifier.size(18.dp),color=Color.Black,strokeWidth=2.dp)
-                        else Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,null,Modifier.size(21.dp),tint=Color.Black)
-                        Label(label,13,Color(0xFF111116),FontWeight.Bold,modifier=Modifier.padding(start=4.dp))
+                        else Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,null,Modifier.size(20.dp),tint=Color(0xFF0E0E12))
+                        Label(label,13,Color(0xFF0E0E12),FontWeight.Bold,modifier=Modifier.padding(start=4.dp))
                     }
                 }
                 if(!wide) Row(Modifier.align(Alignment.BottomEnd).padding(end=15.dp,bottom=9.dp),
@@ -183,52 +186,60 @@ import kotlin.math.abs
     }
 }
 
+internal data class GenreVisual(val primary: Color, val secondary: Color, val icon: ImageVector)
+
+internal fun genreVisual(id: String): GenreVisual = when (id) {
+    "hiphoprap", "rap" -> GenreVisual(Color(0xFFFF6B2B), Color(0xFFC43E78), Icons.Rounded.Mic)
+    "electronic", "pulse" -> GenreVisual(Color(0xFF2EC4FF), Color(0xFF6C5CE7), Icons.Rounded.GraphicEq)
+    "pop" -> GenreVisual(Color(0xFFFF4D8D), Color(0xFFA855F7), Icons.Rounded.AutoAwesome)
+    "rock", "drive" -> GenreVisual(Color(0xFFFF3B4E), Color(0xFFF59E0B), Icons.Rounded.Bolt)
+    "danceedm" -> GenreVisual(Color(0xFFA855F7), Color(0xFF38BDF8), Icons.Rounded.Album)
+    "indie", "calm" -> GenreVisual(Color(0xFF2DD4BF), Color(0xFF3B82F6), Icons.Rounded.Headphones)
+    else -> GenreVisual(Color(0xFF8B7BFF), Color(0xFFFF6B2B), Icons.Rounded.MusicNote)
+}
+
 @Composable private fun GenreCatalog() {
     val model=vm
     val style=look
     val list=style.genreList
     val nav=actions
     val focus=LocalFocusManager.current
-    Row(Modifier.padding(start=16.dp,end=16.dp,top=16.dp,bottom=10.dp).fillMaxWidth(),
+    Row(Modifier.padding(start=16.dp,end=16.dp,top=12.dp,bottom=8.dp).fillMaxWidth(),
         verticalAlignment=Alignment.CenterVertically) {
-        Label(stringResource(R.string.genre_title),22,weight=FontWeight.ExtraBold,modifier=Modifier.weight(1f))
+        Label(stringResource(R.string.genre_title),18,weight=FontWeight.ExtraBold,modifier=Modifier.weight(1f))
         Row(Modifier.frost(22.dp).padding(3.dp)) {
             listOf(false,true).forEach { rows ->
                 val selected=rows==list
-                Box(Modifier.size(36.dp,30.dp).clip(CircleShape)
+                Box(Modifier.size(34.dp,28.dp).clip(CircleShape)
                     .background(if(selected) White.copy(.14f) else Color.Transparent)
                     .semantics { this.selected=selected }.clickable(role=Role.Tab) {
                         if(!selected) model.edit { appearance(style.copy(genreList=rows)) }
                     },contentAlignment=Alignment.Center) {
                     Glyph(if(rows) Icons.AutoMirrored.Rounded.FormatListBulleted else Icons.Rounded.GridView,
-                        if(rows) R.string.list else R.string.grid_view,if(selected) White else Quiet,18.dp)
+                        if(rows) R.string.list else R.string.grid_view,if(selected) White else Quiet,17.dp)
                 }
             }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
         val columns=when { list -> 1; maxWidth>=935.dp -> 6; maxWidth>=530.dp -> 3; else -> 2 }
-        val rowHeight=if(list) 69.dp else (((maxWidth-10.dp*(columns-1))/columns)*.59f).coerceIn(89.dp,149.dp)
+        val rowHeight=if(list) 58.dp else (((maxWidth-10.dp*(columns-1))/columns)*.48f).coerceIn(74.dp,108.dp)
         val compact=maxWidth.value/columns/LocalDensity.current.fontScale<165f
         Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
             genres.drop(1).chunked(columns).forEach { group ->
                 Row(horizontalArrangement=Arrangement.spacedBy(10.dp),modifier=Modifier.fillMaxWidth()) {
                     group.forEach { (id,title) ->
                         key(id) {
-                            val source=mixFeed(id)
-                            val track=source.items.firstOrNull()
+                            val visual=genreVisual(id)
                             val text=stringResource(title)
                             val open: () -> Unit = { focus.clearFocus(); nav.go("mood/$id") }
                             val mod=Modifier.weight(1f).height(rowHeight).testTag("genre-$id")
-                            if(list) Row(mod.frost(radius).clickable(onClick=open).padding(8.dp),
+                            if(list) Row(mod.frost(cardRadius).clickable(onClick=open).padding(horizontal=11.dp,vertical=9.dp),
                                 verticalAlignment=Alignment.CenterVertically) {
-                                MixArtwork(track,Modifier.size(53.dp),10.dp)
-                                Column(Modifier.weight(1f).padding(horizontal=12.dp)) {
-                                    Label(text,16,weight=FontWeight.Bold)
-                                    if(track!=null) Label(track.artist,13,Quiet)
-                                }
+                                GenreIconBadge(visual,Modifier.size(46.dp),13.dp)
+                                Label(text,15,White,FontWeight.Bold,modifier=Modifier.weight(1f).padding(horizontal=13.dp))
                                 Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight,null,Modifier.size(19.dp),tint=Quiet)
-                            } else GenreTile(track,text,mod,compact,open)
+                            } else GenreTile(visual,text,mod,compact,open)
                         }
                     }
                 }
@@ -237,16 +248,56 @@ import kotlin.math.abs
     }
 }
 
-@Composable private fun GenreTile(lead: Track?,title: String,mod: Modifier,compact: Boolean,open: () -> Unit) {
-    val shape=RoundedCornerShape(radius)
-    Box(mod.clip(shape).background(Panel).clickable(onClick=open)) {
-        MixArtwork(lead,Modifier.matchParentSize())
-        Box(Modifier.matchParentSize()
-            .background(Brush.verticalGradient(0f to Color.Black.copy(.06f),.28f to Color.Transparent,
-                .65f to Color.Black.copy(.36f),.85f to Color.Black.copy(.72f),1f to Color.Black.copy(.90f)))
-            .background(Brush.horizontalGradient(listOf(Color.Black.copy(.16f),Color.Transparent)))
-            .border(1.dp,Brush.linearGradient(listOf(Color.White.copy(.25f),Color.White.copy(.08f),Color.White.copy(.19f))),shape))
-        Label(title,if(compact) 15 else 17,Color.White,FontWeight.Bold,2,
-            Modifier.align(Alignment.BottomStart).padding(horizontal=12.dp,vertical=10.dp))
+@Composable private fun GenreIconBadge(visual: GenreVisual, mod: Modifier, corner: Dp = 11.dp) {
+    val light=Ink.luminance()>.5f
+    val shape=RoundedCornerShape(corner)
+    val base=if(light) lerp(Panel,visual.primary,.12f) else lerp(Ink,visual.primary,.18f)
+    Box(mod.clip(shape)
+        .background(Brush.radialGradient(listOf(visual.primary.copy(if(light) .24f else .34f),base)))
+        .border(1.dp,Brush.linearGradient(listOf(visual.primary.copy(.55f),visual.secondary.copy(.18f))),shape),
+        contentAlignment=Alignment.Center) {
+        Icon(visual.icon,null,Modifier.fillMaxSize(.52f),tint=if(light) visual.primary else lerp(visual.primary,Color.White,.35f))
+    }
+}
+
+@Composable private fun GenreTile(visual: GenreVisual,title: String,mod: Modifier,compact: Boolean,open: () -> Unit) {
+    val light=Ink.luminance()>.5f
+    val shape=RoundedCornerShape(cardRadius)
+    val base=if(light) lerp(Panel,visual.primary,.08f) else lerp(Ink,Panel,.72f)
+    val glowStrength=if(light) .18f else .24f
+    Box(mod.clip(shape).background(base).clickable(onClick=open)) {
+        Canvas(Modifier.matchParentSize()) {
+            val w=size.width
+            val h=size.height
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(visual.primary.copy(glowStrength), Color.Transparent),
+                    center=Offset(w*.82f,h*.18f),
+                    radius=w*.88f
+                ),
+                radius=w*.88f,
+                center=Offset(w*.82f,h*.18f)
+            )
+            drawCircle(
+                Brush.radialGradient(
+                    listOf(visual.secondary.copy(glowStrength*.78f), Color.Transparent),
+                    center=Offset(w*.14f,h*.95f),
+                    radius=w*.72f
+                ),
+                radius=w*.72f,
+                center=Offset(w*.14f,h*.95f)
+            )
+            val arcCenter=Offset(w*.92f,h*.22f)
+            val lineTint=if(light) visual.primary.copy(.14f) else Color.White.copy(.09f)
+            listOf(.30f,.50f,.70f).forEach { factor ->
+                drawCircle(lineTint,h*factor,arcCenter,style=Stroke(1.dp.toPx()))
+            }
+        }
+        Box(Modifier.matchParentSize().border(1.dp,
+            Brush.linearGradient(listOf(visual.primary.copy(if(light) .34f else .28f),
+                White.copy(.06f),visual.secondary.copy(.20f))),shape))
+        GenreIconBadge(visual,Modifier.align(Alignment.TopStart).padding(10.dp).size(28.dp),9.dp)
+        Label(title,if(compact) 13 else 15,White,FontWeight.Bold,2,
+            Modifier.align(Alignment.BottomStart).padding(horizontal=11.dp,vertical=9.dp))
     }
 }

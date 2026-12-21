@@ -55,6 +55,15 @@ class LiveCatalogTest {
         Assert.assertTrue(tracks.isNotEmpty())
         tracks.forEach { it.validate() }
     }
+    @Test fun publicSpotifyEmbedWithoutAccount() = runBlocking {
+        val spotify = app.regalia.data.SpotifyClient(client,app.regalia.data.NoopSpotifyAuth,
+            app.regalia.data.NoopSpotifyTokenRefresher)
+        val id = spotify.resolvePlaylistUrl("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M")
+        val page = spotify.playlistTracks(id, publicFallback = true)
+        Assert.assertTrue(page.title.isNotBlank())
+        Assert.assertTrue(page.tracks.isNotEmpty())
+        Assert.assertTrue(page.tracks.all { it.title.isNotBlank() && it.spotifyId.isNotBlank() })
+    }
     @Test fun lyrics() = runBlocking {
         val track = Track("sc:9","Yellow","Coldplay","https://soundcloud.com/coldplay/yellow",
             duration=266000,album="Parachutes")

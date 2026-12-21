@@ -86,8 +86,8 @@ import coil.compose.AsyncImage
             Action(Icons.Outlined.Tune,R.string.appearance,size=23.dp) { nav.go("appearance") }
         }
         LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=bottom+16.dp)) {
-            if (wave && style.showDeck) item("deck") { WaveDeck(daily) }
             if (art) item("hero") { DailyHero() }
+            if (wave && style.showDeck) item("deck") { WaveDeck(daily) }
             val visible = style.home.filter { style.visible("home",it) && when {
                 wave || art -> true
                 tab==2 -> it in listOf("shortcuts","daily","likes")
@@ -176,6 +176,10 @@ private data class Shortcut(val title: String, val route: String, val image: Str
 }
 
 @Composable internal fun ShortcutIcon(id: Int, modifier: Modifier) {
+    if (look.mode != "spotify") {
+        CollectionBadge(id, modifier, corner = thumbRadius)
+        return
+    }
     val colors = when(id) {
         1 -> listOf(Color(0xFF450AF5),Color(0xFFBBE1D8))
         2 -> listOf(Color(0xFF00563A),Color(0xFF189170))
@@ -187,30 +191,91 @@ private data class Shortcut(val title: String, val route: String, val image: Str
     }
 }
 
+internal fun collectionAccent(id: Int): Color = when (id) {
+    1 -> Color(0xFFFF4F79)
+    2 -> Color(0xFF22C58B)
+    else -> Color(0xFF8B7BFF)
+}
+
+@Composable internal fun CollectionBadge(id: Int, modifier: Modifier, corner: Dp = 14.dp) {
+    val accent = collectionAccent(id)
+    val icon = when (id) {
+        1 -> Icons.Rounded.Favorite
+        2 -> Icons.Rounded.Download
+        else -> Icons.Rounded.History
+    }
+    val light = Ink.luminance() > .5f
+    val shape = RoundedCornerShape(corner)
+    val base = if (light) lerp(Panel, accent, .14f) else lerp(Ink, accent, .20f)
+    Box(
+        modifier
+            .clip(shape)
+            .background(Brush.radialGradient(listOf(accent.copy(if (light) .26f else .34f), base)))
+            .border(1.dp, Brush.linearGradient(listOf(accent.copy(.55f), accent.copy(.14f), accent.copy(.30f))), shape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, null, Modifier.fillMaxSize(.46f), tint = if (light) accent else lerp(accent, Color.White, .30f))
+    }
+}
+
 @Composable private fun Mixes() {
     val nav = actions
     val side = look.shelf.dp
+    val waveOrArt = look.mode != "spotify"
     val colors = listOf(Color(0xFFFFB073),Color(0xFFCAB6FF),Color(0xFFE9E9E9),Color(0xFFA8E48C))
     val info = listOf(R.string.mix_synth,R.string.mix_electro,R.string.mix_hip,R.string.mix_ambient)
     Section(stringResource(R.string.made_for))
-    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         itemsIndexed(moods) { i,mood ->
             val accent = colors[i]
-            Column(Modifier.width(side).clickable { nav.go("mood/"+mood.id) }) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(radius)).background(Panel)) {
-                    MixArtwork(mixLead(mood.id),Modifier.matchParentSize())
-                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(
-                        0f to Color.Black.copy(.14f),.47f to Color.Transparent,1f to Color.Black.copy(.88f))))
-                    Icon(Icons.Rounded.GraphicEq,null,Modifier.padding(9.dp).size(20.dp),tint=Color.White)
-                    Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(bottom=14.dp),
-                        verticalAlignment=Alignment.CenterVertically) {
-                        Box(Modifier.size(5.dp,21.dp).background(accent))
-                        Label(stringResource(mood.title),15,Color.White,FontWeight.ExtraBold,2,
-                            Modifier.padding(horizontal=7.dp))
+            if (waveOrArt) {
+                val lead = mixLead(mood.id)
+                val pair = deckColors(lead)
+                val artCorner = cardRadius.coerceAtMost(14.dp)
+                val lightStrength = look.lightStrength()
+                Column(
+                    Modifier.width(side).frost(cardRadius).clickable { nav.go("mood/" + mood.id) }
+                        .drawBehind {
+                            if (lightStrength > 0) {
+                                drawCircle(
+                                    Brush.radialGradient(
+                                        listOf(pair.edge.copy(.26f * lightStrength), Color.Transparent),
+                                        center = androidx.compose.ui.geometry.Offset(size.width * .82f, size.height * .18f),
+                                        radius = size.width * .92f
+                                    ),
+                                    radius = size.width * .92f,
+                                    center = androidx.compose.ui.geometry.Offset(size.width * .82f, size.height * .18f)
+                                )
+                            }
+                        }
+                        .padding(10.dp)
+                ) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(artCorner)).background(Panel)) {
+                        MixArtwork(lead, Modifier.matchParentSize(), artCorner)
+                        Box(Modifier.matchParentSize().border(1.dp,
+                            Brush.linearGradient(listOf(Color.White.copy(.28f), Color.White.copy(.06f), Color.White.copy(.14f))),
+                            RoundedCornerShape(artCorner)))
                     }
-                    Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(6.dp).background(accent))
+                    Label(stringResource(mood.title), 14, White, FontWeight.Bold, 1, Modifier.padding(top = 9.dp))
+                    Label(stringResource(info[i]), 12, Quiet, FontWeight.Medium, 2, Modifier.padding(top = 2.dp))
                 }
-                Label(stringResource(info[i]),13,Quiet,FontWeight.Medium,2,Modifier.padding(top=7.dp))
+            } else {
+                Column(Modifier.width(side).clickable { nav.go("mood/"+mood.id) }) {
+                    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(radius)).background(Panel)) {
+                        MixArtwork(mixLead(mood.id),Modifier.matchParentSize())
+                        Box(Modifier.matchParentSize().background(Brush.verticalGradient(
+                            0f to Color.Black.copy(.14f),.47f to Color.Transparent,1f to Color.Black.copy(.88f))))
+                        Icon(Icons.Rounded.GraphicEq,null,Modifier.padding(9.dp).size(20.dp),tint=Color.White)
+                        Row(Modifier.fillMaxWidth().align(Alignment.BottomCenter).padding(bottom=14.dp),
+                            verticalAlignment=Alignment.CenterVertically) {
+                            Box(Modifier.size(5.dp,21.dp).background(accent))
+                            Label(stringResource(mood.title),15,Color.White,FontWeight.ExtraBold,2,
+                                Modifier.padding(horizontal=7.dp))
+                        }
+                        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(6.dp).background(accent))
+                    }
+                    Label(stringResource(info[i]),13,Quiet,FontWeight.Medium,2,Modifier.padding(top=7.dp))
+                }
             }
         }
     }
@@ -220,18 +285,22 @@ private data class Shortcut(val title: String, val route: String, val image: Str
     val nav = actions
     val model = vm
     val side = look.shelf.dp
+    val artCorner = cardRadius.coerceAtMost(14.dp)
     val tracks = remember(chart) { chart.distinctBy { it.artist }.take(12) }
     if (tracks.isEmpty() && !loading) return
     Section(stringResource(R.string.popular_now))
-    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(13.dp)) {
+    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
         if (tracks.isEmpty()) items(3) {
-            Box(Modifier.size(side).background(Panel,RoundedCornerShape(radius)))
+            Box(Modifier.size(side).background(Panel,RoundedCornerShape(artCorner)))
         } else itemsIndexed(tracks) { i,track ->
             Column(Modifier.width(side).combinedClickable(onClick={ model.player.play(tracks,i) },
                 onLongClick={ nav.overlay(Overlay.Menu(track)) })) {
-                Cover(track,Modifier.size(side),radius)
+                Box(Modifier.size(side)) {
+                    Cover(track,Modifier.matchParentSize(),artCorner)
+                    Box(Modifier.matchParentSize().border(1.dp,White.copy(.10f),RoundedCornerShape(artCorner)))
+                }
                 Label(track.title,14,White,FontWeight.SemiBold,modifier=Modifier.padding(top=8.dp))
-                Label(track.artist,13,Quiet,modifier=Modifier.padding(top=2.dp))
+                Label(track.artist,12,Quiet,modifier=Modifier.padding(top=2.dp))
             }
         }
     }

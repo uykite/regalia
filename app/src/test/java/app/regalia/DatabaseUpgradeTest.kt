@@ -37,7 +37,7 @@ class DatabaseUpgradeTest {
             db.version=1
         }
         val fresh=Room.databaseBuilder(context,MusicDb::class.java,name)
-            .addMigrations(STREAM_IDENTITY_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION).build()
         try {
             val dao=fresh.dao()
             val row=dao.row("sc:1")!!
@@ -48,6 +48,10 @@ class DatabaseUpgradeTest {
             assertEquals(listOf("sc:1"),dao.mix("mix")!!.read().tracks)
             assertFalse(dao.stream("sc:1")!!.validFor(row.read(),false))
             assertEquals(listOf("Singer"),dao.queries().first())
+            dao.saveFeature(TrackFeaturesRow("sc:1","[\"calm\"]","Ambient","[]",82,0.3f,100L))
+            assertEquals("Ambient",dao.feature("sc:1")!!.toModel().genre)
+            dao.saveFeedback(WaveFeedbackRow("sc:1","singer",2,false,200L,row.content))
+            assertEquals(1,dao.feedbackSnapshot().size)
         } finally { fresh.close() }
     }
 }
