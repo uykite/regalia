@@ -51,13 +51,19 @@ import androidx.compose.ui.semantics.*
                 DeckButton(Icons.Rounded.MoreHoriz,R.string.more,size=38.dp,shape=13.dp) { nav.overlay(Overlay.Menu(song)) }
             }
             Spacer(Modifier.height(gap))
-            DeckHeading(song.artist,R.string.now_playing,true)
+            DeckHeading(song.artist,R.string.now_playing,true,onArtistClick={ nav.openArtist(song, null) })
             Spacer(Modifier.height(gap))
             DeckArtwork(song,side,now.playing,Modifier.playerDrag(song.id,scroll))
             Spacer(Modifier.height(gap*.52f))
             Row(Modifier.fillMaxWidth().padding(horizontal=4.dp).heightIn(min=47.dp),
                 horizontalArrangement=Arrangement.Center,verticalAlignment=Alignment.CenterVertically) {
-                Swap(song.title,Modifier.weight(1f,fill=false)) { title -> Text(title,fontFamily=uiFont,fontWeight=FontWeight.SemiBold,
+                Swap(
+                    song.title,
+                    Modifier.weight(1f,fill=false)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClickLabel=stringResource(R.string.open_track_on_artist)) { nav.openArtist(song, song) }
+                        .padding(horizontal=6.dp,vertical=2.dp)
+                ) { title -> Text(title,fontFamily=uiFont,fontWeight=FontWeight.SemiBold,
                     fontSize=20.sp,letterSpacing=(-.48).sp,lineHeight=25.sp,maxLines=2,
                     overflow=TextOverflow.Ellipsis,color=White,textAlign=TextAlign.Center) }
                 Row(Modifier.widthIn(max=144.dp).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {

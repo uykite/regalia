@@ -177,4 +177,87 @@ class ArtistPageTest {
         }
         ui.waitForIdle()
     }
+
+    @Test fun resolveArtistUsesSoundCloudTrackOwnerWhenMatching() = kotlinx.coroutines.runBlocking {
+        val keys = object : KeyStore { override var client = "local"; override var fetched = System.currentTimeMillis() }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            if (request.url.encodedPath == "/tracks/555") {
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(
+                        """{"id":555,"title":"Track","permalink_url":"https://soundcloud.com/2hollis/track",
+                            "user":{"id":42,"username":"2hollis","full_name":"2hollis","permalink_url":"https://soundcloud.com/2hollis",
+                            "avatar_url":"https://i1.sndcdn.com/avatars-large.jpg","verified":true,"followers_count":121,"track_count":47}}"""
+                            .toResponseBody()
+                    ).build()
+            } else throw IOException("unexpected ${request.url}")
+        }.build()
+        val song = app.regalia.domain.Track("sc:555", "Track", "2hollis", "https://soundcloud.com/2hollis/track")
+        val resolved = Catalog(client, keys).resolveArtist(song)
+        assertNotNull(resolved)
+        assertEquals("42", resolved!!.id)
+        assertEquals("2hollis", resolved.name)
+        assertEquals(Source.SC, resolved.source)
+        assertEquals(Kind.ARTIST, resolved.kind)
+        assertTrue(resolved.verified)
+    }
+
+    @Test fun resolveArtistSearchesYoutubeArtistForYoutubeTrack() = kotlinx.coroutines.runBlocking {
+        val keys = object : KeyStore { override var client = "local"; override var fetched = System.currentTimeMillis() }
+        val musicArtists = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            {"musicResponsiveListItemRenderer":{
+              "flexColumns":[
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Snow Strippers"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer":{"text":{"runs":[{"text":"Artist"}]}}}
+              ],
+              "navigationEndpoint":{"browseEndpoint":{"browseId":"UC123456789012","browseEndpointContextSupportedConfigs":{"browseEndpointContextMusicConfig":{"pageType":"MUSIC_PAGE_TYPE_ARTIST"}}}}
+            }}
+          ]}}
+        ]}}}}]}}}"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("{}".repeat(300).toResponseBody()).build()
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(musicArtists.toResponseBody()).build()
+                else -> throw IOException("skip")
+            }
+        }.build()
+        val song = app.regalia.domain.Track("yt:abcdefghijk", "Another High", "Snow Strippers - Topic", "https://www.youtube.com/watch?v=abcdefghijk")
+        val resolved = Catalog(client, keys).resolveArtist(song)
+        assertNotNull(resolved)
+        assertEquals(Source.YT, resolved!!.source)
+        assertEquals(Kind.ARTIST, resolved.kind)
+        assertEquals("Snow Strippers", resolved.name)
+    }
+
+    @Test fun findTrackIndexOnArtistPageMatchesIdCanonicalAndTitle() {
+        val t1 = app.regalia.domain.Track("yt:11111111111", "Under Your Spell", "Snow Strippers", "https://www.youtube.com/watch?v=11111111111")
+        val t2 = app.regalia.domain.Track("sc:222", "Just A Hint", "Snow Strippers", "https://soundcloud.com/snow-strippers/just-a-hint")
+        val t3 = app.regalia.domain.Track("yt:33333333333", "Another High (Official Audio)", "Snow Strippers - Topic", "https://www.youtube.com/watch?v=33333333333")
+        val tracks = listOf(t1, t2, t3)
+
+        assertEquals(0, app.regalia.ui.findTrackIndexOnArtistPage(tracks, t1))
+        val altSource = app.regalia.domain.Track("yt:44444444444", "Just A Hint", "Snow Strippers", "https://www.youtube.com/watch?v=44444444444")
+        assertEquals(1, app.regalia.ui.findTrackIndexOnArtistPage(tracks, altSource))
+        val plainMatch = app.regalia.domain.Track("sc:999", "Another High", "Snow Strippers", "https://soundcloud.com/snow-strippers/another-high")
+        assertEquals(2, app.regalia.ui.findTrackIndexOnArtistPage(tracks, plainMatch))
+        val missing = app.regalia.domain.Track("sc:888", "Nonexistent", "Snow Strippers", "https://soundcloud.com/snow-strippers/nonexistent")
+        assertEquals(-1, app.regalia.ui.findTrackIndexOnArtistPage(tracks, missing))
+    }
+
+    @Test fun remoteTrackListIndexAccountsForHeroAndAlbums() {
+        assertEquals(-1, app.regalia.ui.remoteTrackListIndex(-1, 8, false))
+        assertEquals(-1, app.regalia.ui.remoteTrackListIndex(8, 8, true))
+        assertEquals(1, app.regalia.ui.remoteTrackListIndex(0, 8, false))
+        assertEquals(8, app.regalia.ui.remoteTrackListIndex(7, 8, false))
+        assertEquals(2, app.regalia.ui.remoteTrackListIndex(0, 8, true))
+        assertEquals(6, app.regalia.ui.remoteTrackListIndex(4, 8, true))
+        assertEquals(9, app.regalia.ui.remoteTrackListIndex(5, 8, true))
+        assertEquals(11, app.regalia.ui.remoteTrackListIndex(7, 8, true))
+    }
 }

@@ -6,6 +6,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.*
@@ -77,8 +78,21 @@ import app.regalia.playback.Now
             Spacer(Modifier.height(breathing.coerceAtLeast(24.dp)))
             Row(Modifier.fillMaxWidth().padding(start=6.dp),verticalAlignment=Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Label(song.title,24,White,FontWeight.Bold,2)
-                    Label(song.artist,16,White.copy(.73f),modifier=Modifier.padding(top=4.dp))
+                    Label(
+                        song.title, 24, White, FontWeight.Bold, 2,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                            .clickable(onClickLabel = stringResource(R.string.open_track_on_artist)) {
+                                nav.openArtist(song, song)
+                            }.padding(horizontal = 2.dp, vertical = 1.dp)
+                    )
+                    Label(
+                        song.artist, 16, White.copy(.73f),
+                        modifier = Modifier.padding(top = 4.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClickLabel = stringResource(R.string.open_artist)) {
+                                nav.openArtist(song, null)
+                            }.padding(horizontal = 2.dp, vertical = 1.dp)
+                    )
                 }
                 Row(Modifier.widthIn(max=140.dp).horizontalScroll(rememberScrollState())) {
                     buttons.filter { style.zone(it)==0 }.forEach { PlayerAction(it,song,now, allowDislike = true) }

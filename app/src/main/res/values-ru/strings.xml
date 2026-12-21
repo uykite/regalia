@@ -487,4 +487,7 @@
     <string name="artist_albums">Альбомы</string>
     <string name="artist_top_tracks">Популярные треки</string>
     <string name="artist_more_tracks">Все треки</string>
+    <string name="open_artist">Перейти к артисту</string>
+    <string name="open_track_on_artist">Показать трек у артиста</string>
+    <string name="artist_not_found">Страница артиста не найдена</string>
 </resources>

@@ -10,6 +10,10 @@ import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.MimeTypes
 import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.*
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.*
@@ -67,6 +71,10 @@ internal const val ANDROID_VR_UA =
     "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
 internal const val IOS_UA =
     "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+internal const val SAMSUNG_TV_UA =
+    "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
+internal const val IPAD_SAFARI_UA =
+    "Mozilla/5.0 (iPad; CPU OS 16_7_10 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Mobile/15E148 Safari/604.1"
 internal const val MOBILE_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Mobile Safari/537.36"
 internal const val SAFARI_UA =
@@ -126,14 +134,166 @@ internal fun youtubeStreamRequest(request: okhttp3.Request): okhttp3.Request {
                 .build()
         client == "ANDROID_VR" || "&c=ANDROID_VR" in url || "/c/ANDROID_VR/" in url ->
             request.newBuilder().header("User-Agent", ANDROID_VR_UA).build()
-        client.startsWith("TVHTML5") || client == "WEB_EMBEDDED_PLAYER" ||
-            "&c=TVHTML5" in url || "/c/TVHTML5/" in url || "&c=WEB_EMBEDDED" in url ->
+        client.startsWith("TVHTML5") || "&c=TVHTML5" in url || "/c/TVHTML5/" in url ->
+            request.newBuilder()
+                .header("User-Agent", SAMSUNG_TV_UA)
+                .header("Origin", "https://www.youtube.com")
+                .header("Referer", "https://www.youtube.com/")
+                .build()
+        client == "WEB_EMBEDDED_PLAYER" || "&c=WEB_EMBEDDED" in url ->
             request.newBuilder()
                 .header("User-Agent", DESKTOP_UA)
                 .header("Origin", "https://www.youtube.com")
                 .header("Referer", "https://www.youtube.com")
                 .build()
         else -> request
+    }
+}
+
+private const val GOOGLEVIDEO_CHUNK_BYTES = 1_048_576L
+private val contentRangeRegex = Regex("""(?i)bytes\s+(\d+)-(\d+)/(\d+|\*)""")
+
+internal fun shouldChunkGoogleVideo(dataSpec: DataSpec): Boolean {
+    if (dataSpec.length != C.LENGTH_UNSET.toLong()) return false
+    val uri = dataSpec.uri
+    val url = uri.toString()
+    if (!webHost(url, "googlevideo.com")) return false
+    val path = uri.encodedPath.orEmpty()
+    return "/videoplayback" in path && ".m3u8" !in url && "/api/manifest/" !in path
+}
+
+internal fun parseContentRangeTotal(headers: Map<String, List<String>>): Long {
+    val value = headers.entries.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }
+        ?.value?.firstOrNull() ?: return C.LENGTH_UNSET.toLong()
+    val match = contentRangeRegex.find(value) ?: return C.LENGTH_UNSET.toLong()
+    val totalStr = match.groupValues[3]
+    if (totalStr == "*") return C.LENGTH_UNSET.toLong()
+    return totalStr.toLongOrNull() ?: C.LENGTH_UNSET.toLong()
+}
+
+internal class ChunkedGoogleVideoDataSource(
+    private val upstream: DataSource,
+    private val chunkSize: Long = GOOGLEVIDEO_CHUNK_BYTES
+) : DataSource {
+    private var activeSpec: DataSpec? = null
+    private var chunked = false
+    private var currentPosition = 0L
+    private var totalLength = C.LENGTH_UNSET.toLong()
+    private var chunkRemaining = 0L
+    private var isOpen = false
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        upstream.addTransferListener(transferListener)
+    }
+
+    private fun openNextChunk(): Long {
+        val base = checkNotNull(activeSpec)
+        val remaining = if (totalLength != C.LENGTH_UNSET.toLong()) {
+            (totalLength - currentPosition).coerceAtLeast(0L)
+        } else {
+            chunkSize
+        }
+        if (totalLength != C.LENGTH_UNSET.toLong() && remaining == 0L) {
+            chunkRemaining = 0L
+            return 0L
+        }
+        val length = minOf(chunkSize, remaining)
+        val spec = base.buildUpon()
+            .setPosition(currentPosition)
+            .setLength(length)
+            .build()
+        val opened = upstream.open(spec)
+        if (totalLength == C.LENGTH_UNSET.toLong()) {
+            val headerTotal = parseContentRangeTotal(upstream.responseHeaders)
+            if (headerTotal != C.LENGTH_UNSET.toLong()) {
+                totalLength = headerTotal
+            }
+        }
+        chunkRemaining = when {
+            opened != C.LENGTH_UNSET.toLong() -> opened
+            totalLength != C.LENGTH_UNSET.toLong() -> minOf(length, (totalLength - currentPosition).coerceAtLeast(0L))
+            else -> length
+        }
+        return chunkRemaining
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        activeSpec = dataSpec
+        chunked = shouldChunkGoogleVideo(dataSpec)
+        if (!chunked) {
+            isOpen = true
+            return upstream.open(dataSpec)
+        }
+        currentPosition = dataSpec.position
+        totalLength = C.LENGTH_UNSET.toLong()
+        chunkRemaining = 0L
+        val firstChunk = openNextChunk()
+        isOpen = true
+        return if (totalLength != C.LENGTH_UNSET.toLong()) {
+            (totalLength - dataSpec.position).coerceAtLeast(0L)
+        } else if (firstChunk == 0L) {
+            0L
+        } else {
+            C.LENGTH_UNSET.toLong()
+        }
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (length == 0) return 0
+        if (!chunked) return upstream.read(buffer, offset, length)
+        while (true) {
+            if (chunkRemaining == 0L) {
+                if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition >= totalLength) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                runCatching { upstream.close() }
+                val next = try {
+                    openNextChunk()
+                } catch (e: HttpDataSource.InvalidResponseCodeException) {
+                    if (e.responseCode == 416) {
+                        isOpen = false
+                        return C.RESULT_END_OF_INPUT
+                    }
+                    throw e
+                }
+                if (next == 0L) return C.RESULT_END_OF_INPUT
+            }
+            val n = upstream.read(buffer, offset, length)
+            if (n == C.RESULT_END_OF_INPUT) {
+                if (totalLength != C.LENGTH_UNSET.toLong() && currentPosition >= totalLength) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                // Advance to next chunk only if we know there is more data or we finished a full chunk.
+                if (chunkRemaining > 0L && totalLength == C.LENGTH_UNSET.toLong()) {
+                    return C.RESULT_END_OF_INPUT
+                }
+                chunkRemaining = 0L
+                continue
+            }
+            currentPosition += n
+            if (chunkRemaining != C.LENGTH_UNSET.toLong()) {
+                chunkRemaining = (chunkRemaining - n).coerceAtLeast(0L)
+            }
+            return n
+        }
+    }
+
+    override fun getUri(): Uri? = upstream.uri ?: activeSpec?.uri
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
+    override fun close() {
+        activeSpec = null
+        chunked = false
+        chunkRemaining = 0L
+        totalLength = C.LENGTH_UNSET.toLong()
+        if (isOpen) {
+            isOpen = false
+            upstream.close()
+        }
+    }
+
+    class Factory(private val upstreamFactory: DataSource.Factory) : DataSource.Factory {
+        override fun createDataSource(): DataSource = ChunkedGoogleVideoDataSource(upstreamFactory.createDataSource())
     }
 }
 
@@ -149,8 +309,8 @@ class AudioStore @Inject constructor(
     private val pinned = SimpleCache(File(context.filesDir,"offline"),NoOpCacheEvictor(),database)
     private val upstream = OkHttpDataSource.Factory(
         http.newBuilder()
-            .connectTimeout(7,java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(12,java.util.concurrent.TimeUnit.SECONDS)
+            .connectTimeout(4,java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6,java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(0,java.util.concurrent.TimeUnit.MILLISECONDS)
             .addInterceptor { chain ->
                 val req = youtubeStreamRequest(chain.request())
@@ -167,11 +327,12 @@ class AudioStore @Inject constructor(
             }
             .build()
     ).setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36")
-    private val streaming = CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(upstream)
+    private val chunkedUpstream = ChunkedGoogleVideoDataSource.Factory(upstream)
+    private val streaming = CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(chunkedUpstream)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     val data = CacheDataSource.Factory().setCache(pinned).setCacheWriteDataSinkFactory(null)
         .setUpstreamDataSourceFactory(streaming).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    val manager = DownloadManager(context,database,pinned,upstream,Executors.newFixedThreadPool(3))
+    val manager = DownloadManager(context,database,pinned,chunkedUpstream,Executors.newFixedThreadPool(3))
     private val forced = ConcurrentHashMap.newKeySet<String>()
     private val retry = mutableSetOf<String>()
     private val pending = mutableMapOf<String,Job>()
@@ -255,7 +416,8 @@ class AudioStore @Inject constructor(
     }
     suspend fun address(
         song: Track, forDownload: Boolean = false, retry: Boolean = false, failedUrl: String? = null,
-        failedUrls: List<String> = listOfNotNull(failedUrl)
+        failedUrls: List<String> = listOfNotNull(failedUrl),
+        failedClients: List<String> = emptyList()
     ): Address = withContext(Dispatchers.IO) {
         // Only the failed queue item needs a fresh YouTube URL. Keep future plays and
         // downloads eligible for the normal cache, including any pinned offline copy.
@@ -278,8 +440,14 @@ class AudioStore @Inject constructor(
         if (saved != null &&
             (!online() || System.currentTimeMillis() - saved.resolved in 0..(12 * 60_000L))) return@withContext saved
         if (!forDownload && !online()) throw java.io.IOException("No offline recording")
-        val failedList = failedUrls.takeIf { refresh && !song.sc }.orEmpty()
-        val fresh = try { catalog.resolve(song, alternate, failedUrl.takeIf { refresh && !song.sc }, failedUrls = failedList) }
+        val failedList = failedUrls.takeIf { refresh }.orEmpty()
+        val failedClientList = failedClients.takeIf { refresh }.orEmpty()
+        val fresh = try {
+            catalog.resolve(
+                song, alternate, failedUrl.takeIf { refresh },
+                failedUrls = failedList, failedClients = failedClientList
+            )
+        }
         catch (e: Exception) {
             if (e is CancellationException || saved == null || forDownload || alternate) throw e
             return@withContext saved

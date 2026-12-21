@@ -487,4 +487,7 @@
     <string name="artist_albums">Albums</string>
     <string name="artist_top_tracks">Popular tracks</string>
     <string name="artist_more_tracks">All tracks</string>
+    <string name="open_artist">Go to artist</string>
+    <string name="open_track_on_artist">Show track on artist page</string>
+    <string name="artist_not_found">Artist page not found</string>
 </resources>

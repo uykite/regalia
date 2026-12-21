@@ -499,7 +499,7 @@ private enum class LikesSort(val labelRes: Int) {
             TitleBar(title, true, onBack = goBack, right = rightButtons)
             when {
                 collection?.loading == true -> Loading()
-                collection?.issue != null -> Notice(Icons.Rounded.CloudOff, collection.issue) { model.open(collection.hit, push = model.canPopRemote()) }
+                collection?.issue != null -> Notice(Icons.Rounded.CloudOff, collection.issue) { model.retryRemote() }
                 else -> Notice(Icons.Rounded.MusicNote, when (key) {
                     "likes" -> R.string.no_likes
                     "offline" -> R.string.no_downloads
@@ -510,7 +510,26 @@ private enum class LikesSort(val labelRes: Int) {
             }
         }
     } else {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = LocalBottom.current + 18.dp)) {
+        val listState = rememberLazyListState()
+        var highlightedId by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(key, collection?.hit?.id, collection?.focusTrackId, collection?.loading) {
+            if (key == "remote" && collection != null && !collection.loading && collection.focusTrackId != null) {
+                val targetId = collection.focusTrackId
+                val idx = songs.indexOfFirst { it.id == targetId }
+                model.clearRemoteFocus()
+                if (idx >= 0) {
+                    highlightedId = targetId
+                    val itemIdx = remoteTrackListIndex(idx, songs.size, artist != null && artistAlbums.isNotEmpty())
+                    if (itemIdx >= 0) {
+                        if (style.motion) listState.animateScrollToItem(itemIdx, -140)
+                        else listState.scrollToItem(itemIdx, -140)
+                    }
+                    kotlinx.coroutines.delay(2400L)
+                    if (highlightedId == targetId) highlightedId = null
+                }
+            }
+        }
+        LazyColumn(Modifier.fillMaxSize(), state = listState, contentPadding = PaddingValues(bottom = LocalBottom.current + 18.dp)) {
             item("hero") {
                 CollectionHero(
                     title = title,
@@ -650,7 +669,7 @@ private enum class LikesSort(val labelRes: Int) {
                     }
                 }
                 itemsIndexed(topSongs) { i, song ->
-                    TrackRow(song, rank = i + 1) { model.player.play(songs, i) }
+                    TrackRow(song, rank = i + 1, highlighted = song.id == highlightedId) { model.player.play(songs, i) }
                 }
                 item("artist-albums") {
                     Section(stringResource(R.string.artist_albums))
@@ -686,7 +705,7 @@ private enum class LikesSort(val labelRes: Int) {
                     }
                     itemsIndexed(restSongs) { idx, song ->
                         val realIndex = idx + 5
-                        TrackRow(song) { model.player.play(songs, realIndex) }
+                        TrackRow(song, highlighted = song.id == highlightedId) { model.player.play(songs, realIndex) }
                     }
                 }
             } else if (isLikes && songs.isEmpty()) {
@@ -706,7 +725,7 @@ private enum class LikesSort(val labelRes: Int) {
                 }
             } else {
                 itemsIndexed(songs) { i, song ->
-                    TrackRow(song, mix = mix?.id, index = i, rank = if (albumHit != null) i + 1 else null) { model.player.play(songs, i) }
+                    TrackRow(song, mix = mix?.id, index = i, rank = if (albumHit != null) i + 1 else null, highlighted = song.id == highlightedId) { model.player.play(songs, i) }
                 }
             }
         }

@@ -56,7 +56,8 @@ internal sealed interface Overlay {
 }
 
 internal class Actions(val go: (String) -> Unit, val back: () -> Unit, val expand: (Boolean) -> Unit,
-                       val overlay: (Overlay?) -> Unit, val download: (List<Track>) -> Unit)
+                       val overlay: (Overlay?) -> Unit, val download: (List<Track>) -> Unit,
+                       val openArtist: (Track, Track?) -> Unit = { _, _ -> })
 
 internal val LocalBottom = compositionLocalOf { 0.dp }
 @Composable fun Regalia(model: MusicViewModel) {
@@ -92,6 +93,12 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                 notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
             }
             model.download(it)
+        },openArtist={ song, focusTrack ->
+            layer = null
+            full = false
+            val onRemote = nav.currentDestination?.route == "remote"
+            model.openTrackArtist(song, focusTrack = focusTrack, push = onRemote)
+            nav.navigate("remote") { launchSingleTop = true }
         })
     }
     val latestNow by rememberUpdatedState(now)

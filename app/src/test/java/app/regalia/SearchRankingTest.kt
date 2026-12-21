@@ -171,13 +171,17 @@ class SearchRankingTest {
     @Test fun looseYoutubeMatchesAllowsCleanReuploadAndRejectsEdits() {
         val ytOrig = Track("yt:orig1", "Another High", "Snow Strippers",
             "https://www.youtube.com/watch?v=orig1", duration = 139_000)
+        val scOrig = ytOrig.copy(id = "sc:999", url = "https://soundcloud.com/snow-strippers/another-high")
         val cleanFan = Track("yt:fan1", "Snow Strippers - Another High (Audio)", "random uploader",
             "https://www.youtube.com/watch?v=fan1", duration = 140_500, verified = false)
+        val prodFan = Track("yt:fan2", "Snow Strippers - Another High (prod. x) [Official Visualizer]", "random uploader",
+            "https://www.youtube.com/watch?v=fan2", duration = 139_200, verified = false)
         val slowed = cleanFan.copy(id = "yt:slow", title = "Snow Strippers - Another High (slowed + reverb)")
         val remix = cleanFan.copy(id = "yt:rmx", title = "Snow Strippers - Another High (Remix)")
         val wrongLen = cleanFan.copy(id = "yt:len", duration = 160_000)
         assertTrue(matches(ytOrig, listOf(cleanFan)).isEmpty())
-        assertEquals(listOf(cleanFan), looseYoutubeMatches(ytOrig, listOf(slowed, remix, wrongLen, cleanFan)))
+        assertEquals(listOf(prodFan, cleanFan), looseYoutubeMatches(ytOrig, listOf(slowed, remix, wrongLen, cleanFan, prodFan)))
+        assertEquals(listOf(prodFan, cleanFan), looseYoutubeMatches(scOrig, listOf(slowed, remix, wrongLen, cleanFan, prodFan)))
     }
 
     @Test fun cyrillicQueryMatchesLatinYoutubeArtistAndTracks() {

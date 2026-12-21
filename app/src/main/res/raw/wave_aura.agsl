@@ -41,7 +41,8 @@ float fbmSilk(float2 p) {
 
 float3 liftPigment(float3 c) {
   float m = max(max(c.r, c.g), c.b);
-  return c * (max(0.66, m) / max(m, 0.001));
+  float target = max(0.42, m);
+  return c * (target / max(m, 0.001));
 }
 
 half4 main(float2 coord) {
@@ -79,6 +80,7 @@ half4 main(float2 coord) {
   float halo3 = exp(-d3 * 3.4);
 
   float coreGlow = exp(-dist * dist * (1.25 - react * 0.22));
+  float ambientGlow = exp(-r * r * 0.45);
   float shimmer = 0.55 + 0.45 * sin(ang * 2.0 + q.x * 3.6 - t * 0.65);
 
   float3 cA = liftPigment(primary);
@@ -90,18 +92,19 @@ half4 main(float2 coord) {
   float3 pulseTint = mix(float3(0.32, 0.72, 1.0), float3(1.0, 0.56, 0.76), pulsePositive);
 
   float3 col = float3(0.0);
-  col += silkCol * coreGlow * (0.28 + 0.16 * react) * active;
-  col += mix(silkCol, cC, 0.38) * halo1 * (0.34 + 0.22 * react) * active;
-  col += mix(silkCol, float3(1.0), 0.48) * ridge1 * (0.42 + 0.28 * react) * shimmer * active;
-  col += mix(cB, cC, 0.45) * halo2 * (0.22 + 0.14 * react) * active;
-  col += mix(cA, float3(1.0), 0.35) * ridge2 * 0.18 * shimmer * active;
-  col += mix(cA, cB, 0.5) * halo3 * 0.16 * active;
+  col += silkCol * ambientGlow * (0.13 + 0.07 * react) * active;
+  col += silkCol * coreGlow * (0.19 + 0.13 * react) * active;
+  col += mix(silkCol, cC, 0.34) * halo1 * (0.30 + 0.20 * react) * active;
+  col += mix(silkCol, float3(1.0), 0.28) * ridge1 * (0.32 + 0.22 * react) * shimmer * active;
+  col += mix(cB, cC, 0.40) * halo2 * (0.20 + 0.13 * react) * active;
+  col += mix(cA, float3(1.0), 0.22) * ridge2 * 0.14 * shimmer * active;
+  col += mix(cA, cB, 0.5) * halo3 * 0.14 * active;
 
   float pulseRing = exp(-abs(r - (0.55 + (1.0 - pulseAmount) * 1.15)) * 10.0) * pulseAmount;
   col += pulseTint * (pulseRing * 0.65 + coreGlow * pulseAmount * 0.22);
 
-  float vignette = 1.0 - smoothstep(0.95, 2.35, r);
-  col *= (0.45 + 0.55 * vignette);
+  float vignette = 1.0 - smoothstep(1.10, 2.55, r);
+  col *= (0.55 + 0.45 * vignette);
   col += (hash21(coord) - 0.5) / 255.0;
   col = clamp(col, 0.0, 1.0);
   float alpha = clamp(max(max(col.r, col.g), col.b) * 1.12, 0.0, 1.0);

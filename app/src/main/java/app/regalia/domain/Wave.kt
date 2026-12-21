@@ -94,7 +94,10 @@ data class TasteProfile(
     val likedIds: Set<String>,
     val likedKeys: Set<String>,
     val recentIds: Set<String>,
-    val topArtists: Set<String>
+    val topArtists: Set<String>,
+    val recentPlayedAt: Map<String, Long> = emptyMap(),
+    val sessionSkippedArtists: Map<String, Int> = emptyMap(),
+    val sessionSkippedSeeds: Set<String> = emptySet()
 )
 
 fun canonicalTrackKey(track: Track): String {
@@ -310,7 +313,10 @@ object SmartWaveEngine {
         frequent: List<Track>,
         feedback: List<WaveFeedback>,
         features: Map<String, TrackFeatures>,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        recentPlayedAt: Map<String, Long> = emptyMap(),
+        sessionSkippedArtists: Map<String, Int> = emptyMap(),
+        sessionSkippedSeeds: Set<String> = emptySet()
     ): TasteProfile {
         val artistAffinity = mutableMapOf<String, Double>()
         val moodAffinity = mutableMapOf<TrackMood, Double>()
@@ -383,7 +389,10 @@ object SmartWaveEngine {
             likedIds = likedIds,
             likedKeys = likedKeys,
             recentIds = recentIds,
-            topArtists = topArtists
+            topArtists = topArtists,
+            recentPlayedAt = recentPlayedAt,
+            sessionSkippedArtists = sessionSkippedArtists,
+            sessionSkippedSeeds = sessionSkippedSeeds
         )
     }
 
@@ -394,7 +403,10 @@ object SmartWaveEngine {
         feedback: List<WaveFeedback>,
         config: WaveConfig,
         features: Map<String, TrackFeatures>,
-        count: Int = 5
+        count: Int = 5,
+        usedSeedIds: Set<String> = emptySet(),
+        sessionSeeds: List<Track> = emptyList(),
+        rng: Random = Random.Default
     ): List<Pair<Track, Double>> {
         val blocked = feedback.filter { it.disliked }
         val dislikedIds = blocked.mapTo(mutableSetOf()) { it.trackId }
@@ -404,11 +416,12 @@ object SmartWaveEngine {
             .associate { it.trackId to it.updatedAt }
 
         val weighted = linkedMapOf<String, Pair<Track, Double>>()
-        fun consider(track: Track, baseWeight: Double) {
+        fun consider(track: Track, baseWeight: Double, fromSession: Boolean = false) {
             if (track.id in dislikedIds || track.preview || track.title.isBlank()) return
             if (dislikedKeys.isNotEmpty() && canonicalTrackKey(track) in dislikedKeys) return
             var w = baseWeight
             if (track.id in explicitLikeBoost) w += 0.55
+            if (!fromSession && track.id in usedSeedIds) w *= 0.15
             if (config.mood != null) {
                 val feat = features[track.id] ?: quickFeatureOf(track)
                 val moods = feat.moodSet()
@@ -421,26 +434,36 @@ object SmartWaveEngine {
             if (prev == null || w > prev.second) weighted[track.id] = track to w
         }
 
+        sessionSeeds.forEachIndexed { i, track ->
+            val recency = 2.3 * (0.75 + 0.25 * exp(-i / 3.0))
+            consider(track, recency, fromSession = true)
+        }
         likes.forEachIndexed { i, track ->
-            val recency = 1.0 + 1.1 * exp(-i / 10.0)
+            val recency = 1.0 + 1.1 * exp(-i / 14.0)
             consider(track, recency)
         }
-        frequent.take(15).forEachIndexed { i, track ->
-            consider(track, 0.85 + 0.4 * exp(-i / 8.0))
+        frequent.take(20).forEachIndexed { i, track ->
+            consider(track, 0.85 + 0.4 * exp(-i / 10.0))
         }
-        recent.take(15).forEachIndexed { i, track ->
-            consider(track, 0.65 + 0.3 * exp(-i / 6.0))
+        recent.take(20).forEachIndexed { i, track ->
+            consider(track, 0.65 + 0.3 * exp(-i / 8.0))
         }
 
         if (weighted.isEmpty()) return emptyList()
 
-        val sorted = weighted.values.sortedByDescending { it.second }
+        // Weighted sampling without replacement (Gumbel-top-k style) for organic seed rotation
+        val jittered = weighted.values.map { pair ->
+            val u = rng.nextDouble(0.001, 0.999)
+            val jitter = -ln(-ln(u)) * 0.35
+            pair to (pair.second + jitter)
+        }.sortedByDescending { it.second }.map { it.first }
+
         val chosen = mutableListOf<Pair<Track, Double>>()
         val usedArtists = mutableSetOf<String>()
 
         // Ensure balanced representation across YouTube and SoundCloud if both exist
-        val ytFirst = sorted.firstOrNull { !it.first.sc }
-        val scFirst = sorted.firstOrNull { it.first.sc }
+        val ytFirst = jittered.firstOrNull { !it.first.sc }
+        val scFirst = jittered.firstOrNull { it.first.sc }
         if (ytFirst != null && scFirst != null && count >= 2) {
             chosen.add(ytFirst)
             usedArtists.add(mainArtist(ytFirst.first.artist))
@@ -451,7 +474,7 @@ object SmartWaveEngine {
             }
         }
 
-        for (pair in sorted) {
+        for (pair in jittered) {
             if (chosen.size >= count) break
             if (chosen.any { it.first.id == pair.first.id }) continue
             val artist = mainArtist(pair.first.artist)
@@ -462,7 +485,7 @@ object SmartWaveEngine {
 
         // Fill remaining slots if there were fewer unique artists than count
         if (chosen.size < count) {
-            for (pair in sorted) {
+            for (pair in jittered) {
                 if (chosen.size >= count) break
                 if (chosen.none { it.first.id == pair.first.id }) chosen.add(pair)
             }
@@ -478,7 +501,8 @@ object SmartWaveEngine {
         alreadyPlayedKeys: Set<String>,
         recentQueueArtists: List<String> = emptyList(),
         count: Int = 15,
-        rng: Random = Random.Default
+        rng: Random = Random.Default,
+        nowMs: Long = System.currentTimeMillis()
     ): List<WavePick> {
         if (candidates.isEmpty() || count <= 0) return emptyList()
 
@@ -542,6 +566,7 @@ object SmartWaveEngine {
 
         data class ScoredEntry(
             val pick: WavePick,
+            val seedId: String,
             val explorationEligible: Boolean,
             val explorationScore: Double
         )
@@ -562,8 +587,37 @@ object SmartWaveEngine {
 
             val rawArtistAff = profile.artistAffinity[artistKey] ?: 0.0
             score += when {
-                rawArtistAff > 0 -> rawArtistAff.coerceAtMost(6.0) * 0.85
+                rawArtistAff > 0 -> rawArtistAff.coerceAtMost(4.0) * 0.55
                 else -> rawArtistAff * 1.4 // stronger penalty for disliked/skipped artists
+            }
+
+            // Cross-session recency cooldown
+            val lastPlayed = profile.recentPlayedAt[g.key] ?: 0L
+            if (lastPlayed > 0L && nowMs > lastPlayed) {
+                val ageHours = (nowMs - lastPlayed) / 3_600_000.0
+                val familiar = config.character == WaveCharacter.FAMILIAR
+                score -= when {
+                    ageHours < 6.0 -> if (familiar) 1.5 else 7.5
+                    ageHours < 24.0 -> if (familiar) 0.6 else 4.5
+                    ageHours < 72.0 -> if (familiar) 0.0 else 2.2
+                    else -> 0.0
+                }
+            }
+
+            // Real-time session skip steering
+            val sessionSkips = profile.sessionSkippedArtists[artistKey] ?: 0
+            if (sessionSkips > 0) score -= sessionSkips * 3.8
+            val primarySeedId = g.bestSeed.seedTrack?.id.orEmpty()
+            if (primarySeedId.isNotEmpty() && primarySeedId in profile.sessionSkippedSeeds) {
+                score -= 2.4
+            }
+            // Keep exploration tracks mainly for surprise slots in DEFAULT and suppressed in FAMILIAR mode
+            if (g.fromExploration && g.bestSeed.seedTrack == null) {
+                when (config.character) {
+                    WaveCharacter.DEFAULT -> score -= 1.5
+                    WaveCharacter.FAMILIAR -> score -= 4.5
+                    else -> Unit
+                }
             }
 
             val opposesActiveMood = config.mood != null && moods.any { it in opposingMoods[config.mood].orEmpty() }
@@ -638,12 +692,21 @@ object SmartWaveEngine {
                 (if (t.verified) 0.6 else 0.0) +
                 ln(1.0 + t.plays.coerceAtLeast(0L)).coerceAtMost(20.0) * 0.18
 
-            ScoredEntry(WavePick(t, score, reason), explorationEligible, expScore)
+            val seedId = g.bestSeed.seedTrack?.id ?: "query:${when { g.fromMoodQuery -> "mood"; g.fromExploration -> "exp"; else -> "gen" }}"
+            ScoredEntry(WavePick(t, score, reason), seedId, explorationEligible, expScore)
         }.toMutableList()
 
         val selected = mutableListOf<WavePick>()
-        val recentArtistsWindow = recentQueueArtists.takeLast(4).toMutableList()
+        val recentArtistsWindow = recentQueueArtists.takeLast(6).toMutableList()
         val chosenArtistCounts = mutableMapOf<String, Int>()
+        val chosenSeedCounts = mutableMapOf<String, Int>()
+        val maxArtistPerBatch = when (config.character) {
+            WaveCharacter.UNFAMILIAR -> 1
+            WaveCharacter.FAMILIAR -> 3
+            WaveCharacter.DEFAULT, WaveCharacter.POPULAR -> 2
+        }
+        val poolLimit = if (config.character == WaveCharacter.FAMILIAR) 6 else 12
+        val sampleTemp = if (config.character == WaveCharacter.FAMILIAR) 1.25 else 1.85
 
         fun artistPenalty(artistKey: String): Double {
             if (artistKey.isBlank()) return 0.0
@@ -652,15 +715,22 @@ object SmartWaveEngine {
             if (lastIdx >= 0) {
                 val distance = recentArtistsWindow.size - lastIdx
                 penalty += when (distance) {
-                    1 -> 8.5
-                    2 -> 4.5
-                    3 -> 2.4
-                    else -> 1.2
+                    1 -> 14.0
+                    2 -> 9.0
+                    3 -> 5.5
+                    4 -> 3.0
+                    else -> 1.8
                 }
             }
             val totalArtistCount = chosenArtistCounts[artistKey] ?: 0
-            if (totalArtistCount >= 2) penalty += 2.0 * (totalArtistCount - 1)
+            if (totalArtistCount > 0) penalty += 3.5 * totalArtistCount
             return penalty
+        }
+
+        fun seedPenalty(seedId: String): Double {
+            if (seedId.isBlank() || seedId.startsWith("query:")) return 0.0
+            val c = chosenSeedCounts[seedId] ?: 0
+            return minOf(c * 1.1, 2.6)
         }
 
         fun isSurpriseSlot(slotIndex: Int): Boolean = when (config.character) {
@@ -672,18 +742,28 @@ object SmartWaveEngine {
 
         for (slotIndex in 0 until minOf(count, scored.size)) {
             val useSurprise = isSurpriseSlot(slotIndex)
+            val underCap = scored.filter { entry ->
+                val a = mainArtist(entry.pick.track.artist)
+                a.isBlank() || (chosenArtistCounts[a] ?: 0) < maxArtistPerBatch
+            }
+            val basePool = underCap.ifEmpty { scored }
+            val spacedPool = basePool.filter { entry ->
+                val a = mainArtist(entry.pick.track.artist)
+                a.isBlank() || a !in recentArtistsWindow.takeLast(3)
+            }.ifEmpty { basePool }
+
             val surprisePool = if (useSurprise) {
-                scored.filter { it.explorationEligible }
+                spacedPool.filter { it.explorationEligible }
                     .map { it to (it.explorationScore - artistPenalty(mainArtist(it.pick.track.artist))) }
                     .sortedByDescending { it.second }
-                    .take(3)
+                    .take(5)
             } else emptyList()
 
             val chosenEntry: ScoredEntry
             val finalPick: WavePick
             if (surprisePool.isNotEmpty()) {
                 val bestS = surprisePool.first().second
-                val weights = surprisePool.map { exp(((it.second - bestS) / 1.4).coerceIn(-6.0, 0.0)) }
+                val weights = surprisePool.map { exp(((it.second - bestS) / 1.6).coerceIn(-6.0, 0.0)) }
                 val sumW = weights.sum()
                 var target = rng.nextDouble() * sumW
                 var chosenIdx = 0
@@ -694,15 +774,16 @@ object SmartWaveEngine {
                 chosenEntry = surprisePool[chosenIdx].first
                 finalPick = chosenEntry.pick.copy(reason = WaveReason.Surprise)
             } else {
-                val ranked = scored.map { entry ->
+                val ranked = spacedPool.map { entry ->
                     val artistKey = mainArtist(entry.pick.track.artist)
-                    entry to (entry.pick.score - artistPenalty(artistKey))
+                    entry to (entry.pick.score - artistPenalty(artistKey) - seedPenalty(entry.seedId))
                 }.sortedByDescending { it.second }
 
-                // Soft temperature sampling among top 5 to keep the stream fresh and non-deterministic
-                val topPool = ranked.take(minOf(5, ranked.size))
-                val bestScore = topPool.first().second
-                val weights = topPool.map { exp(((it.second - bestScore) / 1.4).coerceIn(-6.0, 0.0)) }
+                // Wider soft temperature sampling among close-scoring candidates to keep sessions fresh without picking penalized/skipped tracks
+                val bestScore = ranked.first().second
+                val closePool = ranked.filter { it.second >= bestScore - 3.5 }
+                val topPool = closePool.take(minOf(poolLimit, closePool.size))
+                val weights = topPool.map { exp(((it.second - bestScore) / sampleTemp).coerceIn(-6.0, 0.0)) }
                 val sumW = weights.sum()
                 var target = rng.nextDouble() * sumW
                 var chosenIdx = 0
@@ -720,8 +801,11 @@ object SmartWaveEngine {
             val artistKey = mainArtist(finalPick.track.artist)
             if (artistKey.isNotBlank()) {
                 recentArtistsWindow.add(artistKey)
-                if (recentArtistsWindow.size > 4) recentArtistsWindow.removeAt(0)
+                if (recentArtistsWindow.size > 6) recentArtistsWindow.removeAt(0)
                 chosenArtistCounts[artistKey] = (chosenArtistCounts[artistKey] ?: 0) + 1
+            }
+            if (chosenEntry.seedId.isNotBlank()) {
+                chosenSeedCounts[chosenEntry.seedId] = (chosenSeedCounts[chosenEntry.seedId] ?: 0) + 1
             }
         }
 

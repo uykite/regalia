@@ -30,7 +30,8 @@ data class SearchState(val query: String = "", val source: Source = Source.SC, v
                        val hits: List<Hit> = emptyList(), val loading: Boolean = false, val issue: Int? = null)
 data class RemoteState(val hit: Hit, val items: List<Track> = emptyList(),
                        val loading: Boolean = true, val issue: Int? = null, val title: String = hit.displayTitle(),
-                       val albums: List<Hit> = emptyList())
+                       val albums: List<Hit> = emptyList(), val focusTrackId: String? = null,
+                       val sourceTrack: Track? = null, val focusTrack: Track? = null)
 data class Words(val lyrics: Lyrics? = null, val error: Boolean = false)
 data class SpotifyOverviewState(
     val loading: Boolean = false,
@@ -152,6 +153,13 @@ class MusicViewModel @Inject constructor(
     private var waveReplenishJob: Job? = null
     private var waveNoticeJob: Job? = null
     private val wavePlayedKeys = mutableSetOf<String>()
+    private val waveUsedSeedIds = mutableSetOf<String>()
+    private val waveRecentSessionKeys = ArrayDeque<String>()
+    private val waveSessionPositiveSeeds = ArrayDeque<Track>()
+    private val waveSessionSkippedArtists = mutableMapOf<String, Int>()
+    private val waveSessionSkippedSeeds = mutableSetOf<String>()
+    private val waveTrackSeedMap = mutableMapOf<String, String>()
+    private val waveFailedIds = mutableSetOf<String>()
     private val waveExplicitlyRated = mutableSetOf<String>()
     private var trackedWaveTrack: Track? = null
     private var trackedMaxElapsed = 0L
@@ -163,6 +171,18 @@ class MusicViewModel @Inject constructor(
         controller.addListener({ runCatching { controller.get() }.onFailure { notify(R.string.service_error) } },
             ContextCompat.getMainExecutor(context))
         scope.launch { player.alerts.collect { notify(it) } }
+        scope.launch {
+            player.skippedWaveTracks.collect { skipped ->
+                waveFailedIds.add(skipped.id)
+                recordWaveRecentKey(canonicalTrackKey(skipped))
+                wavePlayedKeys.add(canonicalTrackKey(skipped))
+                val now = player.now.value
+                val remaining = now.queue.size - 1 - now.index
+                if (player.waveActive.value && remaining <= 4 && !waveState.value.loading && waveReplenishJob?.isActive != true) {
+                    replenishWave()
+                }
+            }
+        }
         scope.launch { audio.failures.collect { notify(R.string.download_failed) } }
         scope.launch {
             data class DailyTrigger(val fingerprint: String, val downloads: Set<String>, val disliked: Set<String>,
@@ -306,10 +326,25 @@ class MusicViewModel @Inject constructor(
                         val dur = trackedDuration.takeIf { it > 0 } ?: prev.duration
                         val elapsed = trackedMaxElapsed
                         when {
-                            elapsed in 1_500L..14_999L && dur > 45_000L -> {
+                            elapsed in 1_000L..14_999L && dur > 45_000L -> {
+                                val skippedArtist = mainArtist(prev.artist)
+                                if (skippedArtist.isNotBlank()) {
+                                    waveSessionSkippedArtists[skippedArtist] = (waveSessionSkippedArtists[skippedArtist] ?: 0) + 1
+                                }
+                                waveTrackSeedMap[prev.id]?.let { waveSessionSkippedSeeds.add(it) }
                                 scope.launch { store.recordWaveFeedback(prev, rating = -1, disliked = false) }
+                                // Immediately steer upcoming queue away from skipped artist
+                                val upcoming = now.queue.drop(now.index + 1)
+                                if (skippedArtist.isNotBlank() && upcoming.size >= 4) {
+                                    val pruned = upcoming.filterNot { mainArtist(it.artist) == skippedArtist }
+                                    if (pruned.size >= 3 && pruned.size < upcoming.size) {
+                                        player.replaceUpcoming(pruned)
+                                        if (pruned.size <= 5) replenishWave()
+                                    }
+                                }
                             }
-                            (dur > 0 && elapsed >= dur * 0.70) || elapsed >= 90_000L -> {
+                            (dur > 0 && elapsed >= dur * 0.65) || elapsed >= 85_000L -> {
+                                pushPositiveWaveSeed(prev)
                                 scope.launch { store.recordWaveFeedback(prev, rating = 1, disliked = false) }
                             }
                         }
@@ -319,7 +354,9 @@ class MusicViewModel @Inject constructor(
                 }
                 if (current != null) {
                     trackedWaveTrack = current
-                    wavePlayedKeys.add(canonicalTrackKey(current))
+                    val cKey = canonicalTrackKey(current)
+                    wavePlayedKeys.add(cKey)
+                    recordWaveRecentKey(cKey)
                     val remaining = now.queue.size - 1 - now.index
                     if (remaining <= 4 && !waveState.value.loading && waveReplenishJob?.isActive != true) {
                         replenishWave()
@@ -515,6 +552,84 @@ class MusicViewModel @Inject constructor(
             catch (e: Exception) { ensureActive(); remote.value = RemoteState(hit, loading = false, issue = problem()) }
         }
     }
+    fun openTrackArtist(song: Track, focusTrack: Track? = null, push: Boolean = false) {
+        if (push) {
+            val prev = remote.value
+            if (prev != null && prev.sourceTrack?.id != song.id) {
+                remoteStack.add(prev)
+            }
+        } else {
+            remoteStack.clear()
+        }
+        remoteJob?.cancel()
+        val displayArtist = youtubeArtistName(song.artist).ifBlank { song.artist }
+        val placeholder = Hit(
+            id = "artist-lookup:${song.id}",
+            name = displayArtist,
+            by = "",
+            art = song.art,
+            url = "",
+            source = if (song.sc) Source.SC else Source.YT,
+            kind = Kind.ARTIST
+        )
+        remote.value = RemoteState(placeholder, loading = true, sourceTrack = song, focusTrack = focusTrack)
+        remoteJob = scope.launch {
+            try {
+                val artistHit = catalog.resolveArtist(song)
+                ensureActive()
+                if (artistHit == null) {
+                    remote.value = RemoteState(
+                        placeholder,
+                        loading = false,
+                        issue = if (audio.online()) R.string.artist_not_found else R.string.offline,
+                        sourceTrack = song,
+                        focusTrack = focusTrack
+                    )
+                    return@launch
+                }
+                remote.value = RemoteState(
+                    artistHit, loading = true, title = artistHit.displayTitle(),
+                    sourceTrack = song, focusTrack = focusTrack
+                )
+                val page = catalog.open(artistHit)
+                ensureActive()
+                val (tracks, targetId) = if (focusTrack != null) {
+                    val idx = findTrackIndexOnArtistPage(page.tracks, focusTrack)
+                    if (idx >= 0) page.tracks to page.tracks[idx].id
+                    else (page.tracks + focusTrack) to focusTrack.id
+                } else page.tracks to null
+                remote.value = RemoteState(
+                    artistHit, tracks, loading = false,
+                    title = artistHit.displayTitle(page.title.ifBlank { artistHit.name }),
+                    albums = page.albums,
+                    focusTrackId = targetId,
+                    sourceTrack = song,
+                    focusTrack = focusTrack
+                )
+            } catch (e: Exception) {
+                ensureActive()
+                remote.value = RemoteState(
+                    remote.value?.hit ?: placeholder,
+                    loading = false,
+                    issue = problem(),
+                    sourceTrack = song,
+                    focusTrack = focusTrack
+                )
+            }
+        }
+    }
+    fun clearRemoteFocus() {
+        val current = remote.value ?: return
+        if (current.focusTrackId != null) remote.value = current.copy(focusTrackId = null)
+    }
+    fun retryRemote() {
+        val page = remote.value ?: return
+        if (page.hit.id.startsWith("artist-lookup:") && page.sourceTrack != null) {
+            openTrackArtist(page.sourceTrack, page.focusTrack, push = canPopRemote())
+        } else {
+            open(page.hit, push = canPopRemote())
+        }
+    }
     fun canPopRemote(): Boolean = remoteStack.isNotEmpty()
     fun popRemote(): Boolean {
         if (remoteStack.isEmpty()) return false
@@ -526,7 +641,13 @@ class MusicViewModel @Inject constructor(
     }
     fun resumeRemoteLoad() {
         val page = remote.value ?: return
-        if (page.loading && remoteJob?.isActive != true) open(page.hit, push = true)
+        if (page.loading && remoteJob?.isActive != true) {
+            if (page.hit.id.startsWith("artist-lookup:") && page.sourceTrack != null) {
+                openTrackArtist(page.sourceTrack, page.focusTrack, push = canPopRemote())
+            } else {
+                open(page.hit, push = true)
+            }
+        }
     }
     fun cancelRemoteLoad() {
         remoteJob?.cancel()
@@ -556,6 +677,39 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    private fun recordWaveRecentKey(key: String) {
+        if (key.isBlank()) return
+        waveRecentSessionKeys.remove(key)
+        waveRecentSessionKeys.addLast(key)
+        while (waveRecentSessionKeys.size > 80) waveRecentSessionKeys.removeFirst()
+    }
+
+    private fun pushPositiveWaveSeed(track: Track) {
+        waveSessionPositiveSeeds.removeAll { it.id == track.id }
+        waveSessionPositiveSeeds.addFirst(track)
+        while (waveSessionPositiveSeeds.size > 6) waveSessionPositiveSeeds.removeLast()
+    }
+
+    private fun currentWaveProfile(
+        lib: Library = library.value,
+        fb: List<WaveFeedback> = waveFeedback.value,
+        feats: Map<String, TrackFeatures> = trackFeatures.value
+    ): TasteProfile {
+        val recentPlayedAt = lib.rows.asSequence()
+            .filter { it.lastPlay > 0L }
+            .associate { canonicalTrackKey(it.track) to it.lastPlay }
+        return SmartWaveEngine.buildTasteProfile(
+            likes = lib.likes,
+            recent = lib.recent,
+            frequent = lib.frequent,
+            feedback = fb,
+            features = feats,
+            recentPlayedAt = recentPlayedAt,
+            sessionSkippedArtists = waveSessionSkippedArtists.toMap(),
+            sessionSkippedSeeds = waveSessionSkippedSeeds.toSet()
+        )
+    }
+
     private suspend fun gatherWaveCandidates(
         config: WaveConfig,
         extraSeeds: List<Pair<Track, Double>> = emptyList(),
@@ -564,15 +718,26 @@ class MusicViewModel @Inject constructor(
         val lib = library.value
         val fb = waveFeedback.value
         val feats = trackFeatures.value
-        val seeds = (extraSeeds + SmartWaveEngine.selectSeeds(
+        val profile = currentWaveProfile(lib, fb, feats)
+        val rotationThreshold = (lib.likes.size + 6).coerceAtLeast(12)
+        if (waveUsedSeedIds.size >= rotationThreshold) {
+            val dropCount = waveUsedSeedIds.size / 2
+            val iter = waveUsedSeedIds.iterator()
+            repeat(dropCount) { if (iter.hasNext()) { iter.next(); iter.remove() } }
+        }
+        val selectedSeeds = SmartWaveEngine.selectSeeds(
             likes = lib.likes,
             recent = lib.recent,
             frequent = lib.frequent,
             feedback = fb,
             config = config,
             features = feats,
-            count = 5
-        )).distinctBy { it.first.id }.take(6)
+            count = 5,
+            usedSeedIds = waveUsedSeedIds,
+            sessionSeeds = waveSessionPositiveSeeds.toList()
+        )
+        selectedSeeds.forEach { waveUsedSeedIds.add(it.first.id) }
+        val seeds = (extraSeeds + selectedSeeds).distinctBy { it.first.id }.take(6)
 
         val candidates = mutableListOf<WaveCandidate>()
         val seedJobs = seeds.map { (seed, weight) ->
@@ -591,7 +756,6 @@ class MusicViewModel @Inject constructor(
         }
 
         val moodJob = config.mood?.let { mood ->
-            val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
             val topGenre = profile.genreAffinity.entries.maxByOrNull { it.value }?.key.orEmpty()
             async {
                 runCatching { catalog.moodTracks(mood, topGenre) }.getOrDefault(emptyList())
@@ -607,8 +771,7 @@ class MusicViewModel @Inject constructor(
             }
         } else null
 
-        val explorationJob = if (config.character != WaveCharacter.FAMILIAR) {
-            val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+        val explorationJob = if (config.character != WaveCharacter.FAMILIAR && (config.mood != null || seeds.size < 2)) {
             val avoidGenres = profile.genreAffinity.entries
                 .sortedByDescending { it.value }
                 .take(2)
@@ -624,13 +787,41 @@ class MusicViewModel @Inject constructor(
         artistSeed?.let { candidates.addAll(it.await()) }
         explorationJob?.let { candidates.addAll(it.await()) }
 
+        // 2-hop contextual exploration in the user's actual taste/language scene
+        if (config.character != WaveCharacter.FAMILIAR) {
+            val seedArtistKeys = seeds.mapTo(mutableSetOf()) { mainArtist(it.first.artist) }
+            val hopCandidates = candidates
+                .asSequence()
+                .map { it.track }
+                .filter { t ->
+                    val a = mainArtist(t.artist)
+                    t.id !in waveFailedIds &&
+                        t.id !in profile.dislikedIds &&
+                        a !in profile.topArtists &&
+                        a !in seedArtistKeys &&
+                        isEligibleWaveTrack(t)
+                }
+                .distinctBy { mainArtist(it.artist) }
+                .shuffled()
+                .take(2)
+                .toList()
+            val hopJobs = hopCandidates.map { hop ->
+                async {
+                    runCatching { catalog.relatedHybrid(hop) }.getOrDefault(emptyList())
+                        .take(10)
+                        .map { WaveCandidate(track = it, seedWeight = 1.05, fromExploration = true) }
+                }
+            }
+            hopJobs.forEach { candidates.addAll(it.await()) }
+        }
+
         // Also add unseen chart tracks as exploration variety when not in FAMILIAR mode
         if (config.character != WaveCharacter.FAMILIAR && allChart.value.isNotEmpty()) {
             val likedArtists = lib.likes.mapTo(mutableSetOf()) { mainArtist(it.artist) }
             val chartVariety = allChart.value
                 .filterNot { mainArtist(it.artist) in likedArtists }
                 .shuffled()
-                .take(6)
+                .take(5)
             candidates.addAll(chartVariety.map { WaveCandidate(track = it, seedWeight = 0.75, fromExploration = true) })
         }
 
@@ -642,7 +833,11 @@ class MusicViewModel @Inject constructor(
         if (candidates.size < 8 && config.character == WaveCharacter.FAMILIAR) {
             candidates.addAll(lib.likes.map { WaveCandidate(track = it, seedWeight = 1.2) })
         }
-        candidates
+        val filtered = candidates.filterNot { it.track.id in waveFailedIds }
+        filtered.forEach { cand ->
+            cand.seedTrack?.id?.let { sid -> waveTrackSeedMap[cand.track.id] = sid }
+        }
+        filtered
     }
 
     private suspend fun offlineWave(lib: Library, config: WaveConfig): List<Track> = withContext(Dispatchers.Default) {
@@ -697,15 +892,27 @@ class MusicViewModel @Inject constructor(
                 val lib = library.value
                 val fb = waveFeedback.value
                 val feats = trackFeatures.value
-                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
-                val picks = SmartWaveEngine.rankAndSample(
+                val profile = currentWaveProfile(lib, fb, feats)
+                val cooldownKeys = waveRecentSessionKeys.toSet()
+                val exclude = if (forceRefresh) cooldownKeys else wavePlayedKeys + cooldownKeys
+                var picks = SmartWaveEngine.rankAndSample(
                     candidates = raw,
                     profile = profile,
                     config = config,
                     features = feats,
-                    alreadyPlayedKeys = if (forceRefresh) emptySet() else wavePlayedKeys,
+                    alreadyPlayedKeys = exclude,
                     count = 16
                 )
+                if (picks.isEmpty() && exclude.isNotEmpty()) {
+                    picks = SmartWaveEngine.rankAndSample(
+                        candidates = raw,
+                        profile = profile,
+                        config = config,
+                        features = feats,
+                        alreadyPlayedKeys = emptySet(),
+                        count = 16
+                    )
+                }
                 if (picks.isEmpty()) {
                     waveState.update { it.copy(loading = false, error = R.string.wave_empty) }
                     return@launch
@@ -734,11 +941,11 @@ class MusicViewModel @Inject constructor(
                 val lib = library.value
                 val fb = waveFeedback.value
                 val feats = trackFeatures.value
-                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val profile = currentWaveProfile(lib, fb, feats)
                 val nowQueue = player.now.value.queue
-                val excludeKeys = wavePlayedKeys + nowQueue.map(::canonicalTrackKey)
-                val recentArtists = nowQueue.takeLast(4).map { mainArtist(it.artist) }
-                val picks = SmartWaveEngine.rankAndSample(
+                val excludeKeys = wavePlayedKeys + waveRecentSessionKeys + nowQueue.map(::canonicalTrackKey)
+                val recentArtists = nowQueue.takeLast(6).map { mainArtist(it.artist) }
+                var picks = SmartWaveEngine.rankAndSample(
                     candidates = raw,
                     profile = profile,
                     config = config,
@@ -747,6 +954,17 @@ class MusicViewModel @Inject constructor(
                     recentQueueArtists = recentArtists,
                     count = 12
                 )
+                if (picks.isEmpty()) {
+                    picks = SmartWaveEngine.rankAndSample(
+                        candidates = raw,
+                        profile = profile,
+                        config = config,
+                        features = feats,
+                        alreadyPlayedKeys = nowQueue.mapTo(mutableSetOf(), ::canonicalTrackKey),
+                        recentQueueArtists = recentArtists,
+                        count = 12
+                    )
+                }
                 if (picks.isNotEmpty() && player.waveActive.value) {
                     val newReasons = waveState.value.reasons + picks.associate { it.track.id to it.reason }
                     waveState.update { it.copy(reasons = newReasons) }
@@ -789,7 +1007,7 @@ class MusicViewModel @Inject constructor(
                 val lib = library.value
                 val fb = waveFeedback.value
                 val feats = trackFeatures.value
-                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val profile = currentWaveProfile(lib, fb, feats)
                 val current = player.now.value.track
                 val exclude = buildSet {
                     current?.let { add(canonicalTrackKey(it)) }
@@ -818,6 +1036,7 @@ class MusicViewModel @Inject constructor(
 
     fun waveLike(track: Track) {
         waveExplicitlyRated.add(track.id)
+        pushPositiveWaveSeed(track)
         waveState.update { it.copy(pulseTime = System.currentTimeMillis(), pulsePositive = true) }
         showWaveNotice(R.string.wave_liked_notice)
         val generation = player.queueGeneration
@@ -832,7 +1051,7 @@ class MusicViewModel @Inject constructor(
                 val lib = library.value
                 val fb = waveFeedback.value
                 val feats = trackFeatures.value
-                val profile = SmartWaveEngine.buildTasteProfile(lib.likes, lib.recent, lib.frequent, fb, feats)
+                val profile = currentWaveProfile(lib, fb, feats)
                 val now = player.now.value
                 val current = now.track
                 val existingUpcoming = now.queue.drop(now.index + 1)
@@ -901,6 +1120,13 @@ class MusicViewModel @Inject constructor(
     fun clearDislikes() { scope.launch { store.clearDislikes() } }
     fun resetWaveTaste() {
         wavePlayedKeys.clear()
+        waveUsedSeedIds.clear()
+        waveRecentSessionKeys.clear()
+        waveSessionPositiveSeeds.clear()
+        waveSessionSkippedArtists.clear()
+        waveSessionSkippedSeeds.clear()
+        waveTrackSeedMap.clear()
+        waveFailedIds.clear()
         waveExplicitlyRated.clear()
         scope.launch {
             store.resetWaveTaste()

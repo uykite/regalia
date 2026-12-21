@@ -7,6 +7,7 @@ import app.regalia.playback.IOS_PRODUCER_UA
 import app.regalia.playback.IOS_UA
 import app.regalia.playback.MOBILE_UA
 import app.regalia.playback.SAFARI_UA
+import app.regalia.playback.SAMSUNG_TV_UA
 import app.regalia.playback.youtubeStreamRequest
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -432,6 +433,12 @@ class CatalogLookupTest {
         val vrOut = youtubeStreamRequest(vr)
         assertEquals(ANDROID_VR_UA, vrOut.header("User-Agent"))
 
+        val tv = Request.Builder().url("https://rr1.googlevideo.com/videoplayback?c=TVHTML5&itag=251").build()
+        val tvOut = youtubeStreamRequest(tv)
+        assertEquals(SAMSUNG_TV_UA, tvOut.header("User-Agent"))
+        assertEquals("https://www.youtube.com", tvOut.header("Origin"))
+        assertEquals("https://www.youtube.com/", tvOut.header("Referer"))
+
         val sc = Request.Builder().url("https://cf-media.sndcdn.com/audio.mp3").header("User-Agent", "Regalia").build()
         val scOut = youtubeStreamRequest(sc)
         assertEquals("Regalia", scOut.header("User-Agent"))
@@ -689,6 +696,10 @@ class CatalogLookupTest {
                          "videoDetails":{"videoId":"$videoId","title":"Under Your Spell","author":"Snow Strippers","lengthSeconds":"200"},
                          "streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/n/RAW_N/file/index.m3u8"}}
                     """.trimIndent())
+                req.url.host == "manifest.googlevideo.com" ->
+                    response(req, "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://rr1.googlevideo.com/videoplayback/seg.ts\"\n")
+                req.url.host == "rr1.googlevideo.com" ->
+                    response(req, "audio")
                 else -> response(req, "{}")
             }
         }.build()
@@ -836,6 +847,10 @@ class CatalogLookupTest {
                     }
                     else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
                 }
+            } else if (req.url.host == "manifest.googlevideo.com") {
+                response(req, "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://rr1.googlevideo.com/videoplayback/seg.ts\"\n")
+            } else if (req.url.host == "rr1.googlevideo.com") {
+                response(req, "audio")
             } else response(req, "{}")
         }.build()
         val catalog = Catalog(client, keys, ytAuth = auth)
@@ -1041,5 +1056,381 @@ class CatalogLookupTest {
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
         assertEquals("yt:22222222222", hits.single().track?.id)
         assertTrue("Expected bounded merge wait (<5000ms), took ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
+
+    @Test fun webSafariHlsSegment403FallsBackToNextClient() = runBlocking {
+        val videoId = "hls403seg01"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val calls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            when {
+                req.url.encodedPath.endsWith("/player") && "\"TVHTML5\"" in body -> {
+                    calls += "TVHTML5"
+                    response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                req.url.encodedPath.endsWith("/player") && "\"WEB\"" in body -> {
+                    calls += "WEB"
+                    response(req, """
+                        {"playabilityStatus":{"status":"OK"},
+                         "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                         "streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/file/index.m3u8"}}
+                    """.trimIndent())
+                }
+                req.url.encodedPath.endsWith("/player") && "\"MWEB\"" in body -> {
+                    calls += "MWEB"
+                    response(req, """
+                        {"playabilityStatus":{"status":"OK"},
+                         "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                         "streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4",
+                           "url":"https://rr2.googlevideo.com/videoplayback?c=MWEB&itag=140"}]}}
+                    """.trimIndent())
+                }
+                req.url.host == "manifest.googlevideo.com" && "hls_variant" in req.url.encodedPath -> {
+                    response(req, "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,URI=\"https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/file/audio.m3u8\"\n")
+                }
+                req.url.host == "manifest.googlevideo.com" && "hls_playlist" in req.url.encodedPath -> {
+                    response(req, "#EXTM3U\n#EXTINF:5.0,\nhttps://rr1.googlevideo.com/videoplayback/id/1/sq/0/file/seg.ts\n")
+                }
+                req.url.host == "rr1.googlevideo.com" -> {
+                    Response.Builder().request(req).code(403).message("Forbidden")
+                        .protocol(Protocol.HTTP_1_1).body("".toResponseBody()).build()
+                }
+                req.url.host == "rr2.googlevideo.com" -> {
+                    response(req, "audio")
+                }
+                else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+        val address = Catalog(client, keys, ytAuth = auth).resolve(track)
+        assertEquals("MWEB_AUTH", address.client)
+        assertTrue(address.url.contains("c=MWEB"))
+        assertEquals(listOf("TVHTML5", "WEB", "MWEB"), calls)
+    }
+
+    @Test fun failedWebSafariHlsUrlAndClientSkipsWebSafariOnRecovery() = runBlocking {
+        val videoId = "hlsSkip0001"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val calls = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            when {
+                req.url.encodedPath.endsWith("/player") && "\"TVHTML5\"" in body -> {
+                    calls += "TVHTML5"
+                    response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                req.url.encodedPath.endsWith("/player") && "\"WEB\"" in body -> {
+                    calls += "WEB"
+                    response(req, """
+                        {"playabilityStatus":{"status":"OK"},
+                         "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                         "streamingData":{"hlsManifestUrl":"https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/file/index.m3u8"}}
+                    """.trimIndent())
+                }
+                req.url.encodedPath.endsWith("/player") && "\"IOS_PRODUCER\"" in body -> {
+                    calls += "IOS_PRODUCER"
+                    response(req, """
+                        {"playabilityStatus":{"status":"OK"},
+                         "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                         "streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4",
+                           "url":"https://rr3.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=140"}]}}
+                    """.trimIndent())
+                }
+                req.url.host == "rr3.googlevideo.com" -> response(req, "audio")
+                else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+        val catalog = Catalog(client, keys, ytAuth = auth)
+
+        val viaUrl = catalog.resolve(
+            track,
+            forceAlternate = true,
+            failedUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/expire/1/file/index.m3u8"
+        )
+        assertFalse("WEB" in calls)
+        assertEquals("IOS_PRODUCER", viaUrl.client)
+
+        calls.clear()
+        val viaClient = catalog.resolve(
+            track,
+            forceAlternate = true,
+            failedClients = listOf("WEB_SAFARI_AUTH")
+        )
+        assertFalse("WEB" in calls)
+        assertEquals("IOS_PRODUCER", viaClient.client)
+    }
+
+    @Test fun failedWebviewClientSkipsWebviewAndFallsBackToAlternate() = runBlocking {
+        val videoId = "skipWebVw01"
+        val webCalls = AtomicInteger()
+        val web = object : YoutubeWebResolver {
+            override suspend fun resolve(videoId: String): WebPlaybackResult {
+                webCalls.incrementAndGet()
+                return WebPlaybackResult(url = "https://rr3.googlevideo.com/videoplayback?mime=audio", hls = false)
+            }
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host.contains("youtube.com") -> throw IOException("yt unavailable")
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/search/tracks" -> response(req, """
+                    {"collection":[
+                      {"id":777,"title":"Another High","duration":139000,"full_duration":139000,
+                       "permalink_url":"https://soundcloud.com/snow-strippers/another-high",
+                       "user":{"username":"Snow Strippers","verified":true},
+                       "media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/777/stream/progressive","duration":139000,"snipped":false,"format":{"protocol":"progressive"}}]}}
+                    ]}
+                """.trimIndent())
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/tracks/777" -> response(req, """
+                    {"id":777,"title":"Another High","duration":139000,"full_duration":139000,
+                     "permalink_url":"https://soundcloud.com/snow-strippers/another-high",
+                     "track_authorization":"auth-tok",
+                     "user":{"username":"Snow Strippers","verified":true},
+                     "media":{"transcodings":[{"url":"https://api-v2.soundcloud.com/media/777/stream/progressive","duration":139000,"snipped":false,"format":{"protocol":"progressive"}}]}}
+                """.trimIndent())
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/media/777/stream/progressive" ->
+                    response(req, """{"url":"https://cf-media.sndcdn.com/snow-strippers-another-high.mp3"}""")
+                else -> throw IOException("Unexpected ${req.url}")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "Another High", "Snow Strippers", "https://www.youtube.com/watch?v=$videoId", duration = 139_000)
+        val address = Catalog(client, keys, webResolver = web).resolve(
+            track, forceAlternate = true, failedClients = listOf("WEBVIEW")
+        )
+        assertEquals(0, webCalls.get())
+        assertTrue(address.alternate)
+        assertEquals("sc:777", address.actual()?.id)
+    }
+
+    @Test fun blockedSoundCloudTrackFallsBackToVerifiedYoutubeAlternate() = runBlocking {
+        val ytId = "altYt123456"
+        val musicPage = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            ${song(ytId, "Another High", "Snow Strippers", "2:19")}
+          ]}}
+        ]}}}}]}}}"""
+        val ytPlayer = """
+            {"playabilityStatus":{"status":"OK"},
+             "videoDetails":{"videoId":"$ytId","title":"Another High","author":"Snow Strippers","lengthSeconds":"139"},
+             "streamingData":{"adaptiveFormats":[
+               {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","averageBitrate":128000,
+                "url":"https://rr2.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140"}
+             ]}}
+        """.trimIndent()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/tracks/901" -> response(req, """
+                    {"id":901,"title":"Another High","duration":139000,"full_duration":139000,
+                     "policy":"BLOCK","permalink_url":"https://soundcloud.com/snow-strippers/another-high",
+                     "user":{"username":"Snow Strippers","verified":true},
+                     "media":{"transcodings":[]}}
+                """.trimIndent())
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/search/tracks" ->
+                    response(req, """{"collection":[]}""")
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    response(req, musicPage)
+                req.url.encodedPath.endsWith("/player") -> {
+                    val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+                    if ("ANDROID_VR" in body) response(req, ytPlayer)
+                    else response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                else -> throw IOException("skip ${req.url}")
+            }
+        }.build()
+        val track = Track("sc:901", "Another High", "Snow Strippers", "https://soundcloud.com/snow-strippers/another-high", duration = 139_000)
+        val address = Catalog(client, keys).resolve(track)
+        assertTrue(address.alternate)
+        assertEquals("sc:901", address.id)
+        assertEquals("yt:$ytId", address.actual()?.id)
+        assertEquals("https://rr2.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140", address.url)
+    }
+
+    @Test fun soundCloudTrackWithoutPublicTranscodingsFallsBackToAlternate() = runBlocking {
+        val ytId = "altYt987654"
+        val musicPage = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            ${song(ytId, "Under Your Spell", "Snow Strippers", "3:20")}
+          ]}}
+        ]}}}}]}}}"""
+        val ytPlayer = """
+            {"playabilityStatus":{"status":"OK"},
+             "videoDetails":{"videoId":"$ytId","title":"Under Your Spell","author":"Snow Strippers","lengthSeconds":"200"},
+             "streamingData":{"adaptiveFormats":[
+               {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","averageBitrate":128000,
+                "url":"https://rr3.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140"}
+             ]}}
+        """.trimIndent()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/tracks/902" -> response(req, """
+                    {"id":902,"title":"Under Your Spell","duration":200000,"full_duration":200000,
+                     "policy":"ALLOW","permalink_url":"https://soundcloud.com/snow-strippers/under-your-spell",
+                     "user":{"username":"Snow Strippers","verified":true},
+                     "media":{"transcodings":[]}}
+                """.trimIndent())
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/search/tracks" ->
+                    response(req, """{"collection":[]}""")
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    response(req, musicPage)
+                req.url.encodedPath.endsWith("/player") -> {
+                    val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+                    if ("ANDROID_VR" in body) response(req, ytPlayer)
+                    else response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                else -> throw IOException("skip ${req.url}")
+            }
+        }.build()
+        val track = Track("sc:902", "Under Your Spell", "Snow Strippers", "https://soundcloud.com/snow-strippers/under-your-spell", duration = 200_000)
+        val address = Catalog(client, keys).resolve(track)
+        assertTrue(address.alternate)
+        assertEquals("sc:902", address.id)
+        assertEquals("yt:$ytId", address.actual()?.id)
+        assertEquals("https://rr3.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140", address.url)
+    }
+
+    @Test fun soundCloudTracksTimeoutFallsBackToAlternate() = runBlocking {
+        val ytId = "timeoutYt12"
+        val scCalls = AtomicInteger()
+        val musicPage = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            ${song(ytId, "Under Your Spell", "Snow Strippers", "3:20")}
+          ]}}
+        ]}}}}]}}}"""
+        val ytPlayer = """
+            {"playabilityStatus":{"status":"OK"},
+             "videoDetails":{"videoId":"$ytId","title":"Under Your Spell","author":"Snow Strippers","lengthSeconds":"200"},
+             "streamingData":{"adaptiveFormats":[
+               {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","averageBitrate":128000,
+                "url":"https://rr3.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140"}
+             ]}}
+        """.trimIndent()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/tracks/903" -> {
+                    scCalls.incrementAndGet()
+                    throw java.net.SocketTimeoutException("timeout")
+                }
+                req.url.host == "api-v2.soundcloud.com" && req.url.encodedPath == "/search/tracks" ->
+                    response(req, """{"collection":[]}""")
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    response(req, musicPage)
+                req.url.encodedPath.endsWith("/player") -> {
+                    val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+                    if ("ANDROID_VR" in body) response(req, ytPlayer)
+                    else response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                else -> throw IOException("skip ${req.url}")
+            }
+        }.build()
+        val track = Track("sc:903", "Under Your Spell", "Snow Strippers", "https://soundcloud.com/snow-strippers/under-your-spell", duration = 200_000)
+        val address = Catalog(client, keys).resolve(track)
+        assertEquals(2, scCalls.get())
+        assertTrue(address.alternate)
+        assertEquals("yt:$ytId", address.actual()?.id)
+    }
+
+    @Test fun soundCloudPreviewResolvesCleanUnverifiedYoutubeUpload() = runBlocking {
+        val ytId = "fanYt123456"
+        val musicPage = """{"contents":{"tabbedSearchResultsRenderer":{"tabs":[{"tabRenderer":{"content":{"sectionListRenderer":{"contents":[
+          {"musicShelfRenderer":{"contents":[
+            ${song(ytId, "Snow Strippers - Another High (prod. x)", "Random Uploader", "2:19")}
+          ]}}
+        ]}}}}]}}}"""
+        val ytPlayer = """
+            {"playabilityStatus":{"status":"OK"},
+             "videoDetails":{"videoId":"$ytId","title":"Snow Strippers - Another High (prod. x)","author":"Random Uploader","lengthSeconds":"139"},
+             "streamingData":{"adaptiveFormats":[
+               {"itag":140,"mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","averageBitrate":128000,
+                "url":"https://rr3.googlevideo.com/videoplayback?c=ANDROID_VR&itag=140"}
+             ]}}
+        """.trimIndent()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            when {
+                req.url.host == "api-v2.soundcloud.com" -> response(req, """{"collection":[]}""")
+                req.url.host == "music.youtube.com" && "get_search_suggestions" in req.url.encodedPath ->
+                    response(req, "{}".repeat(300))
+                req.url.host == "music.youtube.com" && req.url.encodedPath.endsWith("/search") ->
+                    response(req, musicPage)
+                req.url.encodedPath.endsWith("/player") -> {
+                    val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+                    if ("ANDROID_VR" in body) response(req, ytPlayer)
+                    else response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+                }
+                else -> throw IOException("skip")
+            }
+        }.build()
+        val track = Track("sc:904", "Another High", "Snow Strippers", "https://soundcloud.com/snow-strippers/another-high", duration = 139_000, preview = true)
+        val address = Catalog(client, keys).resolve(track)
+        assertTrue(address.alternate)
+        assertEquals("yt:$ytId", address.actual()?.id)
+    }
+
+    @Test fun unsolvedNStreamIsDeferredWhenAnotherClientSolves() = runBlocking {
+        val videoId = "unsolvedN01"
+        val auth = object : YoutubeAuth {
+            override val cookies = "SAPISID=test123"
+            override val signedIn = true
+            override fun save(cookieHeader: String) = Unit
+            override fun clear() = Unit
+        }
+        val solver = object : YoutubeJsSolver {
+            override fun solve(
+                playerHash: String,
+                playerJs: String,
+                nChallenges: List<String>,
+                sigChallenges: List<String>
+            ): JsSolveResult = JsSolveResult()
+        }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val req = chain.request()
+            val body = req.body?.let { b -> okio.Buffer().also { b.writeTo(it) }.readUtf8() }.orEmpty()
+            when {
+                req.url.encodedPath == "/iframe_api" -> response(req, "/s/player/deadbeef/")
+                req.url.encodedPath.endsWith("/base.js") -> response(req, "var x={signatureTimestamp:20456};")
+                req.url.encodedPath.endsWith("/player") && "\"TVHTML5\"" in body -> response(req, """
+                    {"playabilityStatus":{"status":"OK"},
+                     "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                     "streamingData":{"adaptiveFormats":[{"itag":251,"mimeType":"audio/webm",
+                       "url":"https://rr1.googlevideo.com/videoplayback?c=TVHTML5&itag=251&n=STILL_BAD"}]}}
+                """.trimIndent())
+                req.url.encodedPath.endsWith("/player") && "\"IOS_PRODUCER\"" in body -> response(req, """
+                    {"playabilityStatus":{"status":"OK"},
+                     "videoDetails":{"videoId":"$videoId","title":"T","author":"A","lengthSeconds":"100"},
+                     "streamingData":{"adaptiveFormats":[{"itag":140,"mimeType":"audio/mp4",
+                       "url":"https://rr2.googlevideo.com/videoplayback?c=IOS_PRODUCER&itag=140"}]}}
+                """.trimIndent())
+                req.url.host == "rr1.googlevideo.com" -> response(req, "a")
+                req.url.host == "rr2.googlevideo.com" -> response(req, "a")
+                else -> response(req, """{"playabilityStatus":{"status":"UNPLAYABLE"}}""")
+            }
+        }.build()
+        val track = Track("yt:$videoId", "T", "A", "https://www.youtube.com/watch?v=$videoId", duration = 100_000)
+        val address = Catalog(client, keys, ytAuth = auth, jsSolver = solver).resolve(track)
+        assertEquals("IOS_PRODUCER", address.client)
+        assertTrue(address.url.contains("c=IOS_PRODUCER"))
     }
 }

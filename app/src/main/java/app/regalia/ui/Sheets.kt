@@ -225,6 +225,10 @@ import kotlin.math.*
             ) { nav.overlay(Overlay.Versions(song)) }
         }
         Column(Modifier.fillMaxWidth().frost(16.dp)) {
+            MenuLine(Icons.Rounded.Person, stringResource(R.string.open_artist)) {
+                nav.openArtist(song, null)
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Edge)
             MenuLine(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.add_queue)) {
                 model.player.add(song, false); close(); model.notify(R.string.added_next)
             }

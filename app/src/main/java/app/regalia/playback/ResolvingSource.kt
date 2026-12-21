@@ -20,8 +20,11 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.android.asCoroutineDispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
+import javax.net.ssl.SSLException
 
-internal const val MAX_YT_RECOVERIES = 2
+internal const val MAX_YT_RECOVERIES = 3
 
 // Keep the identity of the resolved audio on its queue item. Preloading the next song cannot
 // overwrite the active player's source, and we never expose an expiring stream URL to the UI.
@@ -30,18 +33,21 @@ internal class QueueTag(
     val recovery: Boolean = false,
     failedUrl: String? = null,
     val attempts: Int = if (recovery) 1 else 0,
-    val failedUrls: List<String> = listOfNotNull(failedUrl)
+    val failedUrls: List<String> = listOfNotNull(failedUrl),
+    val failedClients: List<String> = emptyList()
 ) {
     @Volatile var recording: Recording? = null
     @Volatile var streamUrl: String? = failedUrl
+    @Volatile var streamClient: String? = null
 }
 internal fun Track.item(
     recovery: Boolean = false,
     failedUrl: String? = null,
     attempts: Int = if (recovery) 1 else 0,
-    failedUrls: List<String> = listOfNotNull(failedUrl)
+    failedUrls: List<String> = listOfNotNull(failedUrl),
+    failedClients: List<String> = emptyList()
 ) = MediaItem.Builder()
-    .setMediaId(id).setUri(url).setTag(QueueTag(this, recovery, failedUrl, attempts, failedUrls))
+    .setMediaId(id).setUri(url).setTag(QueueTag(this, recovery, failedUrl, attempts, failedUrls, failedClients))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
         .setArtworkUri(art.takeIf { it.isNotBlank() }?.let(Uri::parse))
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build()).build()
@@ -59,17 +65,35 @@ internal fun Address.playbackCacheKey(): String? {
 
 // Refresh an expired media URL instead of spending several retries on the same address.
 internal class StreamLoadPolicy : DefaultLoadErrorHandlingPolicy() {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        val error = loadErrorInfo.exception as? HttpDataSource.HttpDataSourceException
-        if (error != null && webHost(error.dataSpec.uri.toString(), "googlevideo.com")) {
-            if (error is HttpDataSource.InvalidResponseCodeException &&
-                error.responseCode in setOf(403, 404, 410)) return C.TIME_UNSET
-            if (error.type == HttpDataSource.HttpDataSourceException.TYPE_OPEN &&
-                (error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
-                    error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED) &&
-                loadErrorInfo.loadEventInfo.bytesLoaded == 0L) return C.TIME_UNSET
+    private fun hasNetworkOrTlsTimeout(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(10).any {
+            it is SocketTimeoutException || it is InterruptedIOException || it is SSLException
         }
+
+    private fun isFatalGoogleVideoError(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Boolean {
+        val error = loadErrorInfo.exception as? HttpDataSource.HttpDataSourceException ?: return false
+        if (!webHost(error.dataSpec.uri.toString(), "googlevideo.com")) return false
+        if (error is HttpDataSource.InvalidResponseCodeException &&
+            error.responseCode in setOf(403, 404, 410)) return true
+        if (error.type == HttpDataSource.HttpDataSourceException.TYPE_OPEN &&
+            loadErrorInfo.loadEventInfo.bytesLoaded == 0L &&
+            (error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
+                error.reason == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                hasNetworkOrTlsTimeout(error))) return true
+        return error.type == HttpDataSource.HttpDataSourceException.TYPE_READ && loadErrorInfo.errorCount > 1
+    }
+
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (isFatalGoogleVideoError(loadErrorInfo)) return C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
+    }
+
+    override fun getFallbackSelectionFor(
+        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+    ): LoadErrorHandlingPolicy.FallbackSelection? {
+        if (isFatalGoogleVideoError(loadErrorInfo)) return null
+        return super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
     }
 }
 
@@ -99,9 +123,11 @@ internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Fac
                     retry = false
                     val audio = store.address(
                         song, retry = refresh, failedUrl = item.queueTag?.streamUrl,
-                        failedUrls = item.queueTag?.failedUrls.orEmpty()
+                        failedUrls = item.queueTag?.failedUrls.orEmpty(),
+                        failedClients = item.queueTag?.failedClients.orEmpty()
                     )
                     item.queueTag?.streamUrl = audio.url
+                    item.queueTag?.streamClient = audio.client
                     item.queueTag?.recording=audio.details()
                     val playable = item.buildUpon().setUri(audio.url)
                         .setMimeType(if (audio.hls) MimeTypes.APPLICATION_M3U8 else null)

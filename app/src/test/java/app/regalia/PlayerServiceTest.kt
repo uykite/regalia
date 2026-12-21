@@ -6,8 +6,10 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
@@ -60,10 +62,24 @@ class PlayerServiceTest {
         val song = Track("yt:abcdefghijk","Track","Artist","https://www.youtube.com/watch?v=abcdefghijk")
         val initial = song.item().queueTag!!
         initial.streamUrl = "https://r1.googlevideo.com/videoplayback?itag=140"
-        val retry1 = song.item(recovery = true, failedUrl = initial.streamUrl, attempts = 1, failedUrls = listOfNotNull(initial.streamUrl)).queueTag!!
-        val retry2 = song.item(recovery = true, failedUrl = "https://r2.googlevideo.com/videoplayback?itag=251", attempts = MAX_YT_RECOVERIES, failedUrls = listOfNotNull(initial.streamUrl)).queueTag!!
+        initial.streamClient = "TVHTML5_SAMSUNG_AUTH"
+        val retry1 = song.item(
+            recovery = true, failedUrl = initial.streamUrl, attempts = 1,
+            failedUrls = listOfNotNull(initial.streamUrl),
+            failedClients = listOfNotNull(initial.streamClient)
+        ).queueTag!!
+        val retry2 = song.item(
+            recovery = true, failedUrl = "https://r2.googlevideo.com/videoplayback?itag=251",
+            attempts = MAX_YT_RECOVERIES,
+            failedUrls = listOfNotNull(initial.streamUrl),
+            failedClients = listOf("TVHTML5_SAMSUNG_AUTH", "WEB_SAFARI_AUTH")
+        ).queueTag!!
         assertEquals(initial.streamUrl, retry1.streamUrl)
+        assertEquals(listOf("TVHTML5_SAMSUNG_AUTH"), retry1.failedClients)
+        assertEquals(listOf("TVHTML5_SAMSUNG_AUTH", "WEB_SAFARI_AUTH"), retry2.failedClients)
         assertNull(song.item().queueTag!!.streamUrl)
+        assertTrue(song.item().queueTag!!.failedClients.isEmpty())
+        assertEquals(3, MAX_YT_RECOVERIES)
         for (code in listOf(
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
@@ -76,9 +92,79 @@ class PlayerServiceTest {
         }
         assertFalse(initial.canRecover(PlaybackException.ERROR_CODE_DECODING_FAILED))
         val sc = song.copy(id="sc:1").item().queueTag!!
-        assertFalse(sc.canRecover(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
-        assertFalse(sc.canRecover(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
-        assertFalse(song.copy(id="sc:1").item(recovery = true).queueTag!!.canRecover(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
+        assertTrue(sc.canRecover(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT))
+        assertTrue(sc.canRecover(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED))
+        assertTrue(song.copy(id="sc:1").item(recovery = true).queueTag!!.canRecover(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
+        assertFalse(song.copy(id="sc:1").item(recovery = true, attempts = 2).queueTag!!.canRecover(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
+        val scOnYt = song.copy(id="sc:1").item(recovery = true, attempts = 2, failedUrl = initial.streamUrl).queueTag!!
+        assertTrue(scOnYt.canRecover(PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS))
+    }
+
+    @Test fun streamLoadPolicyAllowsOneReadRetryAndFastFailsTlsOpenTimeout() {
+        val spec = DataSpec(Uri.parse("https://r1.googlevideo.com/videoplayback"))
+        val policy = StreamLoadPolicy()
+        val readErr = HttpDataSource.HttpDataSourceException(
+            spec, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            HttpDataSource.HttpDataSourceException.TYPE_READ
+        )
+        assertTrue(policy.getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo(
+            LoadEventInfo(1L, spec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), readErr, 1)) >= 0L)
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo(
+            LoadEventInfo(1L, spec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), readErr, 2)))
+        val tlsCause = javax.net.ssl.SSLHandshakeException("Read timed out").apply {
+            initCause(java.net.SocketTimeoutException("Read timed out"))
+        }
+        val openTls = HttpDataSource.HttpDataSourceException(
+            java.io.IOException(tlsCause), spec, PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            HttpDataSource.HttpDataSourceException.TYPE_OPEN
+        )
+        assertEquals(C.TIME_UNSET, policy.getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo(
+            LoadEventInfo(1L, spec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), openTls, 1)))
+    }
+
+    @Test fun chunkedGoogleVideoDataSourceSplitsUnboundedRequestsIntoRanges() {
+        val payload = ByteArray(25) { it.toByte() }
+        val openedRanges = mutableListOf<Pair<Long, Long>>()
+        val fakeUpstream = object : DataSource {
+            private var pos = 0L
+            private var end = 0L
+            private var headers: Map<String, List<String>> = emptyMap()
+            private var activeUri: Uri? = null
+            override fun addTransferListener(transferListener: TransferListener) = Unit
+            override fun open(dataSpec: DataSpec): Long {
+                activeUri = dataSpec.uri
+                pos = dataSpec.position
+                val reqLen = if (dataSpec.length == C.LENGTH_UNSET.toLong()) payload.size - pos else dataSpec.length
+                end = minOf(payload.size.toLong(), pos + reqLen)
+                openedRanges += pos to (end - pos)
+                val lastByte = (end - 1).coerceAtLeast(pos)
+                headers = mapOf("Content-Range" to listOf("bytes $pos-$lastByte/${payload.size}"))
+                return (end - pos).coerceAtLeast(0L)
+            }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                if (pos >= end) return C.RESULT_END_OF_INPUT
+                val n = minOf(length.toLong(), end - pos).toInt()
+                payload.copyInto(buffer, offset, pos.toInt(), pos.toInt() + n)
+                pos += n
+                return n
+            }
+            override fun getUri(): Uri? = activeUri
+            override fun getResponseHeaders(): Map<String, List<String>> = headers
+            override fun close() = Unit
+        }
+        val chunked = ChunkedGoogleVideoDataSource(fakeUpstream, chunkSize = 10L)
+        val spec = DataSpec(Uri.parse("https://rr1.googlevideo.com/videoplayback?itag=140"))
+        assertEquals(25L, chunked.open(spec))
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(7)
+        while (true) {
+            val n = chunked.read(buf, 0, buf.size)
+            if (n == C.RESULT_END_OF_INPUT) break
+            out.write(buf, 0, n)
+        }
+        chunked.close()
+        assertArrayEquals(payload, out.toByteArray())
+        assertEquals(listOf(0L to 10L, 10L to 10L, 20L to 5L), openedRanges)
     }
 
     @Test fun youtubePlaybackSeparatesPartialFormatsAndKeepsDownloadKeys() {
@@ -119,6 +205,40 @@ class PlayerServiceTest {
         assertTrue(retryDelay("r1.googlevideo.com", 503) >= 0L)
         assertTrue(retryDelay("cdn.soundcloud.com", 403) >= 0L)
         assertTrue(retryDelay("notgooglevideo.com", 404) >= 0L)
+    }
+
+    @Test fun googlevideoFatalErrorsDisableHlsTrackFallback() {
+        val policy = StreamLoadPolicy()
+        val fallbackOptions = LoadErrorHandlingPolicy.FallbackOptions(1, 0, 4, 0)
+        fun selectionFor(host: String, error: java.io.IOException): LoadErrorHandlingPolicy.FallbackSelection? {
+            val spec = DataSpec(Uri.parse("https://$host/videoplayback"))
+            return policy.getFallbackSelectionFor(
+                fallbackOptions,
+                LoadErrorHandlingPolicy.LoadErrorInfo(
+                    LoadEventInfo(1L, spec, 0L), MediaLoadData(C.DATA_TYPE_MEDIA), error, 1
+                )
+            )
+        }
+        fun httpError(host: String, status: Int) = HttpDataSource.InvalidResponseCodeException(
+            status, "error", null, emptyMap(), DataSpec(Uri.parse("https://$host/videoplayback")), byteArrayOf()
+        )
+        for (status in listOf(403, 404, 410)) {
+            assertNull(selectionFor("r1.googlevideo.com", httpError("r1.googlevideo.com", status)))
+        }
+        val openTimeout = HttpDataSource.HttpDataSourceException(
+            DataSpec(Uri.parse("https://r1.googlevideo.com/videoplayback")),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            HttpDataSource.HttpDataSourceException.TYPE_OPEN
+        )
+        val openFailed = HttpDataSource.HttpDataSourceException(
+            DataSpec(Uri.parse("https://r1.googlevideo.com/videoplayback")),
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            HttpDataSource.HttpDataSourceException.TYPE_OPEN
+        )
+        assertNull(selectionFor("r1.googlevideo.com", openTimeout))
+        assertNull(selectionFor("r1.googlevideo.com", openFailed))
+        assertNotNull(selectionFor("r1.googlevideo.com", httpError("r1.googlevideo.com", 503)))
+        assertNotNull(selectionFor("cdn.soundcloud.com", httpError("cdn.soundcloud.com", 403)))
     }
 
     @Test fun sessionQueueAndSleep() {

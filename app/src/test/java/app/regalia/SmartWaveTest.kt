@@ -366,4 +366,154 @@ class SmartWaveTest {
         assertEquals(10, mix.size)
         assertTrue(mix.all { it.id.startsWith("sc:c") })
     }
+
+    @Test
+    fun seedsRotateAwayFromUsedAndBoostSessionPositiveTracks() {
+        val likes = (1..10).map { i -> scTrack("l$i", "Like $i", "Artist $i") }
+        val sessionTrack = scTrack("sess1", "Loved Now", "Session Artist")
+        val used = likes.take(5).map { it.id }.toSet()
+        val seeds = SmartWaveEngine.selectSeeds(
+            likes = likes,
+            recent = emptyList(),
+            frequent = emptyList(),
+            feedback = emptyList(),
+            config = WaveConfig(),
+            features = emptyMap(),
+            count = 5,
+            usedSeedIds = used,
+            sessionSeeds = listOf(sessionTrack),
+            rng = Random(42)
+        )
+        val ids = seeds.map { it.first.id }
+        assertTrue("Session positive seed should be included", sessionTrack.id in ids)
+        val freshCount = ids.count { it !in used }
+        assertTrue("Expected at least 4 fresh seeds, got $freshCount ($ids)", freshCount >= 4)
+    }
+
+    @Test
+    fun recencyCooldownAndSessionSkipSteeringSuppressRepeatedAndSkippedArtists() {
+        val now = 1_700_000_000_000L
+        val recentTrack = scTrack("r1", "Played Just Now", "Artist A")
+        val skippedArtistTrack = scTrack("s1", "Other Track", "Skipped Artist")
+        val freshTrack = scTrack("f1", "Fresh Gem", "Fresh Artist")
+        val profile = SmartWaveEngine.buildTasteProfile(
+            likes = emptyList(),
+            recent = emptyList(),
+            frequent = emptyList(),
+            feedback = emptyList(),
+            features = emptyMap(),
+            nowMs = now,
+            recentPlayedAt = mapOf(canonicalTrackKey(recentTrack) to (now - 30 * 60_000L)),
+            sessionSkippedArtists = mapOf("skipped artist" to 2)
+        )
+        val picks = SmartWaveEngine.rankAndSample(
+            candidates = listOf(
+                WaveCandidate(recentTrack, seedWeight = 2.0),
+                WaveCandidate(skippedArtistTrack, seedWeight = 2.0),
+                WaveCandidate(freshTrack, seedWeight = 1.0)
+            ),
+            profile = profile,
+            config = WaveConfig(),
+            features = emptyMap(),
+            alreadyPlayedKeys = emptySet(),
+            count = 3,
+            rng = Random(7),
+            nowMs = now
+        )
+        assertEquals(freshTrack.id, picks.first().track.id)
+    }
+
+    @Test
+    fun defaultWaveCapsArtistRepetitionPerBatch() {
+        val spam = (1..6).map { i -> WaveCandidate(scTrack("spam$i", "Spam $i", "Spam Artist"), seedWeight = 4.0) }
+        val others = (1..10).map { i -> WaveCandidate(scTrack("ok$i", "Ok $i", "Artist $i"), seedWeight = 1.5) }
+        val profile = SmartWaveEngine.buildTasteProfile(emptyList(), emptyList(), emptyList(), emptyList(), emptyMap())
+        val picks = SmartWaveEngine.rankAndSample(
+            candidates = spam + others,
+            profile = profile,
+            config = WaveConfig(character = WaveCharacter.DEFAULT),
+            features = emptyMap(),
+            alreadyPlayedKeys = emptySet(),
+            count = 10,
+            rng = Random(13)
+        )
+        val spamCount = picks.count { it.track.artist == "Spam Artist" }
+        assertTrue("Expected at most 2 tracks from same artist in 10-track default wave, got $spamCount", spamCount <= 2)
+    }
+
+    @Test
+    fun buildAuraPaletteStaysFaithfulToCoverColorsIncludingYellowAndMonochrome() {
+        val darkInk = androidx.compose.ui.graphics.Color(0xFF121212)
+        val lightInk = androidx.compose.ui.graphics.Color(0xFFF6F6F8)
+
+        fun hueOf(c: androidx.compose.ui.graphics.Color): Float {
+            val hsl = FloatArray(3)
+            androidx.core.graphics.ColorUtils.RGBToHSL((c.red * 255).toInt(), (c.green * 255).toInt(), (c.blue * 255).toInt(), hsl)
+            return hsl[0]
+        }
+
+        val red = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(floatArrayOf(8f, 0.82f, 0.50f) to 100),
+            seed = "red-track",
+            ink = darkInk,
+            mood = null
+        )
+        val blue = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(floatArrayOf(220f, 0.82f, 0.50f) to 100),
+            seed = "blue-track",
+            ink = darkInk,
+            mood = null
+        )
+        assertTrue("Red cover should dominate red channel", red.primary.red > red.primary.blue)
+        assertTrue("Blue cover should dominate blue channel", blue.primary.blue > blue.primary.red)
+        assertTrue("Background should follow cover warmth", red.bgMid.red > blue.bgMid.red)
+        assertTrue("Background should follow cover coolness", blue.bgMid.blue > red.bgMid.blue)
+
+        // Yellow cover must stay warm yellow/amber (never teleported to green!)
+        val yellow = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(floatArrayOf(54f, 0.80f, 0.52f) to 100),
+            seed = "yellow-track",
+            ink = darkInk,
+            mood = null
+        )
+        val yellowHue = hueOf(yellow.primary)
+        val yellowBgHue = hueOf(yellow.bgTop)
+        assertTrue("Yellow primary should stay warm yellow/amber (got $yellowHue)", yellowHue in 35f..70f)
+        assertTrue("Yellow bgTop should stay warm amber (got $yellowBgHue)", yellowBgHue in 30f..72f)
+
+        // Pure monochrome cover must stay neutral gray/silver, NOT random rainbow hues
+        val mono = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(floatArrayOf(0f, 0.0f, 0.45f) to 100),
+            seed = "mono-track",
+            ink = darkInk,
+            mood = null
+        )
+        val monoSpread = maxOf(mono.primary.red, mono.primary.green, mono.primary.blue) -
+            minOf(mono.primary.red, mono.primary.green, mono.primary.blue)
+        assertTrue("Monochrome cover should stay neutral, spread=$monoSpread", monoSpread < 0.08f)
+
+        // 95% gray + 5% stray bright sticker must stay neutral (area-first weighting)
+        val mostlyGray = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(
+                floatArrayOf(0f, 0.0f, 0.30f) to 950,
+                floatArrayOf(320f, 0.95f, 0.55f) to 50
+            ),
+            seed = "mostly-gray",
+            ink = darkInk,
+            mood = null
+        )
+        val graySpread = maxOf(mostlyGray.primary.red, mostlyGray.primary.green, mostlyGray.primary.blue) -
+            minOf(mostlyGray.primary.red, mostlyGray.primary.green, mostlyGray.primary.blue)
+        assertTrue("95% gray cover should stay neutral, spread=$graySpread", graySpread < 0.08f)
+
+        // Light theme should stay light and readable
+        val light = app.regalia.ui.buildAuraPalette(
+            swatches = listOf(floatArrayOf(220f, 0.80f, 0.50f) to 100),
+            seed = "light-track",
+            ink = lightInk,
+            mood = null
+        )
+        val lightLum = (light.bgTop.red + light.bgTop.green + light.bgTop.blue) / 3f
+        assertTrue("Light theme aura bg should remain bright (got $lightLum)", lightLum > 0.70f)
+    }
 }

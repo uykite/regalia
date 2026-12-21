@@ -27,6 +27,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,15 +94,19 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -110,6 +115,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -118,16 +124,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.palette.graphics.Palette
 import app.regalia.R
 import app.regalia.domain.Track
 import app.regalia.domain.TrackMood
 import app.regalia.domain.WaveCharacter
 import app.regalia.domain.WaveConfig
 import app.regalia.domain.WaveReason
+import coil.imageLoader
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -275,6 +289,218 @@ private fun DrawScope.drawFallbackAura(
     }
 }
 
+internal data class AuraPalette(
+    val primary: Color,
+    val secondary: Color,
+    val accent: Color,
+    val bgTop: Color,
+    val bgMid: Color,
+    val bgBottom: Color
+)
+
+internal data class AuraVisuals(
+    val palette: AuraPalette,
+    val coverArt: ImageBitmap? = null,
+    val coverKey: String = ""
+)
+
+private fun hueDistance(a: Float, b: Float): Float {
+    val d = abs(((a - b) % 360f + 360f) % 360f)
+    return min(d, 360f - d)
+}
+
+internal fun cropCoverForPalette(bitmap: android.graphics.Bitmap): android.graphics.Bitmap {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 4 || h <= 4) return bitmap
+    val side = minOf(w, h)
+    val baseX = (w - side) / 2
+    val baseY = (h - side) / 2
+    val inset = if (side >= 32) (side * 0.08f).roundToInt() else 0
+    val cropSide = (side - inset * 2).coerceAtLeast(1)
+    return runCatching {
+        android.graphics.Bitmap.createBitmap(bitmap, baseX + inset, baseY + inset, cropSide, cropSide)
+    }.getOrDefault(bitmap)
+}
+
+internal fun buildAuraPalette(
+    swatches: List<Pair<FloatArray, Int>>,
+    seed: String,
+    ink: Color,
+    mood: TrackMood?
+): AuraPalette {
+    val isLight = ink.luminance() > 0.5f
+    val totalPop = swatches.sumOf { it.second.coerceAtLeast(0) }.coerceAtLeast(1)
+    val coloredSwatches = swatches.filter { (hsl, pop) ->
+        pop > 0 && hsl[1] >= 0.14f && hsl[2] in 0.06f..0.94f
+    }
+    val coloredShare = coloredSwatches.sumOf { it.second.coerceAtLeast(0) }.toFloat() / totalPop
+    val avgLum = if (swatches.isNotEmpty()) {
+        swatches.sumOf { (hsl, pop) -> hsl[2].toDouble() * pop.coerceAtLeast(0) }.toFloat() / totalPop
+    } else if (isLight) 0.85f else 0.18f
+
+    var primary: Color
+    var secondary: Color
+    var accent: Color
+    var bgTop: Color
+    var bgMid: Color
+    var bgBottom: Color
+
+    if (swatches.isEmpty() || coloredShare < 0.12f) {
+        // True monochrome / B&W / near-gray cover: keep it faithful neutral charcoal/silver.
+        val dominant = swatches.maxByOrNull { it.second }?.first
+        val neutralHue = if (dominant != null && dominant[1] >= 0.04f) {
+            ((dominant[0] % 360f) + 360f) % 360f
+        } else 220f
+        val neutralSat = if (dominant != null && dominant[1] >= 0.04f) {
+            dominant[1].coerceAtMost(0.09f)
+        } else 0.03f
+        val brightnessShift = ((avgLum - 0.35f) * 0.10f).coerceIn(-0.04f, 0.07f)
+        if (isLight) {
+            primary = Color.hsl(neutralHue, neutralSat, 0.36f)
+            secondary = Color.hsl(neutralHue, neutralSat, 0.52f)
+            accent = Color.hsl(neutralHue, neutralSat, 0.28f)
+            bgTop = lerp(ink, Color.hsl(neutralHue, neutralSat, (0.86f + brightnessShift * 0.4f).coerceIn(0.80f, 0.94f)), 0.72f)
+            bgMid = lerp(ink, Color.hsl(neutralHue, neutralSat, (0.82f + brightnessShift * 0.4f).coerceIn(0.76f, 0.92f)), 0.76f)
+            bgBottom = lerp(ink, Color.hsl(neutralHue, neutralSat, 0.88f), 0.70f)
+        } else {
+            primary = Color.hsl(neutralHue, neutralSat, (0.64f + brightnessShift).coerceIn(0.54f, 0.76f))
+            secondary = Color.hsl(neutralHue, neutralSat, (0.48f + brightnessShift).coerceIn(0.38f, 0.62f))
+            accent = Color.hsl(neutralHue, neutralSat, (0.76f + brightnessShift * 0.5f).coerceIn(0.66f, 0.86f))
+            bgTop = lerp(ink, Color.hsl(neutralHue, neutralSat, (0.14f + brightnessShift * 0.6f).coerceIn(0.08f, 0.21f)), 0.88f)
+            bgMid = lerp(ink, Color.hsl(neutralHue, neutralSat, (0.17f + brightnessShift * 0.6f).coerceIn(0.10f, 0.24f)), 0.90f)
+            bgBottom = lerp(ink, Color.hsl(neutralHue, neutralSat, (0.09f + brightnessShift * 0.3f).coerceIn(0.05f, 0.14f)), 0.90f)
+        }
+    } else {
+        // Area-first weighting so tiny accent stickers never hijack the cover's dominant color.
+        val ranked = coloredSwatches.sortedByDescending { (hsl, pop) ->
+            pop * (0.65f + hsl[1] * 0.55f)
+        }
+        val topEntry = ranked.first()
+        val first = topEntry.first
+        val dominantHue = ((first[0] % 360f) + 360f) % 360f
+        val dominantSat = first[1].coerceIn(0.22f, 0.80f)
+        val topPop = topEntry.second.coerceAtLeast(1)
+
+        val partner = ranked.drop(1).firstOrNull { (hsl, pop) ->
+            hueDistance(hsl[0], dominantHue) >= 18f && pop >= topPop * 0.08f
+        }?.first
+
+        val secondaryHue: Float
+        val secondarySat: Float
+        val secondaryLightOffset: Float
+        if (partner != null) {
+            secondaryHue = ((partner[0] % 360f) + 360f) % 360f
+            secondarySat = partner[1].coerceIn(0.20f, 0.78f)
+            secondaryLightOffset = 0f
+        } else {
+            // Stay in the same hue family when the artwork is monochromatic colored.
+            secondaryHue = (dominantHue + 10f) % 360f
+            secondarySat = (dominantSat * 0.88f).coerceIn(0.20f, 0.75f)
+            secondaryLightOffset = -0.06f
+        }
+
+        val primaryLight = when {
+            dominantHue in 40f..75f -> first[2].coerceIn(0.50f, 0.64f)
+            else -> first[2].coerceIn(0.44f, 0.62f)
+        }
+        val secondaryLight = (primaryLight - 0.04f + secondaryLightOffset).coerceIn(0.36f, 0.60f)
+        primary = Color.hsl(dominantHue, dominantSat, primaryLight)
+        secondary = Color.hsl(secondaryHue, secondarySat, secondaryLight)
+        accent = Color.hsl(dominantHue, (dominantSat * 0.92f).coerceIn(0.24f, 0.82f), (primaryLight + 0.14f).coerceIn(0.58f, 0.78f))
+
+        val bgSat1 = if (dominantHue in 40f..78f) {
+            (dominantSat * 0.62f).coerceIn(0.18f, 0.52f)
+        } else {
+            (dominantSat * 0.68f).coerceIn(0.18f, 0.56f)
+        }
+        val bgSat2 = (secondarySat * 0.62f).coerceIn(0.16f, 0.50f)
+
+        if (isLight) {
+            val lBase = (0.85f + (avgLum - 0.5f) * 0.08f).coerceIn(0.80f, 0.92f)
+            val tintTop = Color.hsl(dominantHue, (bgSat1 * 0.85f).coerceIn(0.12f, 0.44f), lBase)
+            val tintSec = Color.hsl(secondaryHue, (bgSat2 * 0.85f).coerceIn(0.12f, 0.42f), (lBase - 0.02f).coerceIn(0.78f, 0.90f))
+            bgTop = lerp(ink, tintTop, 0.56f)
+            bgMid = lerp(ink, lerp(tintTop, tintSec, 0.30f), 0.60f)
+            bgBottom = lerp(ink, tintSec, 0.48f)
+        } else {
+            val lTop = (0.14f + (avgLum - 0.35f) * 0.06f).coerceIn(0.11f, 0.19f)
+            val lMid = (0.17f + (avgLum - 0.35f) * 0.06f).coerceIn(0.13f, 0.21f)
+            val tintTop = Color.hsl(dominantHue, bgSat1, lTop)
+            val tintMid = Color.hsl(dominantHue, bgSat1, lMid)
+            val tintSec = Color.hsl(secondaryHue, bgSat2, lMid)
+            bgTop = lerp(ink, tintTop, 0.88f)
+            bgMid = lerp(ink, lerp(tintMid, tintSec, 0.30f), 0.90f)
+            bgBottom = lerp(ink, lerp(Color.hsl(dominantHue, bgSat1 * 0.85f, 0.09f), Color.hsl(secondaryHue, bgSat2 * 0.8f, 0.08f), 0.35f), 0.90f)
+        }
+    }
+
+    if (mood != null) {
+        val moodTint = moodAccent(mood)
+        primary = lerp(primary, moodTint, 0.12f)
+        secondary = lerp(secondary, moodTint, 0.10f)
+        accent = lerp(accent, moodTint, 0.12f)
+        val moodBg = if (isLight) lerp(Color.White, moodTint, 0.22f) else lerp(Color.Black, moodTint, 0.24f)
+        bgTop = lerp(bgTop, moodBg, 0.06f)
+        bgMid = lerp(bgMid, moodBg, 0.06f)
+    }
+
+    return AuraPalette(
+        primary = primary,
+        secondary = secondary,
+        accent = accent,
+        bgTop = bgTop,
+        bgMid = bgMid,
+        bgBottom = bgBottom
+    )
+}
+
+@Composable
+internal fun rememberAuraVisuals(song: Track?, mood: TrackMood?): AuraVisuals {
+    val context = LocalContext.current
+    val ink = Ink
+    val state = remember {
+        mutableStateOf(AuraVisuals(buildAuraPalette(emptyList(), song?.id.orEmpty(), ink, mood)))
+    }
+    LaunchedEffect(song?.id, song?.art, mood, ink) {
+        val link = song?.art?.takeIf { it.isNotBlank() }
+        if (link == null) {
+            state.value = AuraVisuals(buildAuraPalette(emptyList(), song?.id.orEmpty(), ink, mood))
+            return@LaunchedEffect
+        }
+        val bitmap = context.imageLoader.execute(
+            ImageRequest.Builder(context).data(link).size(160).allowHardware(false).build()
+        ).drawable?.toBitmap()
+        if (bitmap == null) {
+            // Keep previous visuals instead of flashing a random color on transient image failure.
+            if (state.value.coverKey.isEmpty()) {
+                state.value = AuraVisuals(buildAuraPalette(emptyList(), song.id, ink, mood))
+            }
+            return@LaunchedEffect
+        }
+        state.value = withContext(Dispatchers.Default) {
+            val cropped = cropCoverForPalette(bitmap)
+            val palette = Palette.from(cropped).maximumColorCount(24).clearFilters().generate()
+            val swatches = palette.swatches.map { it.hsl.clone() to it.population }
+            val coverImg = if (Build.VERSION.SDK_INT >= 31) {
+                cropped.asImageBitmap()
+            } else {
+                soften(cropped, 48)
+            }
+            AuraVisuals(
+                palette = buildAuraPalette(swatches, song.id, ink, mood),
+                coverArt = coverImg,
+                coverKey = link
+            )
+        }
+    }
+    return state.value
+}
+
+@Composable
+internal fun rememberAuraPalette(song: Track?, mood: TrackMood?): AuraPalette =
+    rememberAuraVisuals(song, mood).palette
+
 @Composable
 internal fun WaveAuraBackdrop(
     song: Track?,
@@ -283,19 +509,27 @@ internal fun WaveAuraBackdrop(
     pulseTime: Long,
     pulsePositive: Boolean,
     modifier: Modifier = Modifier,
-    centerYFraction: Float = 0.40f
+    centerYFraction: Float = 0.40f,
+    palette: AuraPalette? = null,
+    coverArt: ImageBitmap? = null,
+    showCoverBackdrop: Boolean = true
 ) {
     val context = LocalContext.current
     val style = look
-    val pair = deckColors(song)
-    val moodTint = mood?.let(::moodAccent)
-    val targetPrimary = if (moodTint != null) lerp(pair.edge, moodTint, 0.52f) else pair.edge
-    val targetSecondary = if (moodTint != null) lerp(pair.opposite, moodTint, 0.30f) else pair.opposite
-    val targetAccent = lerp(Lilac, Color.White, 0.25f)
+    val visuals = if (palette == null || (showCoverBackdrop && coverArt == null && !song?.art.isNullOrBlank())) {
+        rememberAuraVisuals(song, mood)
+    } else null
+    val resolved = palette ?: visuals?.palette ?: buildAuraPalette(emptyList(), song?.id.orEmpty(), Ink, mood)
+    val resolvedCover = if (showCoverBackdrop) coverArt ?: visuals?.coverArt else null
+    val isLight = Ink.luminance() > 0.5f
+    val animSpec = tween<Color>(if (style.motion) 920 else 0, easing = FastOutSlowInEasing)
 
-    val primary by animateColorAsState(targetPrimary, tween(if (style.motion) 720 else 0), label = "wavePrimary")
-    val secondary by animateColorAsState(targetSecondary, tween(if (style.motion) 860 else 0), label = "waveSecondary")
-    val accent by animateColorAsState(targetAccent, tween(if (style.motion) 620 else 0), label = "waveAccent")
+    val primary by animateColorAsState(resolved.primary, animSpec, label = "wavePrimary")
+    val secondary by animateColorAsState(resolved.secondary, animSpec, label = "waveSecondary")
+    val accent by animateColorAsState(resolved.accent, animSpec, label = "waveAccent")
+    val bgTop by animateColorAsState(resolved.bgTop, animSpec, label = "waveBgTop")
+    val bgMid by animateColorAsState(resolved.bgMid, animSpec, label = "waveBgMid")
+    val bgBottom by animateColorAsState(resolved.bgBottom, animSpec, label = "waveBgBottom")
 
     val samples by vm.wave.collectAsStateWithLifecycle()
     val position = vm.player.position.collectAsStateWithLifecycle()
@@ -339,41 +573,100 @@ internal fun WaveAuraBackdrop(
         } else null
     }
 
-    Canvas(modifier.background(Ink)) {
-        val w = size.width
-        val h = size.height
-        val origin = Offset(w * 0.5f, h * centerYFraction)
-        val scale = minOf(w, h) * 0.44f
-        val native = drawContext.canvas.nativeCanvas
+    Box(modifier) {
+        // Base color-matched gradient
+        Box(
+            Modifier.matchParentSize().drawBehind {
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        0f to bgTop,
+                        0.48f to bgMid,
+                        1f to bgBottom
+                    )
+                )
+            }
+        )
+        // Blurred ambient cover backdrop so the background genuinely mirrors the artwork
+        if (showCoverBackdrop) {
+            Crossfade(
+                targetState = resolvedCover,
+                animationSpec = tween(if (style.motion) 700 else 0, easing = FastOutSlowInEasing),
+                modifier = Modifier.matchParentSize(),
+                label = "waveCoverBackdrop"
+            ) { img ->
+                if (img != null) {
+                    val coverModifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = 1.28f
+                            scaleY = 1.28f
+                        }
+                        .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(68.dp) else Modifier)
+                        .alpha(if (isLight) 0.24f else 0.36f)
+                    Image(
+                        bitmap = img,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = coverModifier
+                    )
+                }
+            }
+            // Subtle contrast scrim over the blurred artwork
+            Box(
+                Modifier.matchParentSize().background(
+                    Brush.verticalGradient(
+                        0f to bgTop.copy(if (isLight) 0.45f else 0.34f),
+                        0.45f to Color.Transparent,
+                        1f to bgBottom.copy(if (isLight) 0.62f else 0.56f)
+                    )
+                )
+            )
+        }
+        // Reactive aurora rings overlay
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width
+            val h = size.height
+            val origin = Offset(w * 0.5f, h * centerYFraction)
+            val scale = minOf(w, h) * 0.44f
+            val native = drawContext.canvas.nativeCanvas
 
-        if (Build.VERSION.SDK_INT >= 33 && shader != null && native.isHardwareAccelerated) {
-            shader.draw(
-                canvas = native,
-                width = w,
-                height = h,
-                center = origin,
-                scale = scale,
-                primary = primary,
-                secondary = secondary,
-                accent = accent,
-                phase = phase.value,
-                energy = smoothEnergy,
-                playing = smoothPlayback > 0.05f,
-                pulseAmount = pulse.value,
-                pulsePositive = pulsePositive
+            drawRect(
+                brush = Brush.radialGradient(
+                    listOf(primary.copy(0.20f), secondary.copy(0.11f), Color.Transparent),
+                    center = origin,
+                    radius = maxOf(w, h) * 0.78f
+                )
             )
-        } else {
-            drawFallbackAura(
-                origin = origin,
-                baseRadius = scale,
-                primary = primary,
-                secondary = secondary,
-                accent = accent,
-                time = phase.value,
-                energy = smoothEnergy,
-                pulseAmount = pulse.value,
-                pulsePositive = pulsePositive
-            )
+
+            if (Build.VERSION.SDK_INT >= 33 && shader != null && native.isHardwareAccelerated) {
+                shader.draw(
+                    canvas = native,
+                    width = w,
+                    height = h,
+                    center = origin,
+                    scale = scale,
+                    primary = primary,
+                    secondary = secondary,
+                    accent = accent,
+                    phase = phase.value,
+                    energy = smoothEnergy,
+                    playing = smoothPlayback > 0.05f,
+                    pulseAmount = pulse.value,
+                    pulsePositive = pulsePositive
+                )
+            } else {
+                drawFallbackAura(
+                    origin = origin,
+                    baseRadius = scale,
+                    primary = primary,
+                    secondary = secondary,
+                    accent = accent,
+                    time = phase.value,
+                    energy = smoothEnergy,
+                    pulseAmount = pulse.value,
+                    pulsePositive = pulsePositive
+                )
+            }
         }
     }
 }
@@ -512,8 +805,14 @@ internal fun MyWaveScreen() {
     val currentReason = song?.let { waveState.reasons[it.id] }
     val hasActiveFilter = waveState.config.character != WaveCharacter.DEFAULT ||
         waveState.config.mood != null || waveState.config.hideLiked
+    val auraVisuals = rememberAuraVisuals(song, waveState.config.mood)
+    val auraPalette = auraVisuals.palette
+    val auraAnim = tween<Color>(if (style.motion) 920 else 0, easing = FastOutSlowInEasing)
+    val scrimTop by animateColorAsState(auraPalette.bgTop, auraAnim, label = "auraScrimTop")
+    val scrimBottom by animateColorAsState(auraPalette.bgBottom, auraAnim, label = "auraScrimBottom")
+    val auraAccent by animateColorAsState(auraPalette.accent, auraAnim, label = "auraUiAccent")
 
-    Box(Modifier.fillMaxSize().background(Ink)) {
+    Box(Modifier.fillMaxSize().background(scrimBottom)) {
         WaveAuraBackdrop(
             song = song,
             playing = waveActive && now.playing,
@@ -521,16 +820,19 @@ internal fun MyWaveScreen() {
             pulseTime = waveState.pulseTime,
             pulsePositive = waveState.pulsePositive,
             modifier = Modifier.fillMaxSize(),
-            centerYFraction = 0.37f
+            centerYFraction = 0.37f,
+            palette = auraPalette,
+            coverArt = auraVisuals.coverArt,
+            showCoverBackdrop = true
         )
         // Soft readability scrim at bottom & top
         Box(
             Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0f to Ink.copy(0.45f),
-                    0.22f to Color.Transparent,
+                    0f to scrimTop.copy(0.42f),
+                    0.24f to Color.Transparent,
                     0.62f to Color.Transparent,
-                    0.96f to Ink.copy(0.86f)
+                    0.96f to scrimBottom.copy(0.84f)
                 )
             )
         )
@@ -634,7 +936,7 @@ internal fun MyWaveScreen() {
                                 .border(
                                     1.5.dp,
                                     Brush.linearGradient(
-                                        listOf(Color.White.copy(0.38f), Color.White.copy(0.08f), Lilac.copy(0.35f))
+                                        listOf(Color.White.copy(0.38f), Color.White.copy(0.08f), auraAccent.copy(0.45f))
                                     ),
                                     shape
                                 )
@@ -717,7 +1019,7 @@ internal fun MyWaveScreen() {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = Lilac)
+                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = auraAccent)
                             Label(
                                 waveReasonText(currentReason),
                                 12,
@@ -737,7 +1039,16 @@ internal fun MyWaveScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Crossfade(song?.title.orEmpty(), label = "waveTitle") { t ->
+                            Crossfade(
+                                song?.title.orEmpty(),
+                                modifier = if (song != null) {
+                                    Modifier.clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClickLabel = stringResource(R.string.open_track_on_artist)) {
+                                            nav.openArtist(song, song)
+                                        }.padding(horizontal = 2.dp, vertical = 1.dp)
+                                } else Modifier,
+                                label = "waveTitle"
+                            ) { t ->
                                 Text(
                                     t.ifBlank { stringResource(R.string.my_wave) },
                                     color = White,
@@ -754,7 +1065,14 @@ internal fun MyWaveScreen() {
                                 15,
                                 White.copy(0.72f),
                                 FontWeight.Medium,
-                                modifier = Modifier.padding(top = 3.dp)
+                                modifier = Modifier.padding(top = 3.dp).then(
+                                    if (song != null) {
+                                        Modifier.clip(RoundedCornerShape(8.dp))
+                                            .clickable(onClickLabel = stringResource(R.string.open_artist)) {
+                                                nav.openArtist(song, null)
+                                            }.padding(horizontal = 2.dp, vertical = 1.dp)
+                                    } else Modifier
+                                )
                             )
                         }
                         if (song != null) {
@@ -873,7 +1191,7 @@ internal fun MyWaveScreen() {
                     // Bottom frosted action bar
                     Row(
                         Modifier
-                            .frost(28.dp, base = lerp(Ink, Panel, 0.72f))
+                            .frost(28.dp, base = lerp(scrimBottom, Panel, 0.54f))
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)

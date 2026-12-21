@@ -25,7 +25,7 @@ data class Recording(val track: Track,val speed: Float=1f,val acoustic: Boolean=
     fun matchesSource(song: Track): Boolean {
         if(!acoustic) return speed==1f && (
             matches(song,listOf(track)).isNotEmpty() ||
-                (!song.sc && !track.sc && looseYoutubeMatches(song,listOf(track)).isNotEmpty())
+                (!track.sc && looseYoutubeMatches(song,listOf(track)).isNotEmpty())
         )
         if(speed !in .85f..1.16f || !mayCompareAudio(song,track)) return false
         return kotlin.math.abs(track.duration/speed.toDouble()-song.duration)<song.duration*.005
@@ -35,6 +35,8 @@ data class Recording(val track: Track,val speed: Float=1f,val acoustic: Boolean=
 @Entity(tableName = "streams")
 data class Address(@PrimaryKey val id: String, val url: String, val hls: Boolean, val resolved: Long,
                    val alternate: Boolean = false, val recording: String? = null) {
+    @Ignore var client: String? = null
+    fun withClient(name: String?): Address = apply { client = name }
     fun details(): Recording? = recording?.let { runCatching { json.decodeFromString<Recording>(it) }.getOrNull() }
     fun actual(): Track? = details()?.track
     fun cacheKey(): String? = when {

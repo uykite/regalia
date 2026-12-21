@@ -130,6 +130,12 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                                     ?.takeIf { it.isNotBlank() }?.let { seenPot.set(it) }
                             }
                             if (reqUrl.startsWith("https://") && webHost(reqUrl, "googlevideo.com")) {
+                                if (!req.method.equals("GET", true)) {
+                                    return super.shouldInterceptRequest(view, request)
+                                }
+                                if ("ump=1" in reqUrl || "sabr=1" in reqUrl) {
+                                    return super.shouldInterceptRequest(view, request)
+                                }
                                 if ("/videoplayback" in reqUrl && ("mime=audio" in reqUrl || "mime%3Daudio" in reqUrl)) {
                                     val cleaned = stripRangeParams(reqUrl)
                                     Log.w("RegaliaYT", "WebView intercepted audio video=$videoId pot=${seenPot.get().isNotEmpty()}")
@@ -162,10 +168,18 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                     Log.w("RegaliaYT", "WebView loading m.youtube.com video=$videoId")
                     webView.loadUrl("https://m.youtube.com/watch?v=$videoId")
                     coroutineScope {
+                        val fallbackResult = AtomicReference<WebPlaybackResult?>(null)
                         val poller = launch {
                             delay(900)
-                            repeat(16) {
+                            for (attempt in 0 until 16) {
                                 if (result.isCompleted) return@launch
+                                if (attempt >= 8) {
+                                    fallbackResult.get()?.let {
+                                        Log.w("RegaliaYT", "WebView using fallback initialPlayerResponse video=$videoId hls=${it.hls}")
+                                        result.complete(it)
+                                        return@launch
+                                    }
+                                }
                                 webView.evaluateJavascript(PROBE_JS) { raw ->
                                     if (result.isCompleted || raw.isNullOrBlank() || raw == "null") return@evaluateJavascript
                                     runCatching {
@@ -192,17 +206,23 @@ class AndroidYoutubeWebResolver(private val context: Context) : YoutubeWebResolv
                                             }
                                         }
                                         if (audio.startsWith("https://")) {
-                                            result.complete(WebPlaybackResult(url = audio, hls = false, visitorData = seenVisitor.get(), poToken = seenPot.get()))
+                                            fallbackResult.set(WebPlaybackResult(url = audio, hls = false, visitorData = seenVisitor.get(), poToken = seenPot.get()))
                                         } else if (hls.startsWith("https://")) {
-                                            result.complete(WebPlaybackResult(url = hls, hls = true, visitorData = seenVisitor.get(), poToken = seenPot.get()))
+                                            fallbackResult.set(WebPlaybackResult(url = hls, hls = true, visitorData = seenVisitor.get(), poToken = seenPot.get()))
                                         }
                                     }
                                 }
                                 delay(450)
                             }
                             if (!result.isCompleted) {
-                                Log.w("RegaliaYT", "WebView poll exhausted video=$videoId")
-                                result.complete(null)
+                                val fallback = fallbackResult.get()
+                                if (fallback != null) {
+                                    Log.w("RegaliaYT", "WebView poll ended with fallback video=$videoId hls=${fallback.hls}")
+                                    result.complete(fallback)
+                                } else {
+                                    Log.w("RegaliaYT", "WebView poll exhausted video=$videoId")
+                                    result.complete(null)
+                                }
                             }
                         }
                         try {

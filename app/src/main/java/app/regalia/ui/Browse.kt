@@ -52,7 +52,7 @@ internal val genres = listOf("all-music" to R.string.all_genres,"hiphoprap" to R
 }
 
 @Composable internal fun TrackRow(song: Track, rank: Int? = null, mix: String? = null, index: Int = -1,
-                                  quickLike: Boolean = false,
+                                  quickLike: Boolean = false, highlighted: Boolean = false,
                                   trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
     val model = vm
     val nav = actions
@@ -64,11 +64,11 @@ internal val genres = listOf("all-music" to R.string.all_genres,"hiphoprap" to R
     val side = if(look.compact) 42.dp else 50.dp
     val corner = thumbRadius
     val menu = { nav.overlay(Overlay.Menu(song,mix,index)) }
-    val rowFrame = if (playing) {
+    val rowFrame = if (playing || highlighted) {
         Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(Lilac.copy(.11f))
-            .border(1.dp, Lilac.copy(.28f), RoundedCornerShape(14.dp))
+            .background(Lilac.copy(if (highlighted) .18f else .11f))
+            .border(1.dp, Lilac.copy(if (highlighted) .65f else .28f), RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick, onLongClick = menu)
             .padding(start = if (rank == null) 10.dp else 4.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
     } else {

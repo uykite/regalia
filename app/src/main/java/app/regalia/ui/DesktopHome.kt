@@ -112,12 +112,17 @@ import app.regalia.playback.Now
     }
 }
 
-@Composable internal fun DeckHeading(artist: String,status: Int,large: Boolean=false) {
+@Composable internal fun DeckHeading(artist: String,status: Int,large: Boolean=false,onArtistClick: (() -> Unit)?=null) {
     Column(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Text(stringResource(status).uppercase(),fontFamily=uiFont,fontSize=10.sp,lineHeight=14.sp,
             color=White.copy(.60f),letterSpacing=1.48.sp,fontWeight=FontWeight.SemiBold)
         Spacer(Modifier.height(3.dp))
-        Swap(artist) { name -> Text(name,modifier=if(look.motion) Modifier.basicMarquee() else Modifier,fontFamily=uiFont,color=White,maxLines=1,
+        val nameMod = if (onArtistClick != null) {
+            Modifier.clip(RoundedCornerShape(10.dp))
+                .clickable(onClickLabel = stringResource(R.string.open_artist), onClick = onArtistClick)
+                .padding(horizontal = 8.dp)
+        } else Modifier
+        Swap(artist, mod = nameMod) { name -> Text(name,modifier=if(look.motion) Modifier.basicMarquee() else Modifier,fontFamily=uiFont,color=White,maxLines=1,
             fontWeight=FontWeight.SemiBold,fontSize=if(large) 35.sp else 31.sp,lineHeight=38.sp,
             letterSpacing=(-1.28).sp,textAlign=TextAlign.Center) }
     }
@@ -197,7 +202,8 @@ import app.regalia.playback.Now
         Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally) {
             Spacer(Modifier.height(14.dp))
             DeckHeading(song?.artist ?: stringResource(if(noLikes) R.string.station_likes else R.string.my_wave),
-                if(current!=null) R.string.now_playing else R.string.mix_preview)
+                if(current!=null) R.string.now_playing else R.string.mix_preview,
+                onArtistClick = song?.let { s -> { nav.openArtist(s, null) } })
             Spacer(Modifier.height(15.dp))
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val side=(maxWidth*(if(LocalRail.current) .65f else .54f)).coerceIn(144.dp,252.dp)*style.coverSize/100f

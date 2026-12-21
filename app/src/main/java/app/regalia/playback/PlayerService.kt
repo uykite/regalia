@@ -51,6 +51,7 @@ class Playback @Inject constructor() {
     val fxLimited = MutableStateFlow(false)
     val waveActive = MutableStateFlow(false)
     val alerts = MutableSharedFlow<Int>(extraBufferCapacity = 8)
+    val skippedWaveTracks = MutableSharedFlow<Track>(extraBufferCapacity = 8)
     internal var service: PlayerService? = null
     private val player get() = service?.player
     private var waiting: (() -> Unit)? = null
@@ -60,6 +61,7 @@ class Playback @Inject constructor() {
     fun play(tracks: List<Track>, index: Int = 0) {
         if (index !in tracks.indices) return
         queueGeneration++
+        service?.resetWaveSkipCount()
         waveActive.value = false
         val p = player ?: run { waiting = { play(tracks,index) }; return }
         p.setMediaItems(tracks.map { it.item() },index,0)
@@ -69,6 +71,7 @@ class Playback @Inject constructor() {
     fun playWave(tracks: List<Track>, index: Int = 0) {
         if (index !in tracks.indices) return
         queueGeneration++
+        service?.resetWaveSkipCount()
         waveActive.value = true
         val p = player ?: run { waiting = { playWave(tracks,index) }; return }
         p.setMediaItems(tracks.map { it.item() },index,0)
@@ -163,8 +166,10 @@ class PlayerService : MediaSessionService(), Player.Listener {
     private var error: Int? = null
     private var radioJob: Job? = null
     private var radioSeed: String? = null
+    private var consecutiveWaveSkips = 0
     private val effects = Effects()
     private val current get() = player.currentMediaItem?.song
+    internal fun resetWaveSkipCount() { consecutiveWaveSkips = 0 }
 
     override fun onCreate() {
         super.onCreate()
@@ -226,6 +231,7 @@ class PlayerService : MediaSessionService(), Player.Listener {
         if (state == Player.STATE_ENDED && atEnd) { player.pause(); timer(0) }
         val song = current ?: return
         if (state != Player.STATE_READY) return
+        consecutiveWaveSkips = 0
         applyRecordingRate(player.currentMediaItem)
         if (song.sc && isPreview("",false,player.duration,song.duration) && player.currentMediaItem?.queueTag?.recovery != true) {
             audio.useAlternate(song.id)
@@ -238,12 +244,18 @@ class PlayerService : MediaSessionService(), Player.Listener {
         val index = player.currentMediaItemIndex
         val tag = player.currentMediaItem?.queueTag
         val failedUrl = tag?.streamUrl
+        val failedClient = tag?.streamClient
         val allFailed = if (manual) listOfNotNull(failedUrl)
         else (tag?.failedUrls.orEmpty() + listOfNotNull(failedUrl)).distinct()
+        val allFailedClients = if (manual) listOfNotNull(failedClient)
+        else (tag?.failedClients.orEmpty() + listOfNotNull(failedClient)).distinct()
         val nextAttempts = if (manual) 1 else (tag?.attempts ?: 0) + 1
         player.replaceMediaItem(
             index,
-            song.item(recovery = true, failedUrl = failedUrl, attempts = nextAttempts, failedUrls = allFailed)
+            song.item(
+                recovery = true, failedUrl = failedUrl, attempts = nextAttempts,
+                failedUrls = allFailed, failedClients = allFailedClients
+            )
         )
         player.seekTo(index, position)
         player.prepare()
@@ -257,6 +269,18 @@ class PlayerService : MediaSessionService(), Player.Listener {
         } else {
             if (!song.sc && tag.streamUrl != null) {
                 scope.launch(Dispatchers.IO) { runCatching { library.dao.forget(song.id) } }
+            }
+            if (playback.waveActive.value && audio.online() && player.hasNextMediaItem() && consecutiveWaveSkips < 4) {
+                consecutiveWaveSkips++
+                scope.launch(Dispatchers.IO) { runCatching { library.dao.forget(song.id) } }
+                runCatching { android.util.Log.w("Regalia", "Wave auto-skip id=${song.id} code=${failure.errorCode} skips=$consecutiveWaveSkips") }
+                error = null
+                playback.skippedWaveTracks.tryEmit(song)
+                player.seekToNextMediaItem()
+                player.prepare()
+                player.play()
+                publish()
+                return
             }
             runCatching { android.util.Log.w("Regalia", "Player error code=${failure.errorCode}") }
             val causes = generateSequence<Throwable>(failure) { it.cause }.take(12).toList()
@@ -355,16 +379,18 @@ class PlayerService : MediaSessionService(), Player.Listener {
 }
 
 internal fun QueueTag.canRecover(code: Int): Boolean {
-    val allowed = if (song.sc) attempts == 0 && !recovery else attempts < MAX_YT_RECOVERIES
+    val ytStream = streamUrl?.let { webHost(it, "googlevideo.com") } == true
+    val maxAttempts = if (song.sc && !ytStream) 2 else MAX_YT_RECOVERIES
+    val allowed = attempts < maxAttempts
     if (!allowed) return false
     return when (code) {
         PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS, PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
         PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE,
         PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED -> true
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
         PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
-        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> !song.sc
-        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> !song.sc && streamUrl != null
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> true
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> attempts == 0 || streamUrl != null
         else -> false
     }
 }

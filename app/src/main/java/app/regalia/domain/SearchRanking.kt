@@ -33,7 +33,8 @@ private val editions = mapOf(
 ).mapValues { Regex("(?:^| )(?:${it.value})(?= |$)") }
 
 internal fun versions(value: String): Set<String> = editions.filterValues { it.containsMatchIn(value) }.keys
-private val decorations = Regex("""(?:^| )(?:(?:official |original )?(?:music video|lyric video|lyrics video|audio|visuali[sz]er|video|lyrics|hd audio)|official|explicit|hq|hd|4k|официальн(?:ое|ый) (?:видео|клип|аудио)|текст песни)(?= |$)""")
+private val decorations = Regex("""(?:^| )(?:(?:official |original )?(?:music video|lyric video|lyrics video|audio|visuali[sz]er|video|lyrics|hd audio|mix)|official|explicit|album version|original mix|hq|hd|4k|prod(?:uced)?(?: by)? [a-z0-9]+|официальн(?:ое|ый) (?:видео|клип|аудио)|текст песни)(?= |$)""")
+private val prodSuffix = Regex("""(?i)\s*[(\[]\s*(?:prod(?:uced)?\.?\s*(?:by\.?\s*)?|w/\s*|with\s+)[^)\]]*[)\]]""")
 private val featuring = Regex("""(?i)\s*[(\[]?\s*\b(?:feat(?:uring)?|ft)\.?\s+.*$""")
 private val artistSeparator = Regex("""(?i)\s+(?:x|&|and|feat\.?|ft\.?|with)\s+|\s*[,;]\s*""")
 private val topic = Regex("""(?i)(?:\s*[-–—]\s*topic|\s+official(?:\s+music)?|vevo)$""")
@@ -48,8 +49,8 @@ internal fun plainTitle(title: String, artist: String): String {
         artistName(parts[1]) == artist -> parts[0]
         else -> title
     }
-    // Only strip a feature credit if it cannot hide a version qualifier.
-    val core = raw.replace(featuring,"")
+    // Only strip a feature/prod credit if it cannot hide a version qualifier.
+    val core = raw.replace(prodSuffix, "").replace(featuring, "")
     val cleaned = normalized(core).replace(decorations," ").replace(Regex(" +")," ").trim()
     return cleaned.ifEmpty { normalized(raw) }
 }
@@ -247,23 +248,33 @@ fun matches(original: Track, candidates: List<Track>): List<Track> = candidates.
     identityScore(original,item)?.let { item to it }
 }.sortedByDescending { it.second }.distinctBy { it.first.id }.map { it.first }
 
-/** Relaxed fallback for YouTube when the original video ID fails: allow unverified clean reuploads
- * with exact artist, title, edition qualifiers, and duration within ~4-5s. */
+/** Relaxed fallback for YouTube playback & SC Go+/blocked replacements: allow clean reuploads
+ * with exact artist, title, edition qualifiers, and close duration (supports Cyrillic/Latin transliteration). */
 internal fun looseYoutubeMatches(original: Track, candidates: List<Track>): List<Track> {
-    if (original.sc) return emptyList()
     val artist = mainArtist(original.artist)
     if (artist.isBlank()) return emptyList()
     val expected = plainTitle(original.title, artist)
     if (expected.isBlank()) return emptyList()
+    val expectedTranslit = transliterationQuery(expected)?.let(::normalized).orEmpty()
+    val artistTranslit = transliterationQuery(artist)?.let(::normalized).orEmpty()
     val wantedVersions = versions(normalized(original.title))
-    val maxDelta = if (original.duration > 0) (original.duration * .027).toLong().coerceIn(2_000, 5_000) else 0L
+    val maxDelta = if (original.duration > 0) (original.duration * .04).toLong().coerceIn(3_000, 8_000) else 0L
     return candidates.mapNotNull { item ->
         if (item.sc || item.id == original.id || item.preview || item.duration <= 0) return@mapNotNull null
         val delta = if (original.duration > 0) abs(item.duration - original.duration) else 0L
         if (original.duration > 0 && delta > maxDelta) return@mapNotNull null
-        if (plainTitle(item.title, artist) != expected) return@mapNotNull null
+        val itemTitle = plainTitle(item.title, artist)
+        val itemTitleTranslit = transliterationQuery(itemTitle)?.let(::normalized).orEmpty()
+        val titleOk = itemTitle == expected ||
+            (expectedTranslit.isNotEmpty() && itemTitle == expectedTranslit) ||
+            (itemTitleTranslit.isNotEmpty() && itemTitleTranslit == expected)
+        if (!titleOk) return@mapNotNull null
+        val normItemTitle = " ${normalized(item.title)} "
         val artistOk = artistMatches(artist, item.artist) ||
-            " ${normalized(item.title)} ".contains(" $artist ")
+            artistMatches(original.artist, item.artist) ||
+            normItemTitle.contains(" $artist ") ||
+            (artistTranslit.isNotEmpty() && (artistMatches(artistTranslit, item.artist) || normItemTitle.contains(" $artistTranslit "))) ||
+            (transliterationQuery(mainArtist(item.artist))?.let(::normalized) == artist)
         if (!artistOk) return@mapNotNull null
         if (versions(normalized(item.title)) != wantedVersions) return@mapNotNull null
         if (item.uploader.isNotBlank() && versions(normalized(item.uploader)).minus(versions(artist)).isNotEmpty())
