@@ -42,7 +42,7 @@ class ArtistPageTest {
         val topic = Hit("yt-1","Kai Angel - Topic","","","https://www.youtube.com/channel/UC123",
             Source.YT,Kind.ARTIST,musicArtist=true)
         val model=ui.runOnIdle { ViewModelProvider(ui.activity)[MusicViewModel::class.java] }
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         ui.runOnIdle {
             model.search.value=SearchState("kai",Source.YT,Kind.ARTIST,listOf(topic,
                 topic.copy(id="yt-2",name="Kai Angel fan",musicArtist=false,followers=22)))
@@ -72,7 +72,8 @@ class ArtistPageTest {
                     val testCatalog = Catalog(client, keys)
                     return MusicViewModel(ui.activity.applicationContext, testCatalog, service.library,
                         service.settings, service.audio, service.playback, baseModel.spotify,
-                        app.regalia.data.TrackAnalyzer(client, testCatalog, service.library), baseModel.updater) as T
+                        app.regalia.data.TrackAnalyzer(client, testCatalog, service.library), baseModel.updater,
+                        baseModel.localAudio) as T
                 }
             })
             provider["artist-test",MusicViewModel::class.java].also { testModel ->
@@ -84,7 +85,7 @@ class ArtistPageTest {
 
     private fun openArtist(client: OkHttpClient): MusicViewModel {
         val model=useCatalog(client)
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         ui.onNodeWithText("2hollis").performClick()
         awaitResponse(model)
         return model

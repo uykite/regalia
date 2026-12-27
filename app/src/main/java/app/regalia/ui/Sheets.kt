@@ -39,6 +39,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
+import app.regalia.data.CROSSFADE_OPTIONS
 import app.regalia.data.Tone
 import app.regalia.data.hasYoutubeAuthCookies
 import app.regalia.domain.*
@@ -119,17 +120,25 @@ import kotlin.math.*
             }
         }
         else -> {
+            val bento = look.mode == "bento"
+            val light = Ink.luminance() > .5f
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            val sheetBg = if (Ink.luminance() > .5f) Panel else lerp(Ink, Panel, .86f)
+            val sheetBg = if (bento || light) Panel else lerp(Ink, Panel, .86f)
             ModalBottomSheet(
                 onDismissRequest = close,
                 sheetState = sheetState,
                 containerColor = sheetBg,
                 contentColor = White,
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
                 dragHandle = {
                     Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
-                        Box(Modifier.size(38.dp, 4.dp).background(White.copy(.24f), CircleShape))
+                        Box(
+                            Modifier.size(38.dp, 4.dp)
+                                .background(
+                                    if (bento && light) Color.Black.copy(.16f) else White.copy(.24f),
+                                    CircleShape
+                                )
+                        )
                     }
                 }
             ) {
@@ -139,7 +148,7 @@ import kotlin.math.*
                         is Overlay.Choose -> ChoosePlaylist(layer.song)
                         is Overlay.Versions -> VersionSheet(layer.song)
                         Overlay.Timer -> SleepTimer()
-                        Overlay.Lyrics -> LyricsView()
+                        Overlay.Lyrics -> Unit
                         Overlay.Eq -> EqualizerView()
                         Overlay.Queue -> Queue()
                         Overlay.WaveDislikes -> WaveDislikesSheet()
@@ -152,12 +161,18 @@ import kotlin.math.*
 }
 
 @Composable private fun SheetTitle(text: String) {
-    Label(text,22,White,FontWeight.Bold,2,Modifier.padding(horizontal=20.dp).padding(bottom=12.dp))
+    if (look.mode == "bento") {
+        BentoHeading(text, 21, FontWeight.Bold, lines = 2, modifier = Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp))
+    } else {
+        Label(text,22,White,FontWeight.Bold,2,Modifier.padding(horizontal=20.dp).padding(bottom=12.dp))
+    }
 }
 
 @Composable private fun QuickTile(icon: ImageVector, label: String, tint: Color = White, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bento = look.mode == "bento"
+    val surfaceMod = if (bento) modifier.bentoSurface(14.dp, fill = Ink.copy(0.65f)) else modifier.frost(14.dp)
     Column(
-        modifier.frost(14.dp).pressClick(.95f, onClick).padding(horizontal = 6.dp, vertical = 11.dp),
+        surfaceMod.pressClick(.95f, onClick).padding(horizontal = 6.dp, vertical = 11.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
@@ -184,10 +199,13 @@ import kotlin.math.*
     val liked = lib.likes.any { it.id == song.id }
     val mix = lib.mixes.find { it.id == layer.mix }
     val close = { nav.overlay(null) }
+    val bento = look.mode == "bento"
+    val cardFill = if (bento) Ink.copy(0.65f) else Panel
+    val divColor = if (bento) bentoHairline() else Edge
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            Modifier.fillMaxWidth().frost(16.dp).clickable { model.player.play(listOf(song)); close() }
+            Modifier.fillMaxWidth().frost(16.dp, base = cardFill).clickable { model.player.play(listOf(song)); close() }
                 .padding(11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -224,24 +242,26 @@ import kotlin.math.*
                 modifier = Modifier.weight(1f)
             ) { nav.overlay(Overlay.Versions(song)) }
         }
-        Column(Modifier.fillMaxWidth().frost(16.dp)) {
+        Column(Modifier.fillMaxWidth().frost(16.dp, base = cardFill)) {
             MenuLine(Icons.Rounded.Person, stringResource(R.string.open_artist)) {
                 nav.openArtist(song, null)
             }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Edge)
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divColor)
             MenuLine(Icons.AutoMirrored.Rounded.QueueMusic, stringResource(R.string.add_queue)) {
                 model.player.add(song, false); close(); model.notify(R.string.added_next)
             }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = Edge)
-            when (song.id) {
-                in progress -> MenuLine(Icons.Rounded.Close, stringResource(R.string.download_cancel)) {
-                    model.audio.remove(song.id); close()
-                }
-                in lib.downloads -> MenuLine(Icons.Rounded.DeleteOutline, stringResource(R.string.remove_download)) {
-                    nav.overlay(Overlay.Remove(song))
-                }
-                else -> MenuLine(Icons.Rounded.Download, stringResource(R.string.download)) {
-                    nav.download(listOf(song)); close()
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divColor)
+            if (!song.local) {
+                when (song.id) {
+                    in progress -> MenuLine(Icons.Rounded.Close, stringResource(R.string.download_cancel)) {
+                        model.audio.remove(song.id); close()
+                    }
+                    in lib.downloads -> MenuLine(Icons.Rounded.DeleteOutline, stringResource(R.string.remove_download)) {
+                        nav.overlay(Overlay.Remove(song))
+                    }
+                    else -> MenuLine(Icons.Rounded.Download, stringResource(R.string.download)) {
+                        nav.download(listOf(song)); close()
+                    }
                 }
             }
             if (mix != null) {
@@ -364,59 +384,6 @@ import kotlin.math.*
     }
 }
 
-@Composable private fun LyricsView() {
-    val model = vm
-    val now by model.player.now.collectAsStateWithLifecycle()
-    val song = now.track ?: return
-    val words by model.words.collectAsStateWithLifecycle()
-    val pos by model.player.position.collectAsStateWithLifecycle()
-    val lyrics = words.lyrics
-    LaunchedEffect(song.id) { model.lyrics(song) }
-    SheetTitle(stringResource(R.string.lyrics))
-    Row(
-        Modifier.padding(horizontal = 20.dp).padding(bottom = 12.dp).frost(20.dp)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(Icons.Rounded.MusicNote, null, Modifier.size(15.dp), tint = Lilac)
-        Label(song.title + "  ·  " + song.artist, 13, White.copy(.90f), FontWeight.Medium,
-            modifier = Modifier.padding(start = 6.dp))
-    }
-    when {
-        words.error -> Notice(Icons.Rounded.CloudOff,R.string.network_error) { model.lyrics(song,true) }
-        lyrics == null -> Loading()
-        lyrics.lines.isNotEmpty() -> {
-            val scroll = rememberLazyListState()
-            val active = lyricIndex(lyrics.lines,pos.elapsed)
-            LaunchedEffect(active) { if (active >= 0) scroll.animateScrollToItem((active-2).coerceAtLeast(0)) }
-            LazyColumn(Modifier.fillMaxHeight(.72f),state=scroll,contentPadding=PaddingValues(bottom=110.dp)) {
-                itemsIndexed(lyrics.lines) { i,line ->
-                    val isCurrent = i == active
-                    val color = if (isCurrent) White else if (i < active) Quiet.copy(.45f) else White.copy(.62f)
-                    Box(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 2.dp)
-                            .then(if (isCurrent) Modifier.clip(RoundedCornerShape(14.dp)).background(Lilac.copy(.14f)) else Modifier)
-                            .clickable { model.player.seek(line.time) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text(
-                            line.words,
-                            color = color,
-                            fontFamily = uiFont,
-                            fontSize = if (isCurrent) 22.sp else 20.sp,
-                            fontWeight = if (isCurrent) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            lineHeight = 29.sp
-                        )
-                    }
-                }
-            }
-        }
-        lyrics.plain.isNotBlank() -> Text(lyrics.plain,Modifier.verticalScroll(rememberScrollState()).padding(21.dp),
-            color=White,fontFamily=uiFont,fontSize=19.sp,lineHeight=29.sp)
-        else -> Notice(Icons.Rounded.Lyrics,R.string.no_lyrics)
-    }
-}
-
 @Composable private fun Queue() {
     val model = vm
     val p = model.player
@@ -472,170 +439,461 @@ import kotlin.math.*
     val model = vm
     val prefs by model.prefs.collectAsStateWithLifecycle()
     val limited by model.player.fxLimited.collectAsStateWithLifecycle()
-    val presets = listOf(R.string.flat to listOf(0,0,0,0,0),R.string.deep to listOf(7,4,0,-1,1),
-        R.string.vocal to listOf(-3,0,4,3,1),R.string.bright to listOf(-2,-1,0,3,6))
+    val loop by model.player.loop.collectAsStateWithLifecycle()
+    val pos by model.player.position.collectAsStateWithLifecycle()
+    val now by model.player.now.collectAsStateWithLifecycle()
+    var tab by remember { mutableIntStateOf(if (loop.startMs != null && !prefs.tone.hasActiveAudioFx) 2 else 0) }
     var tone by remember { mutableStateOf(prefs.tone) }
+    LaunchedEffect(prefs.tone) { tone = prefs.tone }
     val latestTone by rememberUpdatedState(tone)
     fun save(t: Tone) { tone = t; model.edit { tone(t) } }
     val accent = Lilac
     val light = Ink.luminance() > .5f
     val eqTrackBg = White.copy(.14f)
     val eqThumbFill = if (light) Color.White else lerp(Ink, Color.White, .96f)
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            Label(stringResource(R.string.equalizer),22,White,FontWeight.Bold,modifier=Modifier.weight(1f))
-            GlassSwitch(tone.enabled,{ save(tone.copy(enabled=it)) })
-        }
-        if(limited) Label(stringResource(R.string.fx_unavailable),12,Pink,lines=2)
-        Row(Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            presets.forEachIndexed { index, pair ->
-                Pill(stringResource(pair.first),tone.preset==index) {
-                    save(tone.copy(enabled=true,preset=index,levels=pair.second))
-                }
+    val tabs = listOf(
+        stringResource(R.string.studio_tab_eq),
+        stringResource(R.string.studio_tab_vibe),
+        stringResource(R.string.studio_tab_loop)
+    )
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Label(stringResource(R.string.sound_studio), 22, White, FontWeight.Bold, modifier = Modifier.weight(1f))
+            if (tab == 0) GlassSwitch(tone.enabled, { save(tone.copy(enabled = it)) })
+            else if (tab == 1 && tone.hasVibe) Pill(stringResource(R.string.reset), false) {
+                save(tone.copy(speed = 1f, pitch = 1f, reverb = 0f, vibePreset = 0))
             }
-            if (tone.preset < 0) Box(Modifier.frost(20.dp, selected = true).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                Label(stringResource(R.string.custom),13,Lilac,FontWeight.SemiBold)
+            else if (tab == 2 && (loop.startMs != null || loop.endMs != null)) Pill(stringResource(R.string.clear), false) {
+                model.player.clearLoop()
             }
         }
-        val bands = listOf("60 Hz","230 Hz","910 Hz","3.6 kHz","14 kHz")
-        Box(Modifier.fillMaxWidth().frost(20.dp).padding(horizontal = 10.dp, vertical = 14.dp)) {
-            val gridColor = White.copy(.09f)
-            val centerLineColor = White.copy(.20f)
-            Canvas(Modifier.fillMaxWidth().height(152.dp).align(Alignment.Center).padding(horizontal = 14.dp)) {
-                val w = size.width
-                val h = size.height
-                drawLine(gridColor, Offset(0f, 0f), Offset(w, 0f), 1.dp.toPx())
-                drawLine(centerLineColor, Offset(0f, h / 2f), Offset(w, h / 2f), 1.dp.toPx())
-                drawLine(gridColor, Offset(0f, h), Offset(w, h), 1.dp.toPx())
-                val pts = tone.levels.mapIndexed { i, db ->
-                    val x = w * (i + .5f) / bands.size
-                    val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
-                    val y = (1f - ratio) * h
-                    Offset(x, y)
-                }
-                if (pts.size >= 2) {
-                    val curve = Path().apply {
-                        moveTo(pts.first().x, pts.first().y)
-                        for (i in 0 until pts.lastIndex) {
-                            val p0 = pts[i]
-                            val p1 = pts[i + 1]
-                            val cx = (p0.x + p1.x) / 2f
-                            cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+        SegmentedControl(tabs, tab) { tab = it }
+        when (tab) {
+            0 -> {
+                val presets = listOf(
+                    R.string.flat to listOf(0, 0, 0, 0, 0),
+                    R.string.deep to listOf(7, 4, 0, -1, 1),
+                    R.string.vocal to listOf(-3, 0, 4, 3, 1),
+                    R.string.bright to listOf(-2, -1, 0, 3, 6)
+                )
+                if (limited) Label(stringResource(R.string.fx_unavailable), 12, Pink, lines = 2)
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    presets.forEachIndexed { index, pair ->
+                        Pill(stringResource(pair.first), tone.preset == index) {
+                            save(tone.copy(enabled = true, preset = index, levels = pair.second))
                         }
                     }
-                    val fillPath = Path().apply {
-                        addPath(curve)
-                        lineTo(pts.last().x, h)
-                        lineTo(pts.first().x, h)
-                        close()
+                    if (tone.preset < 0) Box(Modifier.frost(20.dp, selected = true).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Label(stringResource(R.string.custom), 13, Lilac, FontWeight.SemiBold)
                     }
-                    val alpha = if (tone.enabled) 1f else .35f
-                    drawPath(
-                        fillPath,
-                        Brush.verticalGradient(listOf(accent.copy(.26f * alpha), Color.Transparent))
-                    )
-                    drawPath(
-                        curve,
-                        accent.copy(.78f * alpha),
-                        style = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
-                    )
                 }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                bands.forEachIndexed { i, label ->
-                    val db = tone.levels[i]
-                    val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
-                    Column(
-                        Modifier.weight(1f),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            if (db > 0) "+$db" else "$db",
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (tone.enabled && db != 0) Lilac else Quiet
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Box(
-                            Modifier.width(44.dp).height(152.dp).pointerInput(i) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown()
-                                    down.consume()
-                                    val pad = 10.dp.toPx()
-                                    val usable = (size.height - pad * 2).coerceAtLeast(1f)
-                                    fun updateFromY(y: Float) {
-                                        val norm = (1f - ((y - pad) / usable)).coerceIn(0f, 1f)
-                                        val nextDb = (norm * 24f - 12f).roundToInt().coerceIn(-12, 12)
-                                        val current = latestTone
-                                        if (current.levels[i] != nextDb || !current.enabled) {
-                                            val updated = current.copy(
-                                                enabled = true,
-                                                preset = -1,
-                                                levels = current.levels.toMutableList().apply { set(i, nextDb) }
-                                            )
-                                            tone = updated
-                                            model.edit { tone(updated) }
+                val bands = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+                Box(Modifier.fillMaxWidth().frost(20.dp).padding(horizontal = 10.dp, vertical = 14.dp)) {
+                    val gridColor = White.copy(.09f)
+                    val centerLineColor = White.copy(.20f)
+                    Canvas(Modifier.fillMaxWidth().height(152.dp).align(Alignment.Center).padding(horizontal = 14.dp)) {
+                        val w = size.width
+                        val h = size.height
+                        drawLine(gridColor, Offset(0f, 0f), Offset(w, 0f), 1.dp.toPx())
+                        drawLine(centerLineColor, Offset(0f, h / 2f), Offset(w, h / 2f), 1.dp.toPx())
+                        drawLine(gridColor, Offset(0f, h), Offset(w, h), 1.dp.toPx())
+                        val pts = tone.levels.mapIndexed { i, db ->
+                            val x = w * (i + .5f) / bands.size
+                            val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
+                            val y = (1f - ratio) * h
+                            Offset(x, y)
+                        }
+                        if (pts.size >= 2) {
+                            val curve = Path().apply {
+                                moveTo(pts.first().x, pts.first().y)
+                                for (i in 0 until pts.lastIndex) {
+                                    val p0 = pts[i]
+                                    val p1 = pts[i + 1]
+                                    val cx = (p0.x + p1.x) / 2f
+                                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                                }
+                            }
+                            val fillPath = Path().apply {
+                                addPath(curve)
+                                lineTo(pts.last().x, h)
+                                lineTo(pts.first().x, h)
+                                close()
+                            }
+                            val alpha = if (tone.enabled) 1f else .35f
+                            drawPath(
+                                fillPath,
+                                Brush.verticalGradient(listOf(accent.copy(.26f * alpha), Color.Transparent))
+                            )
+                            drawPath(
+                                curve,
+                                accent.copy(.78f * alpha),
+                                style = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        bands.forEachIndexed { i, label ->
+                            val db = tone.levels[i]
+                            val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
+                            Column(
+                                Modifier.weight(1f),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    if (db > 0) "+$db" else "$db",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (tone.enabled && db != 0) Lilac else Quiet
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Box(
+                                    Modifier.width(44.dp).height(152.dp).pointerInput(i) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown()
+                                            down.consume()
+                                            val pad = 10.dp.toPx()
+                                            val usable = (size.height - pad * 2).coerceAtLeast(1f)
+                                            fun updateFromY(y: Float) {
+                                                val norm = (1f - ((y - pad) / usable)).coerceIn(0f, 1f)
+                                                val nextDb = (norm * 24f - 12f).roundToInt().coerceIn(-12, 12)
+                                                val current = latestTone
+                                                if (current.levels[i] != nextDb || !current.enabled) {
+                                                    val updated = current.copy(
+                                                        enabled = true,
+                                                        preset = -1,
+                                                        levels = current.levels.toMutableList().apply { set(i, nextDb) }
+                                                    )
+                                                    tone = updated
+                                                    model.edit { tone(updated) }
+                                                }
+                                            }
+                                            updateFromY(down.position.y)
+                                            do {
+                                                val ev = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                                                ev.consume()
+                                                updateFromY(ev.position.y)
+                                            } while (ev.pressed)
                                         }
                                     }
-                                    updateFromY(down.position.y)
-                                    do {
-                                        val ev = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                                        ev.consume()
-                                        updateFromY(ev.position.y)
-                                    } while (ev.pressed)
+                                ) {
+                                    Canvas(Modifier.fillMaxSize()) {
+                                        val cx = size.width / 2f
+                                        val pad = 10.dp.toPx()
+                                        val usable = (size.height - pad * 2).coerceAtLeast(1f)
+                                        val midY = pad + usable / 2f
+                                        val thumbY = pad + (1f - ratio) * usable
+                                        val trackW = 4.dp.toPx()
+                                        drawRoundRect(
+                                            eqTrackBg,
+                                            Offset(cx - trackW / 2f, pad),
+                                            Size(trackW, usable),
+                                            CornerRadius(trackW / 2f)
+                                        )
+                                        val topBar = min(midY, thumbY)
+                                        val barH = abs(midY - thumbY)
+                                        if (barH > 1f) {
+                                            drawRoundRect(
+                                                accent.copy(if (tone.enabled) 1f else .35f),
+                                                Offset(cx - trackW / 2f, topBar),
+                                                Size(trackW, barH),
+                                                CornerRadius(trackW / 2f)
+                                            )
+                                        }
+                                        if (tone.enabled) {
+                                            drawCircle(
+                                                Brush.radialGradient(listOf(accent.copy(.35f), Color.Transparent), Offset(cx, thumbY), 14.dp.toPx()),
+                                                14.dp.toPx(), Offset(cx, thumbY)
+                                            )
+                                        }
+                                        drawCircle(eqThumbFill, 7.5.dp.toPx(), Offset(cx, thumbY))
+                                        drawCircle(accent.copy(if (tone.enabled) .9f else .35f), 7.5.dp.toPx(), Offset(cx, thumbY), style = Stroke(2.dp.toPx()))
+                                    }
                                 }
-                            }
-                        ) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val cx = size.width / 2f
-                                val pad = 10.dp.toPx()
-                                val usable = (size.height - pad * 2).coerceAtLeast(1f)
-                                val midY = pad + usable / 2f
-                                val thumbY = pad + (1f - ratio) * usable
-                                val trackW = 4.dp.toPx()
-                                drawRoundRect(
-                                    eqTrackBg,
-                                    Offset(cx - trackW / 2f, pad),
-                                    Size(trackW, usable),
-                                    CornerRadius(trackW / 2f)
-                                )
-                                val topBar = min(midY, thumbY)
-                                val barH = abs(midY - thumbY)
-                                if (barH > 1f) {
-                                    drawRoundRect(
-                                        accent.copy(if (tone.enabled) 1f else .35f),
-                                        Offset(cx - trackW / 2f, topBar),
-                                        Size(trackW, barH),
-                                        CornerRadius(trackW / 2f)
-                                    )
-                                }
-                                if (tone.enabled) {
-                                    drawCircle(
-                                        Brush.radialGradient(listOf(accent.copy(.35f), Color.Transparent), Offset(cx, thumbY), 14.dp.toPx()),
-                                        14.dp.toPx(), Offset(cx, thumbY)
-                                    )
-                                }
-                                drawCircle(eqThumbFill, 7.5.dp.toPx(), Offset(cx, thumbY))
-                                drawCircle(accent.copy(if (tone.enabled) .9f else .35f), 7.5.dp.toPx(), Offset(cx, thumbY), style = Stroke(2.dp.toPx()))
+                                Spacer(Modifier.height(6.dp))
+                                Label(label, 11, Quiet, FontWeight.Medium)
                             }
                         }
-                        Spacer(Modifier.height(6.dp))
-                        Label(label, 11, Quiet, FontWeight.Medium)
+                    }
+                }
+                Column(Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(stringResource(R.string.bass), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            "${tone.bass / 10}%",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            color = if (tone.enabled) Lilac else Quiet,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    GlassSlider(tone.bass.toFloat(), { save(tone.copy(enabled = true, bass = it.roundToInt())) }, valueRange = 0f..1000f)
+                }
+                Row(
+                    Modifier.fillMaxWidth().frost(16.dp).clickable { save(tone.copy(normalize = !tone.normalize)) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Label(stringResource(R.string.loudness_normalize), 14, White, FontWeight.SemiBold)
+                        Label(stringResource(R.string.loudness_normalize_info), 11, Quiet, lines = 2, modifier = Modifier.padding(top = 2.dp))
+                    }
+                    GlassSwitch(tone.normalize, { save(tone.copy(normalize = it)) })
+                }
+                Column(
+                    Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(stringResource(R.string.crossfade), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            if (prefs.crossfadeSec == 0) stringResource(R.string.crossfade_off)
+                            else stringResource(R.string.crossfade_seconds, prefs.crossfadeSec),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (prefs.crossfadeSec > 0) Lilac else Quiet
+                        )
+                    }
+                    Row(
+                        Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CROSSFADE_OPTIONS.forEach { sec ->
+                            val lbl = if (sec == 0) stringResource(R.string.crossfade_off)
+                            else stringResource(R.string.crossfade_seconds, sec)
+                            Pill(lbl, prefs.crossfadeSec == sec) { model.edit { crossfade(sec) } }
+                        }
                     }
                 }
             }
-        }
-        Column(Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Label(stringResource(R.string.bass), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                Text("${tone.bass / 10}%", fontFamily = FontFamily.Monospace, fontSize = 13.sp,
-                    color = if (tone.enabled) Lilac else Quiet, fontWeight = FontWeight.Bold)
+            1 -> {
+                data class VibePreset(val id: Int, val labelRes: Int, val speed: Float, val pitch: Float, val reverb: Float)
+                val vibes = listOf(
+                    VibePreset(0, R.string.vibe_normal, 1.0f, 1.0f, 0.0f),
+                    VibePreset(1, R.string.vibe_slowed, 0.84f, 0.84f, 0.58f),
+                    VibePreset(2, R.string.vibe_nightcore, 1.22f, 1.18f, 0.08f),
+                    VibePreset(3, R.string.vibe_deep, 0.78f, 0.74f, 0.42f)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    vibes.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { v ->
+                                val selected = tone.vibePreset == v.id
+                                Box(
+                                    Modifier.weight(1f)
+                                        .frost(16.dp, selected = selected)
+                                        .pressClick(.96f) {
+                                            save(tone.copy(speed = v.speed, pitch = v.pitch, reverb = v.reverb, vibePreset = v.id))
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Label(
+                                        stringResource(v.labelRes),
+                                        13,
+                                        if (selected) Lilac else White,
+                                        if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                        lines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().frost(18.dp).padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Label(stringResource(R.string.speed_label), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(
+                                "%.2f×".format(tone.speed),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = if (abs(tone.speed - 1f) > 0.005f) Lilac else Quiet,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        GlassSlider(
+                            tone.speed,
+                            { raw ->
+                                val snapped = ((raw * 50f).roundToInt() / 50f).coerceIn(0.5f, 2.0f)
+                                save(tone.copy(speed = snapped, vibePreset = -1))
+                            },
+                            valueRange = 0.5f..2.0f
+                        )
+                    }
+                    HorizontalDivider(color = White.copy(.08f))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Label(stringResource(R.string.pitch_label), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(
+                                "%.2f×".format(tone.pitch),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = if (abs(tone.pitch - 1f) > 0.005f) Lilac else Quiet,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        GlassSlider(
+                            tone.pitch,
+                            { raw ->
+                                val snapped = ((raw * 50f).roundToInt() / 50f).coerceIn(0.5f, 2.0f)
+                                save(tone.copy(pitch = snapped, vibePreset = -1))
+                            },
+                            valueRange = 0.5f..2.0f
+                        )
+                    }
+                    HorizontalDivider(color = White.copy(.08f))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Label(stringResource(R.string.reverb_label), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(
+                                "${(tone.reverb * 100f).roundToInt()}%",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 13.sp,
+                                color = if (tone.reverb > 0.01f) Lilac else Quiet,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        GlassSlider(
+                            tone.reverb,
+                            { raw ->
+                                val clamped = raw.coerceIn(0f, 1f)
+                                save(tone.copy(reverb = clamped, vibePreset = -1))
+                            },
+                            valueRange = 0f..1f
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(4.dp))
-            GlassSlider(tone.bass.toFloat(), { save(tone.copy(enabled = true, bass = it.roundToInt())) }, valueRange = 0f..1000f)
+            2 -> {
+                val track = now.track
+                val length = pos.duration.coerceAtLeast(0L)
+                if (track == null || length <= 0L) {
+                    Notice(Icons.Rounded.Repeat, R.string.loop_no_track)
+                } else {
+                    Column(
+                        Modifier.fillMaxWidth().frost(18.dp).padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val hint = if (loop.active) {
+                            stringResource(R.string.loop_active_hint, clock(loop.startMs!!), clock(loop.endMs!!))
+                        } else {
+                            stringResource(R.string.loop_idle_hint)
+                        }
+                        Label(hint, 12, if (loop.active) Lilac else Quiet, FontWeight.Medium, lines = 2)
+                        val playheadColor = White
+                        Canvas(Modifier.fillMaxWidth().height(34.dp)) {
+                            val cy = size.height / 2f
+                            val trackH = 6.dp.toPx()
+                            drawRoundRect(
+                                eqTrackBg,
+                                Offset(0f, cy - trackH / 2f),
+                                Size(size.width, trackH),
+                                CornerRadius(trackH / 2f)
+                            )
+                            val denom = length.coerceAtLeast(1L).toFloat()
+                            val aX = loop.startMs?.let { (it / denom).coerceIn(0f, 1f) * size.width }
+                            val bX = loop.endMs?.let { (it / denom).coerceIn(0f, 1f) * size.width }
+                            if (aX != null && bX != null && loop.active) {
+                                drawRoundRect(
+                                    accent.copy(0.32f),
+                                    Offset(min(aX, bX), cy - 9.dp.toPx()),
+                                    Size(abs(bX - aX), 18.dp.toPx()),
+                                    CornerRadius(6.dp.toPx())
+                                )
+                            }
+                            if (aX != null) {
+                                drawLine(accent, Offset(aX, 2.dp.toPx()), Offset(aX, size.height - 2.dp.toPx()), 2.5.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                            if (bX != null) {
+                                drawLine(accent, Offset(bX, 2.dp.toPx()), Offset(bX, size.height - 2.dp.toPx()), 2.5.dp.toPx(), cap = StrokeCap.Round)
+                            }
+                            val playX = (pos.elapsed / denom).coerceIn(0f, 1f) * size.width
+                            drawCircle(playheadColor, 5.dp.toPx(), Offset(playX, cy))
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(clock(pos.elapsed), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Quiet)
+                            Text(clock(length), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Quiet)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            Modifier.weight(1f).frost(16.dp, selected = loop.startMs != null)
+                                .pressClick(.96f) { model.player.setLoopA(pos.elapsed) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Label(stringResource(R.string.loop_set_a), 14, if (loop.startMs != null) Lilac else White, FontWeight.Bold)
+                            Text(
+                                loop.startMs?.let { clock(it) } ?: "—:—",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = Quiet
+                            )
+                        }
+                        Column(
+                            Modifier.weight(1f).frost(16.dp, selected = loop.endMs != null)
+                                .pressClick(.96f) { model.player.setLoopB(pos.elapsed) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Label(stringResource(R.string.loop_set_b), 14, if (loop.endMs != null) Lilac else White, FontWeight.Bold)
+                            Text(
+                                loop.endMs?.let { clock(it) } ?: "—:—",
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = Quiet
+                            )
+                        }
+                    }
+                    if (loop.startMs != null || loop.endMs != null) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                            ) {
+                                if (loop.startMs != null) {
+                                    Pill("-1s", false) { model.player.setLoopA((loop.startMs!! - 1000L).coerceAtLeast(0L)) }
+                                    Pill("+1s", false) { model.player.setLoopA((loop.startMs!! + 1000L).coerceAtMost(length)) }
+                                }
+                            }
+                            Row(
+                                Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                            ) {
+                                if (loop.endMs != null) {
+                                    Pill("-1s", false) { model.player.setLoopB((loop.endMs!! - 1000L).coerceAtLeast(0L)) }
+                                    Pill("+1s", false) { model.player.setLoopB((loop.endMs!! + 1000L).coerceAtMost(length)) }
+                                }
+                            }
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(15.dp))
+                                .background(Pink.copy(.14f)).border(1.dp, Pink.copy(.40f), RoundedCornerShape(15.dp))
+                                .clickable { model.player.clearLoop() }
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(Icons.Rounded.Close, null, Modifier.size(18.dp), tint = Pink)
+                            Label(stringResource(R.string.loop_clear), 14, Pink, FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
+                        }
+                    }
+                }
+            }
         }
     }
 }

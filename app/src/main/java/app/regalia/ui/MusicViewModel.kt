@@ -2,6 +2,7 @@ package app.regalia.ui
 
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
@@ -12,6 +13,8 @@ import app.regalia.R
 import app.regalia.data.*
 import app.regalia.domain.*
 import app.regalia.playback.*
+import app.regalia.widget.EXTRA_EXPAND_PLAYER
+import app.regalia.widget.EXTRA_START_WAVE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.*
@@ -62,8 +65,23 @@ class MusicViewModel @Inject constructor(
     val settings: Settings, val audio: AudioStore, val player: Playback,
     val spotify: SpotifyImportManager,
     val analyzer: TrackAnalyzer,
-    val updater: AppUpdater
+    val updater: AppUpdater,
+    val localAudio: LocalAudioStore
 ) : ViewModel() {
+    sealed interface NavCommand {
+        data object ExpandPlayer : NavCommand
+        data object OpenRemote : NavCommand
+        data object OpenSpotifyImport : NavCommand
+        data object OpenWave : NavCommand
+    }
+
+    val navCommands = MutableSharedFlow<NavCommand>(extraBufferCapacity = 8)
+    val localTracks = localAudio.tracks
+    val localScanning = localAudio.scanning
+    fun hasLocalAudioPermission(): Boolean = localAudio.hasPermission
+    fun refreshLocalAudio() {
+        scope.launch { localAudio.scan() }
+    }
     private val scope get() = viewModelScope
     private fun <T> Flow<T>.state(initial: T) = stateIn(scope,SharingStarted.Eagerly,initial)
     val library = store.library.state(Library())
@@ -174,6 +192,7 @@ class MusicViewModel @Inject constructor(
     init {
         controller.addListener({ runCatching { controller.get() }.onFailure { notify(R.string.service_error) } },
             ContextCompat.getMainExecutor(context))
+        if (localAudio.hasPermission) refreshLocalAudio()
         scope.launch { player.alerts.collect { notify(it) } }
         scope.launch {
             player.skippedWaveTracks.collect { skipped ->
@@ -1322,5 +1341,135 @@ class MusicViewModel @Inject constructor(
     fun dismissUpdatePrompt() {
         updateState.value.release?.tag?.let { updater.dismissPrompt(it) }
     }
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(EXTRA_EXPAND_PLAYER, false)) {
+            intent.removeExtra(EXTRA_EXPAND_PLAYER)
+            navCommands.tryEmit(NavCommand.ExpandPlayer)
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_START_WAVE, false)) {
+            intent.removeExtra(EXTRA_START_WAVE)
+            startMyWave()
+            navCommands.tryEmit(NavCommand.OpenWave)
+            return
+        }
+        val action = intent.action ?: return
+        if (action == Intent.ACTION_VIEW) {
+            val uri = intent.data
+            val mime = intent.type.orEmpty()
+            val scheme = uri?.scheme?.lowercase().orEmpty()
+            if (uri != null && (mime.startsWith("audio/") || scheme == "content" || scheme == "file")) {
+                scope.launch {
+                    val track = localAudio.trackFromUri(uri)
+                    if (track != null) {
+                        player.play(listOf(track))
+                        navCommands.tryEmit(NavCommand.ExpandPlayer)
+                    } else {
+                        notify(R.string.link_unsupported)
+                    }
+                }
+                return
+            }
+        }
+        val raw = when (action) {
+            Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            Intent.ACTION_VIEW -> intent.dataString.orEmpty()
+            else -> return
+        }.trim()
+        if (raw.isEmpty()) return
+        val parsed = parseIncomingLink(raw) ?: return
+        intent.action = null
+        scope.launch {
+            notify(R.string.link_opening)
+            try {
+                resolveAndOpenLink(parsed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                notify(R.string.link_unsupported)
+            }
+        }
+    }
+
+    private suspend fun resolveAndOpenLink(link: IncomingLink) {
+        when (link) {
+            is IncomingLink.SoundCloud -> {
+                when (val res = catalog.resolveExternalSoundCloud(link.url)) {
+                    is Catalog.ExternalResolution.SingleTrack -> {
+                        player.play(listOf(res.track))
+                        navCommands.tryEmit(NavCommand.ExpandPlayer)
+                    }
+                    is Catalog.ExternalResolution.Collection -> {
+                        open(res.hit)
+                        navCommands.tryEmit(NavCommand.OpenRemote)
+                    }
+                }
+            }
+            is IncomingLink.YoutubeTrack -> {
+                val track = catalog.resolveYoutubeTrack(link.url, link.videoId)
+                player.play(listOf(track))
+                navCommands.tryEmit(NavCommand.ExpandPlayer)
+            }
+            is IncomingLink.YoutubePlaylist -> {
+                open(Hit(link.listId, "YouTube Playlist", "", "", link.url, Source.YT, Kind.PLAYLIST))
+                navCommands.tryEmit(NavCommand.OpenRemote)
+            }
+            is IncomingLink.YoutubeArtist -> {
+                open(Hit(link.url, "YouTube Artist", "", "", link.url, Source.YT, Kind.ARTIST))
+                navCommands.tryEmit(NavCommand.OpenRemote)
+            }
+            is IncomingLink.SpotifyShort -> {
+                val resolvedUrl = spotify.client.resolveShortLink(link.url)
+                val target = parseIncomingLink(resolvedUrl)
+                    ?: throw IllegalArgumentException("Unresolved Spotify short link")
+                if (target is IncomingLink.SpotifyShort) {
+                    throw IllegalArgumentException("Circular Spotify redirect")
+                }
+                resolveAndOpenLink(target)
+            }
+            is IncomingLink.SpotifyPlaylist -> {
+                importSpotifyLink(link.url)
+                navCommands.tryEmit(NavCommand.OpenSpotifyImport)
+            }
+            is IncomingLink.SpotifyTrack -> {
+                val meta = spotify.client.fetchPublicEntityMeta("track", link.trackId)
+                    ?: throw IllegalStateException("No Spotify track metadata")
+                val query = "${meta.second} ${meta.first}".trim()
+                val match = searchTracks(query, Source.YT).firstOrNull()
+                    ?: searchTracks(query, Source.SC).firstOrNull()
+                    ?: throw IllegalStateException("No matching track found")
+                player.play(listOf(match))
+                navCommands.tryEmit(NavCommand.ExpandPlayer)
+            }
+            is IncomingLink.SpotifyAlbum -> {
+                val meta = spotify.client.fetchPublicEntityMeta("album", link.albumId)
+                    ?: throw IllegalStateException("No Spotify album metadata")
+                val query = "${meta.second} ${meta.first}".trim()
+                val albumHit = catalog.search(query, Source.YT, Kind.ALBUM).firstOrNull()
+                    ?: catalog.search(query, Source.SC, Kind.ALBUM).firstOrNull()
+                if (albumHit != null) {
+                    open(albumHit)
+                    navCommands.tryEmit(NavCommand.OpenRemote)
+                } else {
+                    val tracks = searchTracks(query, Source.YT).ifEmpty { searchTracks(query, Source.SC) }
+                    if (tracks.isNotEmpty()) {
+                        player.play(tracks)
+                        navCommands.tryEmit(NavCommand.ExpandPlayer)
+                    } else throw IllegalStateException("Album not found")
+                }
+            }
+            is IncomingLink.SpotifyArtist -> {
+                val meta = spotify.client.fetchPublicEntityMeta("artist", link.artistId)
+                    ?: throw IllegalStateException("No Spotify artist metadata")
+                val artistHit = catalog.search(meta.first, Source.YT, Kind.ARTIST).firstOrNull()
+                    ?: catalog.search(meta.first, Source.SC, Kind.ARTIST).firstOrNull()
+                    ?: throw IllegalStateException("Artist not found")
+                open(artistHit)
+                navCommands.tryEmit(NavCommand.OpenRemote)
+            }
+        }
+    }
+
     fun edit(block: suspend Settings.() -> Unit) { scope.launch { settings.block() } }
 }

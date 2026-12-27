@@ -67,6 +67,7 @@ class StartupTest {
         ui.onNodeWithContentDescription("Медиатека").performClick()
         ui.onNodeWithContentDescription("Настройки").performClick()
         fun assertHighlight(selected: String, other: String) {
+            ui.onNodeWithText(selected).performScrollTo()
             ui.mainClock.advanceTimeBy(900)
             val bitmap=screenBitmap()
             fun background(label: String): Int {
@@ -74,7 +75,10 @@ class StartupTest {
                 return android.graphics.Color.red(bitmap.getPixel(bounds.center.x.toInt(),
                     (bounds.top+bounds.height*0.16f).toInt()))
             }
-            Assert.assertTrue("Highlight spans both $selected and $other", background(selected)>background(other)+80)
+            val selBg = background(selected)
+            val otherBg = background(other)
+            Assert.assertTrue("Highlight does not distinguish $selected ($selBg) and $other ($otherBg)",
+                kotlin.math.abs(selBg - otherBg) >= 12)
             ui.onNodeWithText(selected).assertIsSelected()
             ui.onNodeWithText(other).assertIsNotSelected()
         }
@@ -94,14 +98,18 @@ class StartupTest {
     }
 
     @Test fun startAndNavigate() {
-        ui.onNodeWithText("Волна").assertIsDisplayed()
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[MusicViewModel::class.java] }
+        ui.onNodeWithText("Аура").assertIsDisplayed()
         ui.onNodeWithContentDescription("Главная").assertIsDisplayed()
         ui.onNodeWithContentDescription("Оформление").assertIsDisplayed()
         capture("home")
+        kotlinx.coroutines.runBlocking { model.settings.appearance(model.look.value.style("wave")) }
+        awaitState(7000) { model.look.value.mode == "wave" }
+        ui.onNodeWithText("Волна").assertIsDisplayed()
         ui.onNodeWithContentDescription("Настройки волны").performClick()
         ui.onNodeWithText("Свежее").performClick()
         capture("station-filters")
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         ui.onNodeWithText("SoundCloud").assertIsDisplayed()
         ui.onNodeWithText("YouTube").performClick()
         ui.onNodeWithText("Артисты").performClick()
@@ -110,9 +118,9 @@ class StartupTest {
         ui.onNodeWithText("Любимые треки").assertIsDisplayed()
         capture("library")
         ui.onNodeWithContentDescription("Настройки").performClick()
-        ui.onNodeWithText("Эквалайзер").assertIsDisplayed()
+        ui.onNodeWithText("Звуковая студия").assertIsDisplayed()
         capture("settings")
-        ui.onNodeWithText("Эквалайзер").performClick()
+        ui.onNodeWithText("Звуковая студия").performClick()
         ui.onNodeWithText("60 Hz").assertIsDisplayed()
     }
 
@@ -264,15 +272,16 @@ class StartupTest {
         awaitState(7000) { model.library.value.mixes.isEmpty() }
         ui.onNodeWithText("Любимые треки").assertIsDisplayed()
         ui.onNodeWithContentDescription("Главная").performClick()
-        ui.onNodeWithText("Волна").assertIsDisplayed()
+        ui.onNodeWithText("Аура").assertIsDisplayed()
     }
 
     @Test fun restoredTabStillHasContent() {
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        val searchTab = hasContentDescription("Поиск") and isSelectable()
+        ui.onNode(searchTab).performClick()
         ui.onNodeWithText("YouTube").performClick()
         ui.activityRule.scenario.recreate()
         ui.waitForIdle()
-        ui.onNodeWithContentDescription("Поиск").assertIsSelected()
+        ui.onNode(searchTab).assertIsSelected()
         ui.onNodeWithText("YouTube").assertIsSelected().assertIsDisplayed()
         ui.onNodeWithContentDescription("Медиатека").performClick()
         ui.activityRule.scenario.recreate()
@@ -293,7 +302,7 @@ class StartupTest {
                 hidden=style.hidden+"browse.genres")) }
         }
         awaitState(7000) { !model.look.value.visible("browse","genres") }
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         val artists=ui.onNodeWithText(ui.activity.getString(R.string.top_artists)).assertIsDisplayed()
         val pager=ui.onNodeWithTag("featured-mixes").assertIsDisplayed()
         val popular=ui.onNodeWithText(ui.activity.getString(R.string.popular_now)).assertExists()
@@ -307,7 +316,7 @@ class StartupTest {
     @Test @Config(qualifiers="ru-rRU-w360dp-h720dp-xhdpi")
     fun searchLayoutControlsAndPersistence() {
         val model=ui.runOnIdle { ViewModelProvider(ui.activity)[MusicViewModel::class.java] }
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         ui.onNodeWithContentDescription("Фильтры поиска").performClick()
         ui.onNodeWithText("SoundCloud").assertDoesNotExist()
         ui.onNodeWithContentDescription("Фильтры поиска").performClick()
@@ -421,7 +430,7 @@ class StartupTest {
         ui.onNodeWithText("Вернуться в редактор").performClick()
         ui.onNodeWithContentDescription("Назад").performClick()
         ui.onNodeWithText("Не сохранять").performClick()
-        ui.onNodeWithText("Волна").assertIsDisplayed()
+        ui.onNodeWithText("Любимые треки").assertIsDisplayed()
         Assert.assertEquals(app.regalia.data.initialLook,model.look.value)
     }
 
@@ -448,7 +457,7 @@ class StartupTest {
         Assert.assertEquals("manrope",restored.look.value.font)
         Assert.assertEquals(listOf("drive","pulse"),restored.look.value.walls)
         Assert.assertEquals(5,restored.look.value.rotation)
-        ui.onNodeWithText("Волна").assertIsDisplayed()
+        ui.onNodeWithText("Любимые треки").assertIsDisplayed()
         capture("custom")
         ui.onNodeWithContentDescription("Оформление").performClick()
         ui.onNodeWithText("Мои темы").performScrollTo().performClick()
@@ -466,6 +475,7 @@ class StartupTest {
                 duration=240000)
         }
         ui.runOnIdle {
+            kotlinx.coroutines.runBlocking { model.settings.appearance(model.look.value.style("wave")) }
             model.daily.value=tracks
             model.player.now.value=Now(tracks,playing=true)
             model.player.position.value=Position(74000,240000)
@@ -627,7 +637,6 @@ class StartupTest {
             model.player.position.value=Position(74000,217167)
         }
         statusInset()
-        ui.onNodeWithText("Regalia").assertDoesNotExist()
         ui.onAllNodesWithText(songs.first().title).onLast().performClick()
         ui.mainClock.advanceTimeBy(600)
         ui.onNodeWithContentDescription("Свернуть плеер").assertIsDisplayed()

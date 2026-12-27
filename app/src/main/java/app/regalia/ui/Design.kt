@@ -45,9 +45,11 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.palette.graphics.Palette
 import app.regalia.R
 import app.regalia.domain.Track
+import app.regalia.domain.highResArtworkUrl
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Size as CoilSize
 import kotlinx.coroutines.*
 import kotlin.math.*
 
@@ -120,18 +122,26 @@ internal val actions @Composable get() = LocalActions.current
 
 @Composable internal fun Pill(text: String, selected: Boolean = false, icon: ImageVector? = null,
                              modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val bento = look.mode == "bento"
     val accent = Lilac
     val fg = if (selected) AccentDark else White
     val shape = CircleShape
-    val bgModifier = if (selected) {
-        Modifier
+    val bgModifier = when {
+        selected && bento -> Modifier
+            .background(accent, shape)
+            .border(1.dp, accent, shape)
+        bento -> Modifier
+            .background(Panel, shape)
+            .border(1.dp, bentoHairline(), shape)
+        selected -> Modifier
             .background(Brush.verticalGradient(listOf(lerp(accent, Color.White, .12f), accent)), shape)
             .border(1.dp, Brush.verticalGradient(listOf(Color.White.copy(.36f), Color.White.copy(.08f))), shape)
-    } else {
-        val fill by animateColorAsState(White.copy(.075f), label = "pill")
-        Modifier
-            .background(fill, shape)
-            .border(1.dp, Brush.verticalGradient(listOf(White.copy(.14f), White.copy(.05f))), shape)
+        else -> {
+            val fill by animateColorAsState(White.copy(.075f), label = "pill")
+            Modifier
+                .background(fill, shape)
+                .border(1.dp, Brush.verticalGradient(listOf(White.copy(.14f), White.copy(.05f))), shape)
+        }
     }
     Row(modifier.clip(shape).then(bgModifier).pressClick(.96f, onClick)
         .padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically,
@@ -512,10 +522,34 @@ internal val actions @Composable get() = LocalActions.current
 
 @Composable internal fun Cover(url: String, mod: Modifier, radius: Dp = 13.dp, key: String = url) {
     val color = remember(key) { Color.hsl((key.hashCode().toLong().absoluteValue % 360).toFloat(),.43f,.34f) }
+    val upgraded = remember(url) { highResArtworkUrl(url) }
+    var useFallback by remember(url) { mutableStateOf(false) }
+    val activeUrl = if (useFallback || upgraded.isBlank()) url else upgraded
+    val context = LocalContext.current
     Box(mod.clip(RoundedCornerShape(radius)).background(Brush.linearGradient(listOf(color,Panel))),
         contentAlignment=Alignment.Center) {
         Icon(Icons.Rounded.GraphicEq,null,Modifier.fillMaxSize(.45f),tint=Color.White.copy(.45f))
-        if (url.isNotBlank()) AsyncImage(url,null,Modifier.matchParentSize(),contentScale=ContentScale.Crop)
+        if (activeUrl.isNotBlank()) {
+            val request = remember(context, activeUrl) {
+                ImageRequest.Builder(context)
+                    .data(activeUrl)
+                    .size(CoilSize.ORIGINAL)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.High,
+                onError = {
+                    if (!useFallback && upgraded != url && url.isNotBlank()) {
+                        useFallback = true
+                    }
+                }
+            )
+        }
     }
 }
 @Composable internal fun Cover(song: Track, mod: Modifier, radius: Dp = 13.dp) = Cover(song.art,mod,radius,song.id)

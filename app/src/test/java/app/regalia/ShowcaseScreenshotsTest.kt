@@ -280,7 +280,7 @@ class ShowcaseScreenshotsTest {
                 reasons = mapOf(oneWay.id to WaveReason.SimilarTo("jeans", "2hollis"))
             )
         }
-        ui.onNodeWithContentDescription("Аура").performClick()
+        ui.onNode(hasContentDescription("Аура") and isSelectable()).performClick()
         awaitState(5_000) { ui.onAllNodesWithText("one way ticket").fetchSemanticsNodes().isNotEmpty() }
         settle(24, 120)
         setPositionAndCapture("wave", 58_000L, 140_000L)
@@ -294,8 +294,8 @@ class ShowcaseScreenshotsTest {
             model.player.position.value = Position(74_000L, 181_000L)
         }
 
-        // 4. Search tab (FeaturedMixes + v1.1 glowing vector GenreTiles)
-        ui.onNodeWithContentDescription("Поиск").performClick()
+        // 4. Search tab (FeaturedMixes + Bento GenreTiles)
+        ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         awaitState(10_000) {
             ui.onAllNodes(hasTestTag("loaded-cover-" + jeans.id) and hasAnyAncestor(hasTestTag("featured-mixes")), useUnmergedTree = true)
                 .fetchSemanticsNodes().isNotEmpty()
@@ -363,14 +363,14 @@ class ShowcaseScreenshotsTest {
         ui.runOnIdle { model.spotify.signOut() }
 
         // 9. Appearance editor
-        ui.onNodeWithContentDescription("Главная").performClick()
+        ui.onNode(hasContentDescription("Главная") and isSelectable()).performClick()
         settle(10, 90)
         ui.onNodeWithContentDescription("Оформление").performClick()
         awaitState(6_000) { ui.onAllNodesWithText("Стиль интерфейса").fetchSemanticsNodes().isNotEmpty() }
         settle(18, 100)
         capture("appearance")
 
-        // 10. Spotify style theme
+        // 10. SoundCloud / Wave style theme (classic showcase variant)
         ui.onNodeWithTag("style-spotify").performClick()
         ui.onNodeWithText("Применить").performClick()
         awaitState(10_000) { model.look.value.mode == "spotify" && ui.onAllNodesWithText("Для тебя").fetchSemanticsNodes().isNotEmpty() }

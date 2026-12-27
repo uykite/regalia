@@ -108,6 +108,10 @@ import androidx.compose.ui.zIndex
             ToggleRow(stringResource(R.string.animation),d.motion) { update(d.copy(motion=it)) }
             TuneRow(R.string.glow,d.glow,0..100) { update(d.copy(glow=it)) }
         }
+        ToggleRow(stringResource(R.string.live_visualizer),d.visualizer) { update(d.copy(visualizer=it)) }
+        if (d.visualizer) {
+            ToggleRow(stringResource(R.string.player_spectrum),d.spectrum) { update(d.copy(spectrum=it)) }
+        }
     }
 }
 

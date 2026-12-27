@@ -41,6 +41,12 @@ import app.regalia.playback.Now
     val buttons = style.player.filter { style.visible("player",it) }
     val shape = radius
     val spotify = style.mode=="spotify"
+    val audioLevels by p.audioLevels.collectAsStateWithLifecycle()
+    val bassPulse by animateFloatAsState(
+        targetValue = if (now.playing && style.visualizer && style.motion) audioLevels.bass else 0f,
+        animationSpec = if (style.motion) tween(90) else snap(),
+        label = "playerBassPulse"
+    )
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = maxHeight - inset
         val width = maxWidth.coerceAtMost(540.dp)
@@ -62,7 +68,10 @@ import app.regalia.playback.Now
                 if (style.motion) smoothSpring() else snap(),
                 label = "playerArtScale"
             )
-            Box(Modifier.size(artSize).graphicsLayer { scaleX = artScale; scaleY = artScale }.alpha(style.coverOpacity/100f)
+            val artAccent = if (style.visualizer) rememberArtAccentColor(song) else Lilac
+            val pulseBoost = if (now.playing && style.visualizer) bassPulse * 0.028f else 0f
+            Box(Modifier.size(artSize).graphicsLayer { scaleX = artScale + pulseBoost; scaleY = artScale + pulseBoost }.alpha(style.coverOpacity/100f)
+                .then(if (now.playing && style.visualizer) Modifier.visualizerArtHalo(artAccent, bassPulse, shape) else Modifier)
                 .shadow(if(now.playing) 24.dp else 10.dp,androidx.compose.foundation.shape.RoundedCornerShape(shape)).playerDrag(song.id,scroll)) {
                 if(style.motion) androidx.compose.animation.AnimatedContent(
                     targetState = song,
@@ -100,6 +109,14 @@ import app.regalia.playback.Now
                 }
             }
             RecordingStatus(song,now)
+            if (style.visualizer && style.spectrum) {
+                Spacer(Modifier.height(10.dp))
+                LiveSpectrumBar(
+                    levels = audioLevels,
+                    playing = now.playing,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(20.dp)
+                )
+            }
             WaveControl(song)
             Row(Modifier.fillMaxWidth().padding(vertical=9.dp),verticalAlignment=Alignment.CenterVertically,
                 horizontalArrangement=Arrangement.SpaceBetween) {
@@ -161,7 +178,12 @@ import app.regalia.playback.Now
             },if(now.repeat != Player.REPEAT_MODE_OFF) Lilac else Quiet) { p.repeat() }
         "lyrics" -> Action(Icons.Rounded.Lyrics,R.string.lyrics) { nav.overlay(Overlay.Lyrics) }
         "download" -> DownloadButton(song)
-        "eq" -> Action(Icons.Rounded.Tune,R.string.equalizer) { nav.overlay(Overlay.Eq) }
+        "eq" -> {
+            val prefs by model.prefs.collectAsStateWithLifecycle()
+            val loop by p.loop.collectAsStateWithLifecycle()
+            val active = prefs.tone.hasActiveAudioFx || loop.active
+            Action(Icons.Rounded.Tune, R.string.sound_studio, if (active) Lilac else White) { nav.overlay(Overlay.Eq) }
+        }
         "timer" -> TimerIndicator()
         "queue" -> Action(Icons.AutoMirrored.Rounded.QueueMusic,R.string.queue) { nav.overlay(Overlay.Queue) }
     }
@@ -179,6 +201,7 @@ import app.regalia.playback.Now
 }
 
 @Composable internal fun DownloadButton(song: Track) {
+    if (song.local) return
     val model = vm
     val nav = actions
     val progress by model.audio.progress.collectAsStateWithLifecycle()
@@ -202,6 +225,7 @@ import app.regalia.playback.Now
     val player = vm.player
     val wave by vm.wave.collectAsStateWithLifecycle()
     val pos by player.position.collectAsStateWithLifecycle()
+    val loop by player.loop.collectAsStateWithLifecycle()
     val fallback = remember(song.id) { waveform(emptyList(),song.id) }
     val bars = wave.ifEmpty { fallback }
     val length = pos.duration.coerceAtLeast(1)
@@ -248,6 +272,19 @@ import app.regalia.playback.Now
         }
         paint(textColor.copy(.27f))
         clipRect(right=progress) { paint(accent) }
+        if (length > 1) {
+            val aX = loop.startMs?.let { (it.toFloat() / length).coerceIn(0f, 1f) * size.width }
+            val bX = loop.endMs?.let { (it.toFloat() / length).coerceIn(0f, 1f) * size.width }
+            if (aX != null && bX != null && loop.active) {
+                drawRect(
+                    color = accent.copy(0.20f),
+                    topLeft = Offset(minOf(aX, bX), 0f),
+                    size = Size(kotlin.math.abs(bX - aX), size.height)
+                )
+            }
+            if (aX != null) drawLine(accent, Offset(aX, 0f), Offset(aX, size.height), 2.dp.toPx())
+            if (bX != null) drawLine(accent, Offset(bX, 0f), Offset(bX, size.height), 2.dp.toPx())
+        }
         if (scrub != null) drawLine(textColor,Offset(progress,0f),Offset(progress,size.height),2.dp.toPx())
     }
     if(desktop) Box(Modifier.padding(top=if(compact) 0.dp else 15.dp)) {

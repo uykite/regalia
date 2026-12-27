@@ -49,13 +49,17 @@ class BentoStyleTest {
         ui.waitForIdle()
     }
 
-    private fun capture(name: String) {
+    private fun capture(name: String, sheet: Boolean = false) {
         val dir = File("build/screenshots").apply { mkdirs() }
         val bitmap = ui.runOnIdle {
             val view = ui.activity.window.decorView
             val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             view.draw(canvas)
+            if (sheet) {
+                val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+                dialog?.window?.decorView?.draw(canvas)
+            }
             bmp
         }
         val width = 618
@@ -65,8 +69,12 @@ class BentoStyleTest {
         }
     }
 
-    @Test fun selectBentoStyleAndVerifyScreens() {
+    @Test fun defaultBentoCoversAllScreens() {
         val model = ui.runOnIdle { ViewModelProvider(ui.activity)[MusicViewModel::class.java] }
+        Assert.assertEquals("bento", model.look.value.mode)
+        Assert.assertEquals("system", model.look.value.scheme)
+        Assert.assertTrue(model.look.value.floating)
+
         val sample = listOf(
             Track("sc:101", "Midnight Skyline", "Nova Echo", "https://soundcloud.com/test/1", duration = 214000),
             Track("sc:102", "Glass Harbour", "Kite & Pine", "https://soundcloud.com/test/2", duration = 189000),
@@ -77,17 +85,11 @@ class BentoStyleTest {
             model.daily.value = sample
             model.feed.value = Feed(items = sample, loading = false)
         }
-        ui.onNodeWithContentDescription("Оформление").performClick()
-        ui.onNodeWithTag("style-bento").assertIsDisplayed().performClick()
         settle()
-        capture("bento-appearance")
-        ui.onNodeWithText("Применить").performClick()
-        awaitState(10000) {
-            model.look.value.mode == "bento" &&
-                ui.onAllNodesWithContentDescription("Оформление").fetchSemanticsNodes().isNotEmpty()
-        }
-        Assert.assertEquals("light", model.look.value.scheme)
-        Assert.assertTrue(model.look.value.floating)
+
+        // Light Home
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("light")) }
+        awaitState(7000) { model.look.value.scheme == "light" }
         settle()
 
         val allTab = hasText("Все") and isSelectable()
@@ -98,20 +100,21 @@ class BentoStyleTest {
         ui.onNodeWithText("Любимые треки").assertIsDisplayed()
         capture("bento-home-light")
 
-        // Switch tabs via BentoSegmentedControl
-        ui.onNodeWithText("Музыка").performClick()
+        // Appearance screen (Bento first in 2x2 grid)
+        ui.onNodeWithContentDescription("Оформление").performClick()
+        ui.onNodeWithTag("style-bento").assertIsDisplayed()
         settle()
-        ui.onNodeWithText("Музыка").assertIsSelected()
-        ui.onNode(allTab).performClick()
+        capture("bento-appearance")
+        ui.onNodeWithContentDescription("Назад").performClick()
         settle()
 
-        // Switch Bento to Dark scheme
+        // Dark Home
         runBlocking { model.settings.appearance(model.look.value.switchScheme("dark")) }
         awaitState(7000) { model.look.value.scheme == "dark" }
         settle()
         capture("bento-home-dark")
 
-        // Show Mini player and open BentoFullPlayer
+        // Player with clean BentoWaveform & Up Next card
         ui.runOnIdle {
             model.player.now.value = Now(sample, playing = true)
             model.player.position.value = Position(74000, 214000)
@@ -124,12 +127,126 @@ class BentoStyleTest {
         ui.onNodeWithContentDescription("Свернуть плеер").performClick()
         settle()
 
-        // Navigate Search & Library in Bento mode
+        // Search & Discover
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("light")) }
+        awaitState(7000) { model.look.value.scheme == "light" }
         ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
         settle()
         ui.onNodeWithText("SoundCloud").assertIsDisplayed()
+        capture("bento-search")
+
+        // Library
         ui.onNodeWithContentDescription("Медиатека").performClick()
         settle()
         ui.onNodeWithText("Любимые треки").assertIsDisplayed()
+        capture("bento-library")
+
+        // Aura Light & Dark (live playback)
+        ui.runOnIdle {
+            model.player.waveActive.value = true
+            model.player.now.value = Now(sample, index = 0, playing = true)
+            model.player.position.value = Position(74000, 214000)
+        }
+        ui.onNode(hasContentDescription("Аура") and isSelectable()).performClick()
+        settle()
+        capture("bento-aura-light")
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("dark")) }
+        awaitState(7000) { model.look.value.scheme == "dark" }
+        settle()
+        capture("bento-aura-dark")
+
+        // Track Menu Bottom Sheet in Bento Light
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("light")) }
+        awaitState(7000) { model.look.value.scheme == "light" }
+        settle()
+        ui.onNodeWithContentDescription("Другие действия").performClick()
+        settle()
+        capture("bento-sheet", sheet = true)
+    }
+
+    @Test fun tactileBentoToggleAndRhythm() {
+        val model = ui.runOnIdle { ViewModelProvider(ui.activity)[MusicViewModel::class.java] }
+        Assert.assertEquals("bento", model.look.value.mode)
+        Assert.assertFalse(model.look.value.tactile)
+
+        val sample = listOf(
+            Track("sc:101", "Midnight Skyline", "Nova Echo", "https://soundcloud.com/test/1", duration = 214000),
+            Track("sc:102", "Glass Harbour", "Kite & Pine", "https://soundcloud.com/test/2", duration = 189000),
+            Track("sc:103", "Static Horizon", "Velvet Run", "https://soundcloud.com/test/3", duration = 232000),
+            Track("sc:104", "Paper Signals", "Arlo West", "https://soundcloud.com/test/4", duration = 198000)
+        )
+        ui.runOnIdle {
+            model.daily.value = sample
+            model.feed.value = Feed(items = sample, loading = false)
+            model.player.now.value = Now(sample, playing = true)
+            model.player.position.value = Position(74000, 214000)
+        }
+        settle()
+
+        // Toggle Tactile Bento ON from Appearance editor and apply
+        ui.onNodeWithContentDescription("Оформление").performClick()
+        settle()
+        ui.onNodeWithTag("bento-tactile-toggle").assertIsDisplayed().performClick()
+        settle()
+        ui.onNodeWithText("Применить").performClick()
+        awaitState(7000) { model.look.value.tactile }
+
+        // Put "recent" above "shortcuts" to reproduce the old seam collision layout
+        val store = session.playerService.library
+        val reordered = model.look.value.home.toMutableList().apply {
+            remove("recent")
+            add(0, "recent")
+        }
+        runBlocking {
+            sample.forEach {
+                store.remember(it)
+                store.played(it)
+            }
+            model.settings.appearance(model.look.value.switchScheme("light").copy(home = reordered))
+        }
+        awaitState(7000) {
+            model.look.value.scheme == "light" &&
+                model.look.value.home.first() == "recent" &&
+                model.library.value.recent.isNotEmpty()
+        }
+        settle()
+        capture("bento-tactile-home-light")
+
+        // Dark Tactile Home
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("dark")) }
+        awaitState(7000) { model.look.value.scheme == "dark" }
+        settle()
+        capture("bento-tactile-home-dark")
+
+        // Tactile Full Player
+        runBlocking { model.settings.appearance(model.look.value.switchScheme("light")) }
+        awaitState(7000) { model.look.value.scheme == "light" }
+        settle()
+        ui.onAllNodesWithText("Midnight Skyline").onLast().assertIsDisplayed().performClick()
+        settle()
+        ui.onNodeWithTag("player-scroll").assertIsDisplayed()
+        capture("bento-tactile-player")
+        ui.onNodeWithContentDescription("Свернуть плеер").performClick()
+        settle()
+
+        // Tactile Aura Light
+        ui.runOnIdle {
+            model.player.waveActive.value = true
+            model.player.now.value = Now(sample, index = 0, playing = true)
+            model.player.position.value = Position(74000, 214000)
+        }
+        ui.onNode(hasContentDescription("Аура") and isSelectable()).performClick()
+        settle()
+        capture("bento-tactile-aura-light")
+
+        // Toggle Tactile Bento OFF from Settings screen
+        ui.onNodeWithContentDescription("Назад").performClick()
+        settle()
+        ui.onNodeWithContentDescription("Медиатека").performClick()
+        settle()
+        ui.onNodeWithContentDescription("Настройки").performClick()
+        settle()
+        ui.onNodeWithText("Тактильный стиль").assertIsDisplayed().performClick()
+        awaitState(7000) { !model.look.value.tactile }
     }
 }

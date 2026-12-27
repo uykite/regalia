@@ -1,0 +1,2154 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Regalia · Bento Tactile Prototype (Braun / Apple / TE)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --stage-bg: #E9ECEF;
+    --stage-panel: rgba(255, 255, 255, 0.86);
+    --stage-border: rgba(17, 19, 24, 0.08);
+    --stage-text: #111318;
+    --stage-muted: #5F6673;
+
+    /* Phone theme — Light (default) */
+    --bg: #F4F5F8;
+    --surface: #FFFFFF;
+    --surface-soft: rgba(255, 255, 255, 0.78);
+    --surface-glass: rgba(255, 255, 255, 0.84);
+    --track: rgba(17, 19, 24, 0.06);
+    --ink: #111318;
+    --muted: #646A77;
+    --hairline: rgba(17, 19, 24, 0.075);
+    --specular: rgba(255, 255, 255, 0.92);
+    --card-shadow:
+      0 1px 2px rgba(17, 19, 24, 0.04),
+      0 8px 24px -10px rgba(17, 19, 24, 0.09);
+    --card-shadow-strong:
+      0 2px 6px rgba(17, 19, 24, 0.05),
+      0 18px 40px -14px rgba(17, 19, 24, 0.14);
+    --accent: #0066FF;
+    --accent-soft: rgba(0, 102, 255, 0.10);
+    --accent-border: rgba(0, 102, 255, 0.30);
+    --accent-fg: #FFFFFF;
+    --led-green: #16C172;
+    --led-blue: #0066FF;
+    --pink: #FF3B6B;
+    --wave-idle: rgba(17, 19, 24, 0.14);
+    --dot-color: rgba(17, 19, 24, 0.042);
+    --grain-opacity: 0.032;
+    --veil-top: rgba(244, 245, 248, 0);
+    --veil-mid: rgba(244, 245, 248, 0.88);
+    --veil-bot: rgba(244, 245, 248, 0.98);
+    --art-tint-a: rgba(120, 108, 96, 0.18);
+    --art-tint-b: rgba(0, 102, 255, 0.11);
+    --art-shadow: rgba(90, 82, 74, 0.32);
+    --badge-on-img: rgba(15, 17, 22, 0.56);
+    --scrim-end: rgba(12, 14, 18, 0.82);
+  }
+
+  [data-theme="dark"] {
+    --stage-bg: #07080B;
+    --stage-panel: rgba(20, 23, 31, 0.86);
+    --stage-border: rgba(255, 255, 255, 0.09);
+    --stage-text: #F4F6FA;
+    --stage-muted: #8E95A5;
+
+    --bg: #0B0D12;
+    --surface: #14171F;
+    --surface-soft: rgba(20, 23, 31, 0.80);
+    --surface-glass: rgba(22, 26, 35, 0.82);
+    --track: rgba(255, 255, 255, 0.07);
+    --ink: #F4F6FA;
+    --muted: #8E95A5;
+    --hairline: rgba(255, 255, 255, 0.085);
+    --specular: rgba(255, 255, 255, 0.09);
+    --card-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.45),
+      0 10px 26px -12px rgba(0, 0, 0, 0.65);
+    --card-shadow-strong:
+      0 2px 8px rgba(0, 0, 0, 0.5),
+      0 22px 46px -14px rgba(0, 0, 0, 0.82);
+    --accent-soft: rgba(0, 102, 255, 0.20);
+    --accent-border: rgba(0, 102, 255, 0.42);
+    --wave-idle: rgba(255, 255, 255, 0.20);
+    --dot-color: rgba(255, 255, 255, 0.05);
+    --grain-opacity: 0.028;
+    --veil-top: rgba(11, 13, 18, 0);
+    --veil-mid: rgba(11, 13, 18, 0.88);
+    --veil-bot: rgba(11, 13, 18, 0.98);
+    --art-tint-a: rgba(140, 128, 118, 0.24);
+    --art-tint-b: rgba(0, 102, 255, 0.22);
+    --art-shadow: rgba(120, 112, 104, 0.36);
+  }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(0, 102, 255, 0.07), transparent 42%),
+      radial-gradient(circle at 86% 85%, rgba(255, 168, 120, 0.08), transparent 44%),
+      var(--stage-bg);
+    color: var(--stage-text);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 28px 20px;
+    transition: background-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), color 0.32s ease;
+  }
+
+  .stage {
+    width: 100%;
+    max-width: 980px;
+    display: flex;
+    gap: 44px;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+  }
+
+  /* Side Braun / TE Studio Control Panel */
+  .studio-panel {
+    width: 340px;
+    background: var(--stage-panel);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--stage-border);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.55),
+      0 24px 60px -28px rgba(0, 0, 0, 0.22);
+    border-radius: 26px;
+    padding: 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+  }
+  [data-theme="dark"] .studio-panel {
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      0 28px 64px -26px rgba(0, 0, 0, 0.75);
+  }
+
+  .studio-eyebrow {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .studio-title {
+    margin: 4px 0 0;
+    font-size: 20px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.2;
+  }
+  .studio-sub {
+    margin: 5px 0 0;
+    font-size: 12.5px;
+    color: var(--stage-muted);
+    line-height: 1.45;
+  }
+
+  .ctrl-group {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .ctrl-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--stage-muted);
+    display: flex;
+    justify-content: space-between;
+  }
+  .seg-ctrl {
+    display: flex;
+    background: var(--track);
+    border: 1px solid var(--hairline);
+    border-radius: 12px;
+    padding: 3px;
+    gap: 2px;
+  }
+  .seg-btn {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    color: var(--stage-muted);
+    font-family: 'Inter', sans-serif;
+    font-size: 12.5px;
+    font-weight: 600;
+    padding: 7px 6px;
+    border-radius: 9px;
+    cursor: pointer;
+    transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .seg-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 2px 8px rgba(0, 0, 0, 0.10);
+  }
+  [data-theme="dark"] .seg-btn.active {
+    background: var(--accent);
+    color: #fff;
+    box-shadow: 0 4px 12px rgba(0, 102, 255, 0.35);
+  }
+
+  .track-picker {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+  .tp-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 8px;
+    border-radius: 11px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: left;
+    transition: all 0.18s ease;
+    overflow: hidden;
+  }
+  .tp-btn:hover { transform: translateY(-1px); }
+  .tp-btn.active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .tp-swatch {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    flex-shrink: 0;
+  }
+  .tp-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .upgrade-list {
+    border-top: 1px solid var(--hairline);
+    padding-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .upgrade-item {
+    display: flex;
+    gap: 9px;
+    font-size: 12px;
+    line-height: 1.38;
+    color: var(--stage-muted);
+    align-items: flex-start;
+  }
+  .upgrade-idx {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    border-radius: 6px;
+    padding: 1px 5px;
+    margin-top: 1px;
+    flex-shrink: 0;
+  }
+  .upgrade-item strong { color: var(--stage-text); font-weight: 600; }
+
+  /* Realistic Phone Frame */
+  .phone-wrap {
+    position: relative;
+    padding: 11px;
+    border-radius: 54px;
+    background: linear-gradient(145deg, #2D313A, #121419 52%, #242730);
+    box-shadow:
+      inset 0 1px 1px rgba(255, 255, 255, 0.25),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.08),
+      0 34px 80px -24px rgba(0, 0, 0, 0.42),
+      0 12px 24px -10px rgba(0, 0, 0, 0.22);
+  }
+  .phone {
+    position: relative;
+    width: 393px;
+    height: 852px;
+    border-radius: 44px;
+    overflow: hidden;
+    background-color: var(--bg);
+    color: var(--ink);
+    transition: background-color 0.32s cubic-bezier(0.16, 1, 0.3, 1), color 0.32s ease;
+    isolation: isolate;
+  }
+
+  /* Dynamic Mesh + Dot Grid + Grain Backdrop */
+  .phone-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .mesh {
+    position: absolute;
+    inset: -20%;
+    background:
+      radial-gradient(circle at 22% 18%, var(--art-tint-a), transparent 46%),
+      radial-gradient(circle at 82% 28%, var(--art-tint-b), transparent 48%),
+      radial-gradient(circle at 78% 82%, rgba(255, 200, 168, 0.14), transparent 44%);
+    filter: blur(24px);
+    transition: background 0.55s ease;
+    animation: meshDrift 14s ease-in-out infinite alternate;
+  }
+  @keyframes meshDrift {
+    0% { transform: translate(0, 0) scale(1); }
+    100% { transform: translate(14px, -10px) scale(1.04); }
+  }
+  .dots {
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--dot-color) 1.1px, transparent 1.1px);
+    background-size: 22px 22px;
+    transition: opacity 0.25s ease;
+  }
+  .grain {
+    position: absolute;
+    inset: 0;
+    opacity: var(--grain-opacity);
+    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 120 120' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.88' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  }
+
+  /* Status Bar */
+  .status-bar {
+    position: relative;
+    z-index: 20;
+    height: 46px;
+    padding: 14px 26px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+  }
+  .status-icons {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  /* Screens Container */
+  .screen {
+    position: absolute;
+    inset: 46px 0 0 0;
+    z-index: 5;
+    display: none;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .screen.active {
+    display: flex;
+    animation: screenIn 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes screenIn {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  /* Home Header */
+  .home-header {
+    padding: 8px 16px 12px;
+    position: relative;
+    z-index: 12;
+  }
+  .home-top {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .brand-title {
+    flex: 1;
+    font-size: 25px;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-ver {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    border: 1px solid var(--hairline);
+    background: var(--surface-soft);
+    padding: 2px 6px;
+    border-radius: 99px;
+    margin-top: 2px;
+  }
+  .icon-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow: inset 0 1px 0 var(--specular), var(--card-shadow);
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease;
+  }
+  .icon-btn:active { transform: scale(0.92); }
+  .icon-btn svg { width: 18px; height: 18px; }
+
+  .home-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 0 166px;
+    scrollbar-width: none;
+  }
+  .home-scroll::-webkit-scrollbar { display: none; }
+
+  /* Tactile Card Surface */
+  .t-card {
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 20px;
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      var(--card-shadow);
+    transition: transform 0.18s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s ease, background-color 0.28s ease, border-color 0.25s ease;
+  }
+  .t-card:active { transform: scale(0.975); }
+
+  /* Section Headers */
+  .sec-head {
+    padding: 0 16px;
+    margin: 22px 0 11px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sec-head.first { margin-top: 4px; }
+  .sec-title-wrap {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+  .sec-idx {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--accent);
+    letter-spacing: 0.04em;
+    opacity: 0.9;
+  }
+  .sec-title {
+    font-size: 18.5px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+  .see-all {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: inset 0 1px 0 var(--specular), 0 1px 3px rgba(0, 0, 0, 0.04);
+    border-radius: 99px;
+    padding: 4px 11px;
+    cursor: pointer;
+  }
+
+  /* Horizontal Shelf with Edge Fade */
+  .shelf-wrap {
+    position: relative;
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 22px), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 16px, #000 calc(100% - 22px), transparent 100%);
+  }
+  .shelf {
+    display: flex;
+    gap: 12px;
+    padding: 2px 16px 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .shelf::-webkit-scrollbar { display: none; }
+  .shelf-card {
+    width: 146px;
+    flex-shrink: 0;
+    padding: 10px;
+    cursor: pointer;
+    position: relative;
+  }
+  .shelf-cover {
+    width: 100%;
+    aspect-ratio: 1;
+    border-radius: 13px;
+    overflow: hidden;
+    position: relative;
+    border: 1px solid rgba(0, 0, 0, 0.06);
+    box-shadow: 0 10px 22px -10px var(--tile-shadow, rgba(0, 0, 0, 0.25));
+    transition: box-shadow 0.28s ease;
+  }
+  .shelf-card.is-playing {
+    border-color: var(--accent-border);
+  }
+  .shelf-title {
+    margin-top: 9px;
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .shelf-meta {
+    margin-top: 2px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 11px;
+    color: var(--muted);
+    gap: 4px;
+  }
+  .shelf-artist {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mono-time {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    color: var(--muted);
+    flex-shrink: 0;
+  }
+
+  /* Hero Bento Grid */
+  .hero-section {
+    padding: 0 16px;
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .hero-row {
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    gap: 12px;
+  }
+  .hero-card {
+    height: 236px;
+    border-radius: 22px;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 2px 6px rgba(0, 0, 0, 0.08),
+      0 20px 38px -14px var(--art-shadow);
+    transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.45s ease;
+  }
+  .hero-card:active { transform: scale(0.975); }
+  .hero-art {
+    position: absolute;
+    inset: 0;
+    transition: transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .playing .hero-art { transform: scale(1.03); }
+  .hero-scrim {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      180deg,
+      rgba(12, 14, 18, 0.32) 0%,
+      rgba(12, 14, 18, 0.02) 34%,
+      rgba(12, 14, 18, 0.56) 66%,
+      rgba(10, 12, 16, 0.88) 100%
+    );
+  }
+  .hero-top {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 9px;
+    border-radius: 99px;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+  }
+  .badge.on-img {
+    background: var(--badge-on-img);
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    color: #fff;
+  }
+  .badge.live-blue {
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+  }
+  .badge.count-mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-variant-numeric: tabular-nums;
+    background: var(--track);
+    border: 1px solid var(--hairline);
+    color: var(--muted);
+    font-size: 10.5px;
+    padding: 3px 8px;
+  }
+  .led {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    flex-shrink: 0;
+  }
+  .led.green {
+    background: var(--led-green);
+    box-shadow: 0 0 8px var(--led-green);
+  }
+  .led.blue {
+    background: var(--led-blue);
+    box-shadow: 0 0 8px var(--led-blue);
+    animation: ledPulse 1.9s ease-in-out infinite;
+  }
+  @keyframes ledPulse {
+    0%, 100% { opacity: 1; box-shadow: 0 0 8px var(--led-blue); }
+    50% { opacity: 0.5; box-shadow: 0 0 2px var(--led-blue); }
+  }
+
+  /* Animated 4-bar Equalizer */
+  .eq {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 10px;
+  }
+  .eq i {
+    display: block;
+    width: 2px;
+    background: var(--led-green);
+    border-radius: 2px;
+    height: 4px;
+    transition: height 0.2s ease;
+  }
+  .playing .eq i { animation: eqBounce 0.9s ease-in-out infinite alternate; }
+  .playing .eq i:nth-child(1) { animation-duration: 0.62s; }
+  .playing .eq i:nth-child(2) { animation-duration: 0.85s; animation-delay: 0.15s; }
+  .playing .eq i:nth-child(3) { animation-duration: 0.54s; animation-delay: 0.3s; }
+  .playing .eq i:nth-child(4) { animation-duration: 0.78s; animation-delay: 0.1s; }
+  @keyframes eqBounce {
+    0% { height: 3px; }
+    100% { height: 10px; }
+  }
+
+  .hero-bottom {
+    position: absolute;
+    left: 13px;
+    right: 13px;
+    bottom: 13px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .hero-meta-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+  }
+  .hero-text { flex: 1; min-width: 0; }
+  .hero-title {
+    color: #fff;
+    font-size: 16.5px;
+    font-weight: 800;
+    letter-spacing: -0.025em;
+    line-height: 1.18;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .hero-sub {
+    color: rgba(255, 255, 255, 0.78);
+    font-size: 11px;
+    font-weight: 500;
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .hero-play {
+    width: 38px;
+    height: 38px;
+    border-radius: 99px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: var(--accent);
+    color: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    box-shadow: 0 6px 18px rgba(0, 102, 255, 0.45);
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .hero-play:active { transform: scale(0.88); }
+
+  /* Embedded Mini-Waveform inside Hero Card */
+  .hero-miniwave {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 7px;
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .miniwave-bars {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    height: 14px;
+  }
+  .miniwave-bars span {
+    flex: 1;
+    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.28);
+    transition: background-color 0.2s ease;
+  }
+  .miniwave-bars span.on { background: #4D94FF; }
+  .hero-time {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 500;
+    color: rgba(255, 255, 255, 0.80);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  /* Right Stacked Cards */
+  .hero-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .stack-card {
+    height: 112px;
+    padding: 13px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .aura-card {
+    border-color: var(--accent-border);
+  }
+  .aura-card-glow {
+    position: absolute;
+    inset: -30%;
+    pointer-events: none;
+    background:
+      radial-gradient(circle at 20% 25%, rgba(0, 102, 255, 0.18), transparent 46%),
+      radial-gradient(circle at 82% 76%, rgba(124, 92, 255, 0.16), transparent 48%),
+      radial-gradient(circle at 60% 10%, rgba(56, 189, 248, 0.12), transparent 42%);
+    animation: auraBreath 6.5s ease-in-out infinite alternate;
+  }
+  [data-theme="dark"] .aura-card-glow {
+    background:
+      radial-gradient(circle at 20% 25%, rgba(0, 102, 255, 0.30), transparent 48%),
+      radial-gradient(circle at 82% 76%, rgba(139, 92, 246, 0.25), transparent 48%);
+  }
+  @keyframes auraBreath {
+    0% { transform: scale(1) translate(0, 0); opacity: 0.82; }
+    100% { transform: scale(1.12) translate(8px, -6px); opacity: 1; }
+  }
+  .stack-top {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  .tile-ico {
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  }
+  .tile-ico.blue { background: rgba(0, 102, 255, 0.12); color: var(--accent); border: 1px solid rgba(0, 102, 255, 0.2); }
+  .tile-ico.pink { background: rgba(255, 59, 107, 0.12); color: var(--pink); border: 1px solid rgba(255, 59, 107, 0.2); }
+  .tile-ico.green { background: rgba(22, 193, 114, 0.13); color: #10B96B; border: 1px solid rgba(22, 193, 114, 0.22); }
+  .tile-ico.violet { background: rgba(124, 92, 255, 0.13); color: #7C5CFF; border: 1px solid rgba(124, 92, 255, 0.22); }
+  .stack-title {
+    position: relative;
+    z-index: 2;
+    font-size: 14.5px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .stack-sub {
+    position: relative;
+    z-index: 2;
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 2px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Compact 2-col Tiles */
+  .compact-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+  }
+  .compact-tile {
+    height: 64px;
+    padding: 0 12px;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    cursor: pointer;
+  }
+  .compact-thumb {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-shadow: 0 6px 14px -8px var(--tile-shadow, rgba(0, 0, 0, 0.25));
+  }
+  .compact-text { min-width: 0; flex: 1; }
+  .compact-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .compact-sub {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  /* Moods 2x2 Asymmetric Grid */
+  .moods-grid {
+    padding: 0 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .mood-row-a { display: grid; grid-template-columns: 1.32fr 1fr; gap: 12px; }
+  .mood-row-b { display: grid; grid-template-columns: 1fr 1.32fr; gap: 12px; }
+  .mood-card {
+    height: 126px;
+    border-radius: 20px;
+    position: relative;
+    overflow: hidden;
+    padding: 13px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    color: #fff;
+    cursor: pointer;
+    box-shadow: 0 14px 28px -14px rgba(0, 0, 0, 0.28);
+  }
+  .mood-card .badge { align-self: flex-start; }
+  .mood-name { font-size: 15px; font-weight: 800; letter-spacing: -0.02em; }
+  .mood-sub { font-size: 10.5px; opacity: 0.84; margin-top: 1px; }
+
+  /* Unified Floating Bottom Zone */
+  .bottom-zone {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 25;
+    padding: 28px 14px 12px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 9px;
+    pointer-events: none;
+    background: linear-gradient(
+      180deg,
+      var(--veil-top) 0%,
+      var(--veil-mid) 36%,
+      var(--veil-bot) 100%
+    );
+  }
+  .bottom-zone > * { pointer-events: auto; }
+
+  .mini-player {
+    width: 100%;
+    border-radius: 20px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--hairline);
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 14px 32px -12px rgba(0, 0, 0, 0.16);
+    padding: 8px 10px 10px;
+    position: relative;
+    overflow: hidden;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  [data-theme="dark"] .mini-player {
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 18px 36px -10px rgba(0, 0, 0, 0.72);
+  }
+  .mini-cover {
+    width: 42px;
+    height: 42px;
+    border-radius: 11px;
+    overflow: hidden;
+    flex-shrink: 0;
+    box-shadow: 0 6px 16px -6px var(--art-shadow);
+  }
+  .mini-info { flex: 1; min-width: 0; }
+  .mini-title {
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .mini-artist {
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mini-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .mini-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 99px;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .mini-btn.liked { color: var(--accent); }
+  .mini-progress {
+    position: absolute;
+    left: 14px;
+    right: 14px;
+    bottom: 0;
+    height: 2.5px;
+    border-radius: 99px;
+    background: var(--hairline);
+    overflow: hidden;
+  }
+  .mini-progress i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    width: 42%;
+    border-radius: 99px;
+    transition: width 0.12s linear;
+  }
+
+  .dock {
+    width: 94%;
+    max-width: 356px;
+    border-radius: 99px;
+    background: var(--surface-glass);
+    backdrop-filter: blur(22px);
+    -webkit-backdrop-filter: blur(22px);
+    border: 1px solid var(--hairline);
+    box-shadow:
+      inset 0 1px 0 var(--specular),
+      0 14px 32px -12px rgba(0, 0, 0, 0.14);
+    padding: 6px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .dock-item {
+    flex: 1;
+    height: 44px;
+    border-radius: 99px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-family: 'Inter', sans-serif;
+    font-size: 11.5px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .dock-item.active {
+    flex: 1.55;
+    background: var(--accent-soft);
+    border-color: var(--accent-border);
+    color: var(--accent);
+  }
+  .dock-item.aura-dot {
+    position: relative;
+  }
+  .dock-item.aura-dot::after {
+    content: '';
+    position: absolute;
+    top: 9px;
+    right: 26%;
+    width: 5px;
+    height: 5px;
+    border-radius: 99px;
+    background: var(--led-blue);
+    box-shadow: 0 0 6px var(--led-blue);
+  }
+  .dock-item.active.aura-dot::after { display: none; }
+
+  .home-indicator {
+    width: 124px;
+    height: 4px;
+    border-radius: 99px;
+    background: var(--ink);
+    opacity: 0.20;
+    margin-top: 2px;
+  }
+
+  /* ==================== BEFORE (CURRENT) OVERRIDES ==================== */
+  .phone.mode-before .dots { opacity: 0.9; }
+  .phone.mode-before .home-scroll { padding-top: 24px; }
+  .phone.mode-before .sec-idx,
+  .phone.mode-before .brand-ver,
+  .phone.mode-before .mono-time,
+  .phone.mode-before .hero-miniwave,
+  .phone.mode-before .eq,
+  .phone.mode-before .aura-card-glow { display: none !important; }
+  .phone.mode-before .sec-head { margin-bottom: 10px; }
+  .phone.mode-before .shelf { padding-bottom: 0; } /* Intentional seam collision! */
+  .phone.mode-before .hero-section { margin-top: 0; gap: 10px; }
+  .phone.mode-before .hero-row,
+  .phone.mode-before .hero-stack,
+  .phone.mode-before .compact-row { gap: 10px; }
+  .phone.mode-before .t-card {
+    box-shadow: none;
+    border-radius: 18px;
+  }
+  .phone.mode-before .shelf-cover,
+  .phone.mode-before .compact-thumb,
+  .phone.mode-before .hero-card,
+  .phone.mode-before .mini-cover {
+    box-shadow: none;
+  }
+  .phone.mode-before .aura-card { border-color: var(--accent-border); }
+  .phone.mode-before .bottom-zone {
+    background: transparent; /* Intentional content peeking gap! */
+  }
+  .phone.mode-before .mini-player,
+  .phone.mode-before .dock {
+    background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.06);
+  }
+  .phone.mode-before .hero-card { height: 224px; border-radius: 18px; }
+  .phone.mode-before .stack-card { height: 107px; }
+  .phone.mode-before .led.blue { animation: none; box-shadow: none; }
+
+  /* ==================== FULL PLAYER SCREEN ==================== */
+  .player-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px 20px 30px;
+    scrollbar-width: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .player-scroll::-webkit-scrollbar { display: none; }
+  .player-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 18px;
+  }
+  .player-top-center {
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 5px;
+  }
+  .eyebrow-mono {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  .src-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 10px;
+    border-radius: 99px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: inset 0 1px 0 var(--specular), 0 2px 8px rgba(0, 0, 0, 0.05);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .player-cover {
+    width: 286px;
+    height: 286px;
+    border-radius: 26px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    box-shadow:
+      0 6px 14px rgba(0, 0, 0, 0.08),
+      0 30px 64px -18px var(--art-shadow);
+    transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.45s ease;
+    transform: scale(0.93);
+    margin: 6px 0 26px;
+  }
+  .playing .player-cover {
+    transform: scale(1);
+  }
+
+  .player-meta {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+  .player-title {
+    font-size: 22px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.18;
+  }
+  .player-artist {
+    font-size: 14.5px;
+    font-weight: 500;
+    color: var(--muted);
+    margin-top: 3px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .spec-tag {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+
+  /* Interactive Tactile Waveform Card */
+  .wave-card {
+    width: 100%;
+    padding: 14px 14px 12px;
+    margin-bottom: 22px;
+  }
+  .wave-bars {
+    height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 2.5px;
+    cursor: pointer;
+    user-select: none;
+  }
+  .wave-bars span {
+    flex: 1;
+    border-radius: 99px;
+    background: var(--wave-idle);
+    transition: background-color 0.14s ease, transform 0.14s ease;
+  }
+  .wave-bars span.on { background: var(--accent); }
+  .wave-times {
+    margin-top: 9px;
+    display: flex;
+    justify-content: space-between;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .wave-times .cur { color: var(--accent); font-weight: 600; }
+  .wave-times .tot { color: var(--muted); }
+
+  /* Transport Row */
+  .transport {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    margin-bottom: 22px;
+  }
+  .tr-ghost {
+    width: 38px;
+    height: 38px;
+    border-radius: 99px;
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .tr-round {
+    width: 48px;
+    height: 48px;
+    border-radius: 99px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: inset 0 1px 0 var(--specular), var(--card-shadow);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.16s ease;
+  }
+  .tr-round:active { transform: scale(0.92); }
+  .tr-play {
+    width: 68px;
+    height: 68px;
+    border-radius: 99px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    background: var(--accent);
+    color: #fff;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.35),
+      0 14px 28px -8px rgba(0, 102, 255, 0.52);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .tr-play:active { transform: scale(0.90); }
+
+  .tools-capsule {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+    border-radius: 99px;
+    margin-bottom: 26px;
+  }
+  .tools-capsule button {
+    width: 36px;
+    height: 36px;
+    border-radius: 99px;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  /* Up Next Queue Card */
+  .up-next-head {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+  .queue-card {
+    width: 100%;
+    overflow: hidden;
+  }
+  .q-row {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    padding: 10px 12px;
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+  }
+  .q-row:hover { background: var(--track); }
+  .q-row + .q-row { border-top: 1px solid var(--hairline); }
+  .q-idx {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 10px;
+    color: var(--muted);
+    width: 18px;
+    text-align: center;
+  }
+  .q-cover {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .q-text { flex: 1; min-width: 0; }
+  .q-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .q-artist { font-size: 11.5px; color: var(--muted); }
+
+  /* ==================== AURA SCREEN ==================== */
+  .aura-body {
+    flex: 1;
+    padding: 8px 20px 26px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .aura-top {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .aura-title-wrap { text-align: center; }
+  .aura-heading { font-size: 19px; font-weight: 800; letter-spacing: -0.03em; }
+  .aura-sub-chip {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--accent);
+    margin-top: 2px;
+  }
+  .aura-cover {
+    width: 244px;
+    height: 244px;
+    border-radius: 26px;
+    overflow: hidden;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 8px 18px rgba(0, 0, 0, 0.08),
+      0 32px 68px -18px var(--art-shadow);
+    transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+    transform: scale(0.93);
+  }
+  .playing .aura-cover { transform: scale(1); }
+  .aura-bottom-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px;
+    border-radius: 99px;
+  }
+  .tune-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--accent);
+    color: #fff;
+    border: 0;
+    border-radius: 99px;
+    padding: 9px 15px;
+    font-family: 'Inter', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 6px 16px rgba(0, 102, 255, 0.35);
+  }
+
+  /* Artwork SVG utility */
+  .art-svg { width: 100%; height: 100%; display: block; object-fit: cover; }
+
+  @media (max-width: 820px) {
+    .stage { flex-direction: column-reverse; gap: 24px; }
+    .studio-panel { width: 100%; max-width: 415px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage" data-theme="light">
+  <!-- Studio Control Panel -->
+  <aside class="studio-panel">
+    <div>
+      <div class="studio-eyebrow">
+        <span class="led blue"></span>
+        <span>REGALIA · BENTO v2 PROTOTYPE</span>
+      </div>
+      <h1 class="studio-title">Тактильный минимализм</h1>
+      <p class="studio-sub">Braun · Apple · Teenage Engineering. Код приложения не тронут — покликай экраны, тему, сравнение «До/После» и перемотку.</p>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label"><span>Экран</span><span id="lbl-screen">01 / HOME</span></div>
+      <div class="seg-ctrl" id="ctrl-screen">
+        <button class="seg-btn active" data-screen="home">Главная</button>
+        <button class="seg-btn" data-screen="player">Плеер</button>
+        <button class="seg-btn" data-screen="aura">Аура</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label"><span>Тема</span><span id="lbl-theme">LIGHT</span></div>
+      <div class="seg-ctrl" id="ctrl-theme">
+        <button class="seg-btn active" data-theme-btn="light">Светлая</button>
+        <button class="seg-btn" data-theme-btn="dark">Тёмная</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group" id="compare-group">
+      <div class="ctrl-label"><span>Сравнение (Главная)</span><span id="lbl-compare">AFTER</span></div>
+      <div class="seg-ctrl" id="ctrl-compare">
+        <button class="seg-btn active" data-mode="after">После (новый)</button>
+        <button class="seg-btn" data-mode="before">До (как сейчас)</button>
+      </div>
+    </div>
+
+    <div class="ctrl-group">
+      <div class="ctrl-label"><span>Трек (меняет тень и фон)</span><span>LIVE</span></div>
+      <div class="track-picker" id="track-picker"></div>
+    </div>
+
+    <div class="upgrade-list">
+      <div class="upgrade-item"><span class="upgrade-idx">01</span><div><strong>Ритм без слипаний.</strong> 22px между секциями + единая матовая подложка за мини-плеером и доком.</div></div>
+      <div class="upgrade-item"><span class="upgrade-idx">02</span><div><strong>Цветная ambient-тень.</strong> Многослойная глубина, 1px верхний блик и цветной ореол под обложками.</div></div>
+      <div class="upgrade-item"><span class="upgrade-idx">03</span><div><strong>Живой звук.</strong> 4-полосный EQ в бейдже и мини-плеере + встроенная мини-вейвформа в карточке Hero.</div></div>
+      <div class="upgrade-item"><span class="upgrade-idx">04</span><div><strong>Инструментальная типографика.</strong> Табличные моноширинные индексы (01, 02), таймкоды и LED-диоды.</div></div>
+      <div class="upgrade-item"><span class="upgrade-idx">05</span><div><strong>Дышащая карточка «Аура».</strong> Мягкий анимированный градиент и акцентный ободок.</div></div>
+    </div>
+  </aside>
+
+  <!-- Phone Mockup -->
+  <div class="phone-wrap">
+    <div class="phone playing" id="phone">
+      <div class="phone-backdrop">
+        <div class="mesh"></div>
+        <div class="dots"></div>
+        <div class="grain"></div>
+      </div>
+
+      <!-- Status Bar -->
+      <div class="status-bar">
+        <span>9:17</span>
+        <div class="status-icons">
+          <svg width="14" height="10" viewBox="0 0 14 10" fill="currentColor"><rect x="0" y="6" width="2.2" height="4" rx="0.8"/><rect x="3.5" y="4" width="2.2" height="6" rx="0.8"/><rect x="7" y="2" width="2.2" height="8" rx="0.8"/><rect x="10.5" y="0" width="2.2" height="10" rx="0.8"/></svg>
+          <svg width="13" height="10" viewBox="0 0 13 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M1.5 3.6a7 7 0 0 1 10 0"/><path d="M3.8 6a4 4 0 0 1 5.4 0"/><circle cx="6.5" cy="8.4" r="1" fill="currentColor" stroke="none"/></svg>
+          <svg width="22" height="10" viewBox="0 0 22 10" fill="none"><rect x="0.7" y="0.7" width="18" height="8.6" rx="2.4" stroke="currentColor" stroke-width="1.2" opacity="0.5"/><rect x="2.3" y="2.3" width="13.5" height="5.4" rx="1.2" fill="currentColor"/><rect x="19.6" y="3.2" width="1.6" height="3.6" rx="0.7" fill="currentColor" opacity="0.5"/></svg>
+        </div>
+      </div>
+
+      <!-- SCREEN 1: HOME -->
+      <section class="screen active" id="screen-home">
+        <div class="home-header">
+          <div class="home-top">
+            <div class="brand-title">
+              <span>Regalia</span>
+              <span class="brand-ver">BENTO</span>
+            </div>
+            <button class="icon-btn" title="Search">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button class="icon-btn" title="Appearance" onclick="toggleTheme()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--surface)"/><circle cx="15" cy="12" r="2" fill="var(--surface)"/><circle cx="10" cy="18" r="2" fill="var(--surface)"/></svg>
+            </button>
+          </div>
+          <div class="seg-ctrl" id="home-tabs">
+            <button class="seg-btn active" onclick="selectHomeTab(this)">All</button>
+            <button class="seg-btn" onclick="selectHomeTab(this)">Music</button>
+            <button class="seg-btn" onclick="selectHomeTab(this)">Playlists</button>
+          </div>
+        </div>
+
+        <div class="home-scroll">
+          <!-- Jump Back In -->
+          <div class="sec-head first">
+            <div class="sec-title-wrap">
+              <span class="sec-idx">01</span>
+              <span class="sec-title">Jump back in</span>
+            </div>
+            <button class="see-all">See all</button>
+          </div>
+          <div class="shelf-wrap">
+            <div class="shelf" id="shelf-recent"></div>
+          </div>
+
+          <!-- Asymmetric Bento Hero Grid -->
+          <div class="hero-section">
+            <div class="hero-row">
+              <div class="hero-card" id="hero-card" onclick="openScreen('player')">
+                <div class="hero-art" id="hero-art"></div>
+                <div class="hero-scrim"></div>
+                <div class="hero-top">
+                  <div class="badge on-img">
+                    <span class="led green"></span>
+                    <span>Now playing</span>
+                    <span class="eq"><i></i><i></i><i></i><i></i></span>
+                  </div>
+                </div>
+                <div class="hero-bottom">
+                  <div class="hero-meta-row">
+                    <div class="hero-text">
+                      <div class="hero-title" id="hero-title"></div>
+                      <div class="hero-sub" id="hero-artist"></div>
+                    </div>
+                    <button class="hero-play" onclick="event.stopPropagation(); togglePlay()" id="hero-play-btn"></button>
+                  </div>
+                  <div class="hero-miniwave">
+                    <div class="miniwave-bars" id="hero-wave"></div>
+                    <span class="hero-time" id="hero-time">01:14</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="hero-stack">
+                <div class="t-card stack-card aura-card" onclick="openScreen('aura')">
+                  <div class="aura-card-glow"></div>
+                  <div class="stack-top">
+                    <div class="tile-ico blue">
+                      <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.2 6.6L21 11l-6.8 2.4L12 20l-2.2-6.6L3 11l6.8-2.4L12 2z"/></svg>
+                    </div>
+                    <div class="badge live-blue"><span class="led blue"></span>Live</div>
+                  </div>
+                  <div>
+                    <div class="stack-title">Aura</div>
+                    <div class="stack-sub">Smart stream · personal</div>
+                  </div>
+                </div>
+
+                <div class="t-card stack-card">
+                  <div class="stack-top">
+                    <div class="tile-ico pink">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                    </div>
+                    <div class="badge count-mono">248</div>
+                  </div>
+                  <div>
+                    <div class="stack-title">Liked songs</div>
+                    <div class="stack-sub">Tracks · 248</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Utility Compact Row -->
+            <div class="compact-row">
+              <div class="t-card compact-tile">
+                <div class="tile-ico green" style="width:40px;height:40px;border-radius:11px;">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12m0 0-4-4m4 4 4-4M5 20h14"/></svg>
+                </div>
+                <div class="compact-text">
+                  <div class="compact-title">Downloads</div>
+                  <div class="compact-sub">42 OFFLINE</div>
+                </div>
+              </div>
+              <div class="t-card compact-tile">
+                <div class="tile-ico violet" style="width:40px;height:40px;border-radius:11px;">
+                  <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+                </div>
+                <div class="compact-text">
+                  <div class="compact-title">History</div>
+                  <div class="compact-sub">RECENT · 18</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Recent Quick Row -->
+            <div class="compact-row" id="compact-tracks"></div>
+          </div>
+
+          <!-- Moods -->
+          <div class="sec-head">
+            <div class="sec-title-wrap">
+              <span class="sec-idx">02</span>
+              <span class="sec-title">Made for you</span>
+            </div>
+          </div>
+          <div class="moods-grid">
+            <div class="mood-row-a">
+              <div class="mood-card" style="background:linear-gradient(145deg,#2C233F,#171226);">
+                <div class="badge on-img">Synthwave</div>
+                <div><div class="mood-name">Night drive</div><div class="mood-sub">Retro & late highways</div></div>
+              </div>
+              <div class="mood-card" style="background:linear-gradient(145deg,#124E78,#0C2D48);">
+                <div class="badge on-img">Electronic</div>
+                <div><div class="mood-name">Pulse</div><div class="mood-sub">Club & IDM</div></div>
+              </div>
+            </div>
+            <div class="mood-row-b">
+              <div class="mood-card" style="background:linear-gradient(145deg,#7A3B2E,#3E1B16);">
+                <div class="badge on-img">Hip-hop</div>
+                <div><div class="mood-name">Street beat</div><div class="mood-sub">New underground</div></div>
+              </div>
+              <div class="mood-card" style="background:linear-gradient(145deg,#1E5245,#0F2C26);">
+                <div class="badge on-img">Ambient</div>
+                <div><div class="mood-name">Slow down</div><div class="mood-sub">Calm instrumentals</div></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Unified Floating Bottom Zone -->
+        <div class="bottom-zone">
+          <div class="mini-player" onclick="openScreen('player')">
+            <div class="mini-cover" id="mini-cover"></div>
+            <div class="mini-info">
+              <div class="mini-title">
+                <span id="mini-title"></span>
+                <span class="eq"><i></i><i></i><i></i><i></i></span>
+              </div>
+              <div class="mini-artist" id="mini-artist"></div>
+            </div>
+            <div class="mini-actions">
+              <button class="mini-btn" id="mini-like" onclick="event.stopPropagation(); toggleLike(this)">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+              </button>
+              <button class="mini-btn" onclick="event.stopPropagation(); togglePlay()" id="mini-play-btn"></button>
+              <button class="mini-btn" onclick="event.stopPropagation(); nextTrack()">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5l9 7-9 7V5z"/><path d="M18 5v14"/></svg>
+              </button>
+            </div>
+            <div class="mini-progress"><i id="mini-bar"></i></div>
+          </div>
+
+          <nav class="dock">
+            <button class="dock-item active" onclick="openScreen('home')">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z"/></svg>
+              <span>Home</span>
+            </button>
+            <button class="dock-item aura-dot" onclick="openScreen('aura')">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2 6.5L20.5 11 14 13.5 12 20l-2-6.5L3.5 11 10 8.5 12 2z"/></svg>
+            </button>
+            <button class="dock-item">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            </button>
+            <button class="dock-item">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 5v14M11 5v14M16 5l3 14"/></svg>
+            </button>
+          </nav>
+          <div class="home-indicator"></div>
+        </div>
+      </section>
+
+      <!-- SCREEN 2: FULL PLAYER -->
+      <section class="screen" id="screen-player">
+        <div class="player-scroll">
+          <div class="player-top">
+            <button class="icon-btn" onclick="openScreen('home')" title="Back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="player-top-center">
+              <div class="eyebrow-mono">NOW PLAYING · 01</div>
+              <div class="src-pill">
+                <span class="led green"></span>
+                <span>SoundCloud</span>
+              </div>
+            </div>
+            <button class="icon-btn" title="More">
+              <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+            </button>
+          </div>
+
+          <div class="player-cover" id="player-cover"></div>
+
+          <div class="player-meta">
+            <div style="min-width:0;flex:1;">
+              <div class="player-title" id="player-title"></div>
+              <div class="player-artist">
+                <span id="player-artist"></span>
+                <span class="spec-tag">HQ</span>
+              </div>
+            </div>
+            <button class="icon-btn" style="border-radius:99px;" onclick="toggleLike(this)">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+          </div>
+
+          <div class="t-card wave-card">
+            <div class="wave-bars" id="player-wave"></div>
+            <div class="wave-times">
+              <span class="cur" id="player-cur">01:14</span>
+              <span class="tot" id="player-tot">02:48</span>
+            </div>
+          </div>
+
+          <div class="transport">
+            <button class="tr-ghost" title="Shuffle">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+            </button>
+            <button class="tr-round" onclick="prevTrack()" title="Previous">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5l-9 7 9 7V5z"/><path d="M6 5v14"/></svg>
+            </button>
+            <button class="tr-play" onclick="togglePlay()" id="player-play-btn"></button>
+            <button class="tr-round" onclick="nextTrack()" title="Next">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5l9 7-9 7V5z"/><path d="M18 5v14"/></svg>
+            </button>
+            <button class="tr-ghost" title="Repeat">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+            </button>
+          </div>
+
+          <div class="t-card tools-capsule">
+            <button title="Lyrics"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg></button>
+            <button title="Download"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 4v12m0 0-4-4m4 4 4-4M5 20h14"/></svg></button>
+            <button title="Equalizer"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--surface)"/><circle cx="15" cy="12" r="2" fill="var(--surface)"/></svg></button>
+            <button title="Sleep"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8z"/></svg></button>
+            <button title="Queue"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M3 6h14M3 12h14M3 18h9"/><path d="m17 16 4 2-4 2v-4z" fill="currentColor" stroke="none"/></svg></button>
+          </div>
+
+          <div class="up-next-head">
+            <span class="eyebrow-mono">UP NEXT · QUEUE</span>
+            <button class="see-all">See all</button>
+          </div>
+          <div class="t-card queue-card" id="player-queue"></div>
+        </div>
+      </section>
+
+      <!-- SCREEN 3: AURA -->
+      <section class="screen" id="screen-aura">
+        <div class="aura-body">
+          <div class="aura-top">
+            <button class="icon-btn" onclick="openScreen('home')" title="Back">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5m0 0 6-6m-6 6 6 6"/></svg>
+            </button>
+            <div class="aura-title-wrap">
+              <div class="aura-heading">Aura</div>
+              <div class="aura-sub-chip">NIGHT VIBE · UNFAMILIAR</div>
+            </div>
+            <button class="icon-btn" onclick="openScreen('player')" title="Queue">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h12M4 12h12M4 18h8"/><path d="m16 16 4 2-4 2v-4z" fill="currentColor" stroke="none"/></svg>
+            </button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;align-items:center;gap:18px;">
+            <div class="aura-cover" id="aura-cover"></div>
+            <div class="badge live-blue" style="padding:5px 12px;font-size:11.5px;">
+              <span class="led blue"></span>
+              <span id="aura-reason">Similar to «Ржавая молодость»</span>
+            </div>
+          </div>
+
+          <div style="width:100%;">
+            <div class="player-meta" style="margin-bottom:12px;">
+              <div style="min-width:0;flex:1;">
+                <div class="player-title" style="font-size:20px;" id="aura-title"></div>
+                <div class="player-artist" id="aura-artist"></div>
+              </div>
+              <button class="icon-btn" title="More">
+                <svg viewBox="0 0 24 24" fill="currentColor"><circle cx="6" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18" cy="12" r="1.6"/></svg>
+              </button>
+            </div>
+
+            <div class="t-card wave-card" style="margin-bottom:18px;">
+              <div class="wave-bars" id="aura-wave"></div>
+              <div class="wave-times">
+                <span class="cur" id="aura-cur">01:14</span>
+                <span class="tot" id="aura-tot">02:48</span>
+              </div>
+            </div>
+
+            <div class="transport" style="margin-bottom:18px;">
+              <button class="tr-round" style="width:46px;height:46px;" onclick="nextTrack()" title="Dislike & skip">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+              </button>
+              <button class="tr-round" style="width:44px;height:44px;" onclick="prevTrack()">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 5l-9 7 9 7V5z"/><path d="M6 5v14"/></svg>
+              </button>
+              <button class="tr-play" onclick="togglePlay()" id="aura-play-btn"></button>
+              <button class="tr-round" style="width:44px;height:44px;" onclick="nextTrack()">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5l9 7-9 7V5z"/><path d="M18 5v14"/></svg>
+              </button>
+              <button class="tr-round" style="width:46px;height:46px;color:var(--accent);border-color:var(--accent-border);background:var(--accent-soft);" onclick="toggleLike(this)">
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="currentColor"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+              </button>
+            </div>
+
+            <div style="display:flex;justify-content:center;">
+              <div class="t-card aura-bottom-bar">
+                <button class="tune-pill">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2" fill="var(--accent)"/><circle cx="15" cy="12" r="2" fill="var(--accent)"/></svg>
+                  <span>Tune Aura</span>
+                </button>
+                <button class="icon-btn" style="border-radius:99px;width:36px;height:36px;box-shadow:none;" title="Lyrics">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
+                </button>
+                <button class="icon-btn" style="border-radius:99px;width:36px;height:36px;box-shadow:none;" title="Add">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script>
+const TRACKS = [
+  {
+    id: 'rust',
+    title: 'LAZZY2WICE Ржавая молодость',
+    artist: 'LAZZY2WICE',
+    duration: 168,
+    swatch: 'linear-gradient(135deg,#8E8880,#2B2926)',
+    shadowLight: 'rgba(92,84,76,0.34)',
+    shadowDark: 'rgba(130,122,112,0.34)',
+    tintA: 'rgba(135,124,112,0.20)',
+    tintB: 'rgba(0,102,255,0.12)',
+    reason: 'Similar to «say it again»',
+    svg: `<svg class="art-svg" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#D2CDC6"/><stop offset="55%" stop-color="#75716B"/><stop offset="100%" stop-color="#1E1D1B"/></linearGradient>
+        <radialGradient id="g1r" cx="62%" cy="32%" r="55%"><stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.45"/><stop offset="100%" stop-color="#000" stop-opacity="0"/></radialGradient>
+      </defs>
+      <rect width="300" height="300" fill="url(#g1)"/>
+      <circle cx="176" cy="128" r="88" fill="url(#g1r)"/>
+      <path d="M68 250 C92 178, 128 164, 168 172 C202 178, 224 204, 240 250 Z" fill="#181715" opacity="0.86"/>
+      <ellipse cx="152" cy="118" rx="68" ry="30" transform="rotate(-14 152 118)" fill="#2D2B28"/>
+      <path d="M98 124 Q152 54 218 106 Q178 136 98 124Z" fill="#46433E"/>
+      <path d="M138 148 Q166 158 190 144" stroke="#E5E0D8" stroke-width="2" fill="none" opacity="0.45"/>
+      <rect x="20" y="20" width="260" height="260" rx="8" fill="none" stroke="rgba(255,255,255,0.16)"/>
+    </svg>`
+  },
+  {
+    id: 'sky',
+    title: 'say it again',
+    artist: '2hollis',
+    duration: 194,
+    swatch: 'linear-gradient(135deg,#6EA8DC,#D8C29F)',
+    shadowLight: 'rgba(66,122,184,0.34)',
+    shadowDark: 'rgba(84,148,220,0.36)',
+    tintA: 'rgba(92,160,235,0.22)',
+    tintB: 'rgba(235,198,148,0.20)',
+    reason: 'Based on your late-night likes',
+    svg: `<svg class="art-svg" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#8FA8BE"/><stop offset="48%" stop-color="#C9D0D4"/><stop offset="68%" stop-color="#F2E2C4"/><stop offset="72%" stop-color="#7B8E9E"/><stop offset="100%" stop-color="#35485A"/></linearGradient>
+        <radialGradient id="sun" cx="50%" cy="62%" r="48%"><stop offset="0%" stop-color="#FFFDF4" stop-opacity="0.95"/><stop offset="100%" stop-color="#F2E2C4" stop-opacity="0"/></radialGradient>
+      </defs>
+      <rect width="300" height="300" fill="url(#sky)"/>
+      <circle cx="150" cy="186" r="118" fill="url(#sun)"/>
+      <rect y="212" width="300" height="88" fill="#46596B" opacity="0.52"/>
+      <g stroke="#FFFFFF" stroke-width="3" opacity="0.92">
+        <line x1="138" y1="88" x2="138" y2="112"/><line x1="162" y1="88" x2="162" y2="112"/>
+        <line x1="126" y1="100" x2="174" y2="100"/>
+        <line x1="138" y1="124" x2="138" y2="146"/><line x1="162" y1="124" x2="162" y2="146"/>
+      </g>
+    </svg>`
+  },
+  {
+    id: 'plaster',
+    title: 'PLASTER',
+    artist: '2hollis',
+    duration: 147,
+    swatch: 'linear-gradient(135deg,#F3F4F6,#E11D48)',
+    shadowLight: 'rgba(220,56,82,0.22)',
+    shadowDark: 'rgba(235,72,96,0.32)',
+    tintA: 'rgba(235,96,120,0.16)',
+    tintB: 'rgba(0,102,255,0.12)',
+    reason: 'Trending in Electronic',
+    svg: `<svg class="art-svg" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">
+      <rect width="300" height="300" fill="#F8F9FB"/>
+      <rect x="28" y="28" width="244" height="244" rx="10" fill="#FFFFFF" stroke="#E5E7EB" stroke-width="2"/>
+      <rect x="116" y="114" width="68" height="72" rx="4" fill="#E84C65" opacity="0.88"/>
+      <g stroke="#FFF" stroke-width="2" opacity="0.7">
+        <line x1="128" y1="132" x2="172" y2="132"/><line x1="128" y1="146" x2="164" y2="146"/><line x1="128" y1="160" x2="172" y2="160"/>
+      </g>
+      <circle cx="150" cy="70" r="5" fill="#111318" opacity="0.14"/>
+    </svg>`
+  },
+  {
+    id: 'oneway',
+    title: 'one way ticket',
+    artist: 'ONDA ANDAR',
+    duration: 140,
+    swatch: 'linear-gradient(135deg,#C85124,#2A5E60)',
+    shadowLight: 'rgba(196,82,40,0.36)',
+    shadowDark: 'rgba(224,98,52,0.36)',
+    tintA: 'rgba(224,104,56,0.22)',
+    tintB: 'rgba(56,164,164,0.18)',
+    reason: 'Similar to «Ржавая молодость»',
+    svg: `<svg class="art-svg" viewBox="0 0 300 300" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="ow" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#D15624"/><stop offset="52%" stop-color="#8B3A24"/><stop offset="100%" stop-color="#223B3E"/></linearGradient>
+      </defs>
+      <rect width="300" height="300" fill="url(#ow)"/>
+      <circle cx="150" cy="176" r="96" fill="#DCE4E5" opacity="0.88"/>
+      <ellipse cx="150" cy="148" rx="68" ry="22" fill="#415254" opacity="0.55"/>
+      <rect x="132" y="28" width="36" height="118" rx="14" fill="#9FAAB0" stroke="#5A6266" stroke-width="3"/>
+      <ellipse cx="150" cy="212" rx="48" ry="18" fill="#1F2B2C" opacity="0.28"/>
+    </svg>`
+  }
+];
+
+const WAVE_HEIGHTS = [24,38,52,32,68,84,46,92,62,40,76,96,54,34,64,88,72,44,58,90,78,42,36,66,82,52,74,94,60,38,70,86,48,30,56,76,62,42,28,50];
+
+let currentIdx = 0;
+let playing = true;
+let progress = 0.44;
+let currentScreen = 'home';
+
+const PLAY_SVG = `<svg width="26" height="26" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>`;
+const PAUSE_SVG = `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.5" height="14" rx="1.4"/><rect x="13.5" y="5" width="4.5" height="14" rx="1.4"/></svg>`;
+const PLAY_SM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10.5-6.5L8 5.5z"/></svg>`;
+const PAUSE_SM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="5" width="4.2" height="14" rx="1.2"/><rect x="13.8" y="5" width="4.2" height="14" rx="1.2"/></svg>`;
+
+function fmt(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+}
+
+function buildWave(id, count, interactive) {
+  const el = document.getElementById(id);
+  el.innerHTML = '';
+  for (let i = 0; i < count; i++) {
+    const bar = document.createElement('span');
+    const h = WAVE_HEIGHTS[Math.floor(i * WAVE_HEIGHTS.length / count)];
+    bar.style.height = Math.max(18, h) + '%';
+    el.appendChild(bar);
+  }
+  if (interactive) {
+    let dragging = false;
+    const seek = (e) => {
+      const rect = el.getBoundingClientRect();
+      const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+      progress = Math.max(0, Math.min(1, x / rect.width));
+      updateProgressUI();
+    };
+    el.addEventListener('pointerdown', (e) => { dragging = true; el.setPointerCapture(e.pointerId); seek(e); });
+    el.addEventListener('pointermove', (e) => { if (dragging) seek(e); });
+    el.addEventListener('pointerup', () => dragging = false);
+    el.addEventListener('pointercancel', () => dragging = false);
+  }
+}
+
+function updateProgressUI() {
+  const t = TRACKS[currentIdx];
+  const elapsed = t.duration * progress;
+  document.getElementById('hero-time').textContent = fmt(elapsed);
+  document.getElementById('player-cur').textContent = fmt(elapsed);
+  document.getElementById('player-tot').textContent = fmt(t.duration);
+  document.getElementById('aura-cur').textContent = fmt(elapsed);
+  document.getElementById('aura-tot').textContent = fmt(t.duration);
+  document.getElementById('mini-bar').style.width = (progress * 100).toFixed(1) + '%';
+
+  ['hero-wave', 'player-wave', 'aura-wave'].forEach(id => {
+    const bars = document.getElementById(id).children;
+    const lit = Math.round(progress * bars.length);
+    for (let i = 0; i < bars.length; i++) {
+      bars[i].classList.toggle('on', i < lit);
+    }
+  });
+}
+
+function renderAll() {
+  const t = TRACKS[currentIdx];
+  const isDark = document.getElementById('stage').dataset.theme === 'dark';
+  const root = document.documentElement.style;
+  root.setProperty('--art-shadow', isDark ? t.shadowDark : t.shadowLight);
+  root.setProperty('--art-tint-a', t.tintA);
+  root.setProperty('--art-tint-b', t.tintB);
+
+  // Hero & Player & Aura
+  document.getElementById('hero-art').innerHTML = t.svg;
+  document.getElementById('hero-title').textContent = t.title;
+  document.getElementById('hero-artist').textContent = t.artist;
+  document.getElementById('mini-cover').innerHTML = t.svg;
+  document.getElementById('mini-title').textContent = t.title;
+  document.getElementById('mini-artist').textContent = t.artist;
+  document.getElementById('player-cover').innerHTML = t.svg;
+  document.getElementById('player-title').textContent = t.title;
+  document.getElementById('player-artist').textContent = t.artist;
+  document.getElementById('aura-cover').innerHTML = t.svg;
+  document.getElementById('aura-title').textContent = t.title;
+  document.getElementById('aura-artist').textContent = t.artist;
+  document.getElementById('aura-reason').textContent = t.reason;
+
+  // Play icons
+  document.getElementById('hero-play-btn').innerHTML = playing ? PAUSE_SM : PLAY_SM;
+  document.getElementById('mini-play-btn').innerHTML = playing ? PAUSE_SM : PLAY_SM;
+  document.getElementById('player-play-btn').innerHTML = playing ? PAUSE_SVG : PLAY_SVG;
+  document.getElementById('aura-play-btn').innerHTML = playing ? PAUSE_SVG : PLAY_SVG;
+  document.getElementById('phone').classList.toggle('playing', playing);
+
+  // Shelf
+  const shelf = document.getElementById('shelf-recent');
+  shelf.innerHTML = TRACKS.map((tr, i) => `
+    <div class="t-card shelf-card ${i === currentIdx ? 'is-playing' : ''}" style="--tile-shadow:${isDark ? tr.shadowDark : tr.shadowLight}" onclick="selectTrack(${i})">
+      <div class="shelf-cover">${tr.svg}</div>
+      <div class="shelf-title">${tr.title}</div>
+      <div class="shelf-meta">
+        <span class="shelf-artist">${tr.artist}</span>
+        <span class="mono-time">${fmt(tr.duration)}</span>
+      </div>
+    </div>
+  `).join('');
+
+  // Compact tracks
+  const comp = document.getElementById('compact-tracks');
+  comp.innerHTML = TRACKS.slice(0, 2).map((tr, i) => `
+    <div class="t-card compact-tile" style="--tile-shadow:${isDark ? tr.shadowDark : tr.shadowLight}" onclick="selectTrack(${i})">
+      <div class="compact-thumb">${tr.svg}</div>
+      <div class="compact-text">
+        <div class="compact-title">${tr.title}</div>
+        <div class="compact-sub">${fmt(tr.duration)} · ${i === 0 ? 'SC' : 'HQ'}</div>
+      </div>
+    </div>
+  `).join('');
+
+  // Player queue
+  const q = document.getElementById('player-queue');
+  const next = TRACKS.map((tr, i) => ({ tr, i })).filter(x => x.i !== currentIdx);
+  q.innerHTML = next.map((x, idx) => `
+    <div class="q-row" onclick="selectTrack(${x.i})">
+      <span class="q-idx">0${idx + 1}</span>
+      <div class="q-cover">${x.tr.svg}</div>
+      <div class="q-text">
+        <div class="q-title">${x.tr.title}</div>
+        <div class="q-artist">${x.tr.artist}</div>
+      </div>
+      <span class="mono-time">${fmt(x.tr.duration)}</span>
+    </div>
+  `).join('');
+
+  // Studio track picker
+  const picker = document.getElementById('track-picker');
+  picker.innerHTML = TRACKS.map((tr, i) => `
+    <button class="tp-btn ${i === currentIdx ? 'active' : ''}" onclick="selectTrack(${i})">
+      <span class="tp-swatch" style="background:${tr.swatch}"></span>
+      <span class="tp-name">${tr.title}</span>
+    </button>
+  `).join('');
+
+  updateProgressUI();
+}
+
+function selectTrack(i) {
+  currentIdx = i;
+  progress = i === 0 ? 0.44 : 0.22;
+  playing = true;
+  renderAll();
+}
+function nextTrack() { selectTrack((currentIdx + 1) % TRACKS.length); }
+function prevTrack() { selectTrack((currentIdx - 1 + TRACKS.length) % TRACKS.length); }
+function togglePlay() { playing = !playing; renderAll(); }
+function toggleLike(btn) {
+  btn.classList.toggle('liked');
+  const svg = btn.querySelector('svg');
+  const liked = btn.classList.contains('liked');
+  svg.setAttribute('fill', liked ? 'currentColor' : 'none');
+  btn.style.color = liked ? 'var(--accent)' : '';
+}
+
+function openScreen(name) {
+  currentScreen = name;
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === 'screen-' + name));
+  document.querySelectorAll('#ctrl-screen .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.screen === name));
+  const map = { home: '01 / HOME', player: '02 / PLAYER', aura: '03 / AURA' };
+  document.getElementById('lbl-screen').textContent = map[name];
+  document.getElementById('compare-group').style.opacity = name === 'home' ? '1' : '0.45';
+}
+
+function setTheme(theme) {
+  document.getElementById('stage').dataset.theme = theme;
+  document.querySelectorAll('#ctrl-theme .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.themeBtn === theme));
+  document.getElementById('lbl-theme').textContent = theme.toUpperCase();
+  renderAll();
+}
+function toggleTheme() {
+  setTheme(document.getElementById('stage').dataset.theme === 'light' ? 'dark' : 'light');
+}
+
+function setCompare(mode) {
+  document.getElementById('phone').classList.toggle('mode-before', mode === 'before');
+  document.querySelectorAll('#ctrl-compare .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  document.getElementById('lbl-compare').textContent = mode.toUpperCase();
+}
+
+function selectHomeTab(btn) {
+  document.querySelectorAll('#home-tabs .seg-btn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+}
+
+document.querySelectorAll('#ctrl-screen .seg-btn').forEach(b => b.addEventListener('click', () => openScreen(b.dataset.screen)));
+document.querySelectorAll('#ctrl-theme .seg-btn').forEach(b => b.addEventListener('click', () => setTheme(b.dataset.themeBtn)));
+document.querySelectorAll('#ctrl-compare .seg-btn').forEach(b => b.addEventListener('click', () => setCompare(b.dataset.mode)));
+
+buildWave('hero-wave', 18, false);
+buildWave('player-wave', 40, true);
+buildWave('aura-wave', 40, true);
+renderAll();
+
+// Live gentle playback progression
+setInterval(() => {
+  if (!playing) return;
+  progress += 0.25 / TRACKS[currentIdx].duration;
+  if (progress >= 1) progress = 0;
+  updateProgressUI();
+}, 250);
+</script>
+</body>
+</html>

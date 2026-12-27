@@ -17,6 +17,8 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -26,12 +28,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
 import app.regalia.domain.Track
+import app.regalia.domain.clock
 import app.regalia.playback.Now
 
 @Composable internal fun BentoFullPlayer(song: Track, now: Now, scroll: ScrollState, inset: Dp) {
@@ -39,8 +45,15 @@ import app.regalia.playback.Now
     val model = vm
     val p = model.player
     val style = look
+    val tactile = style.isTactileBento
     val buttons = style.player.filter { style.visible("player", it) }
     val shape = cardRadius.coerceAtMost(24.dp)
+    val audioLevels by p.audioLevels.collectAsStateWithLifecycle()
+    val bassPulse by animateFloatAsState(
+        targetValue = if (now.playing && style.visualizer && style.motion) audioLevels.bass else 0f,
+        animationSpec = if (style.motion) tween(90) else snap(),
+        label = "bentoBassPulse"
+    )
 
     @Composable fun artworkBlock(artSize: Dp) {
         val artScale by animateFloatAsState(
@@ -48,14 +61,27 @@ import app.regalia.playback.Now
             if (style.motion) bentoSpring() else snap(),
             label = "bentoArtScale"
         )
+        val artAccent = if (tactile || style.visualizer) rememberArtAccentColor(song) else Lilac
+        val pulseBoost = if (now.playing && style.visualizer) bassPulse * 0.028f else 0f
         Box(
             Modifier
                 .size(artSize)
-                .graphicsLayer { scaleX = artScale; scaleY = artScale }
+                .graphicsLayer { scaleX = artScale + pulseBoost; scaleY = artScale + pulseBoost }
                 .alpha(style.coverOpacity / 100f)
+                .then(
+                    when {
+                        tactile -> Modifier.bentoArtGlow(
+                            artAccent,
+                            shape,
+                            intensity = if (now.playing) 1.35f + bassPulse * 0.95f else 0.65f
+                        )
+                        style.visualizer && now.playing -> Modifier.visualizerArtHalo(artAccent, bassPulse, shape)
+                        else -> Modifier
+                    }
+                )
                 .bentoSurface(
                     corner = shape,
-                    elevation = if (now.playing) 16.dp else 4.dp,
+                    elevation = if (now.playing) 18.dp else 6.dp,
                     fill = Panel
                 )
                 .playerDrag(song.id, scroll)
@@ -109,9 +135,17 @@ import app.regalia.playback.Now
                 }
             }
             RecordingStatus(song, now)
-            Spacer(Modifier.height(10.dp))
-            WaveControl(song, compact = true)
-            Spacer(Modifier.height(18.dp))
+            if (style.visualizer && style.spectrum) {
+                Spacer(Modifier.height(10.dp))
+                LiveSpectrumBar(
+                    levels = audioLevels,
+                    playing = now.playing,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(20.dp)
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            BentoWaveform(song)
+            Spacer(Modifier.height(20.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -142,7 +176,7 @@ import app.regalia.playback.Now
             }
             val tools = buttons.filter { style.zone(it) == 3 }
             if (tools.isNotEmpty()) {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(20.dp))
                 Row(
                     Modifier
                         .bentoSurface(26.dp, fill = Panel)
@@ -152,6 +186,78 @@ import app.regalia.playback.Now
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     tools.forEach { PlayerAction(it, song, now) }
+                }
+            }
+            if (now.upcoming.isNotEmpty()) {
+                Spacer(Modifier.height(24.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    BentoEyebrow(stringResource(R.string.next_up).uppercase())
+                    Box(
+                        Modifier
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(Panel)
+                            .border(1.dp, bentoHairline(), androidx.compose.foundation.shape.CircleShape)
+                            .clickable { nav.overlay(Overlay.Queue) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Label(stringResource(R.string.see_all), 11, White.copy(0.84f), FontWeight.SemiBold)
+                    }
+                }
+                val indices = now.nextIndices.take(4)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .bentoSurface(cardRadius, fill = Panel)
+                ) {
+                    indices.forEachIndexed { pos, qIndex ->
+                        val nextTrack = now.queue.getOrNull(qIndex) ?: return@forEachIndexed
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { p.jump(qIndex) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (tactile) {
+                                Text(
+                                    text = "%02d".format(pos + 1),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = Quiet,
+                                    style = TextStyle(fontFeatureSettings = "tnum"),
+                                    modifier = Modifier.width(20.dp)
+                                )
+                            }
+                            Box(Modifier.size(42.dp)) {
+                                Cover(nextTrack, Modifier.matchParentSize(), 10.dp)
+                                Box(Modifier.matchParentSize().border(1.dp, bentoHairline(), RoundedCornerShape(10.dp)))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Label(nextTrack.title, 14, White, FontWeight.SemiBold, lines = 1)
+                                Label(nextTrack.artist, 12, Quiet, FontWeight.Medium, lines = 1, modifier = Modifier.padding(top = 1.dp))
+                            }
+                            if (nextTrack.duration > 0) {
+                                Text(
+                                    clock(nextTrack.duration),
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    color = Quiet
+                                )
+                            }
+                        }
+                        if (pos < indices.lastIndex) {
+                            HorizontalDivider(
+                                Modifier.padding(start = 66.dp, end = 12.dp),
+                                thickness = 1.dp,
+                                color = bentoHairline()
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -221,12 +327,15 @@ import app.regalia.playback.Now
     val model = vm
     val nav = actions
     val style = look
+    val tactile = style.isTactileBento
     val accent = Lilac
     val trackColor = bentoHairline()
+    val coverAccent = if (tactile) rememberArtAccentColor(song) else Lilac
+    val miniAlpha = if (tactile) (style.miniOpacity / 100f).coerceAtMost(0.92f) else style.miniOpacity / 100f
     Box(
         Modifier
             .fillMaxWidth()
-            .bentoSurface(20.dp, elevation = 6.dp, fill = Panel.copy(alpha = style.miniOpacity / 100f))
+            .bentoSurface(20.dp, elevation = if (tactile) 12.dp else 6.dp, fill = Panel.copy(alpha = miniAlpha))
             .clickable { nav.expand(true) }
             .then(gesture)
     ) {
@@ -234,19 +343,38 @@ import app.regalia.playback.Now
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(Modifier.size(44.dp)) {
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .then(if (tactile) Modifier.bentoArtGlow(coverAccent, 12.dp, 0.75f) else Modifier)
+            ) {
                 Cover(song, Modifier.matchParentSize(), 12.dp)
                 Box(Modifier.matchParentSize().border(1.dp, trackColor, RoundedCornerShape(12.dp)))
             }
             Column(Modifier.weight(1f).padding(horizontal = 11.dp)) {
-                Label(
-                    song.title,
-                    14,
-                    White,
-                    FontWeight.SemiBold,
-                    lines = 1,
-                    modifier = Modifier.edgeFade(8.dp).then(if (style.motion) Modifier.basicMarquee() else Modifier)
-                )
+                if (tactile && now.playing) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(
+                            song.title,
+                            14,
+                            White,
+                            FontWeight.SemiBold,
+                            lines = 1,
+                            modifier = Modifier.weight(1f, fill = false).then(if (style.motion) Modifier.basicMarquee() else Modifier)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        BentoEqualizer(playing = true, color = Lilac)
+                    }
+                } else {
+                    Label(
+                        song.title,
+                        14,
+                        White,
+                        FontWeight.SemiBold,
+                        lines = 1,
+                        modifier = if (style.motion) Modifier.basicMarquee() else Modifier
+                    )
+                }
                 Label(song.artist, 12, Quiet, FontWeight.Medium, lines = 1)
             }
             Row(

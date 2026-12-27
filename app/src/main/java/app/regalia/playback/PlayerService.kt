@@ -2,20 +2,34 @@
 package app.regalia.playback
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.os.Bundle
 import android.os.SystemClock
 import androidx.media3.common.*
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
 import app.regalia.MainActivity
 import app.regalia.R
 import app.regalia.data.*
 import app.regalia.domain.*
+import app.regalia.widget.RegaliaWidgetUpdater
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
@@ -32,6 +46,9 @@ data class Now(val queue: List<Track> = emptyList(), val index: Int = 0, val pla
 }
 data class Position(val elapsed: Long = 0, val duration: Long = 0, val remaining: Long? = null,
                     val endOfTrack: Boolean = false)
+data class LoopRange(val startMs: Long? = null, val endMs: Long? = null) {
+    val active: Boolean get() = startMs != null && endMs != null && endMs - startMs >= 500L
+}
 
 // A late continuation can arrive after Media3 has already stopped at the end of the last item.
 internal fun Player.appendContinuation(items: List<MediaItem>) {
@@ -48,6 +65,8 @@ internal fun Player.appendContinuation(items: List<MediaItem>) {
 class Playback @Inject constructor() {
     val now = MutableStateFlow(Now())
     val position = MutableStateFlow(Position())
+    val loop = MutableStateFlow(LoopRange())
+    val audioLevels = MutableStateFlow(AudioLevels.ZERO)
     val fxLimited = MutableStateFlow(false)
     val waveActive = MutableStateFlow(false)
     val alerts = MutableSharedFlow<Int>(extraBufferCapacity = 8)
@@ -58,9 +77,33 @@ class Playback @Inject constructor() {
     internal var queueGeneration = 0L
         private set
     internal fun connected() { waiting?.invoke(); waiting = null }
+    fun setLoopA(ms: Long? = null) {
+        val a = (ms ?: position.value.elapsed).coerceAtLeast(0L)
+        val cur = loop.value
+        val nextEnd = cur.endMs?.takeIf { it >= a + 500L }
+        loop.value = LoopRange(startMs = a, endMs = nextEnd)
+        service?.cancelCrossfade()
+    }
+    fun setLoopB(ms: Long? = null) {
+        val b = (ms ?: position.value.elapsed).coerceAtLeast(0L)
+        val cur = loop.value
+        val a = cur.startMs ?: 0L
+        when {
+            b >= a + 500L -> {
+                loop.value = LoopRange(startMs = a, endMs = b)
+                service?.cancelCrossfade()
+            }
+            a - b >= 500L -> {
+                loop.value = LoopRange(startMs = b, endMs = a)
+                service?.cancelCrossfade()
+            }
+        }
+    }
+    fun clearLoop() { loop.value = LoopRange() }
     fun play(tracks: List<Track>, index: Int = 0) {
         if (index !in tracks.indices) return
         queueGeneration++
+        service?.cancelCrossfade()
         service?.resetWaveSkipCount()
         waveActive.value = false
         val p = player ?: run { waiting = { play(tracks,index) }; return }
@@ -71,6 +114,7 @@ class Playback @Inject constructor() {
     fun playWave(tracks: List<Track>, index: Int = 0) {
         if (index !in tracks.indices) return
         queueGeneration++
+        service?.cancelCrossfade()
         service?.resetWaveSkipCount()
         waveActive.value = true
         val p = player ?: run { waiting = { playWave(tracks,index) }; return }
@@ -81,6 +125,7 @@ class Playback @Inject constructor() {
     internal fun stopWave() {
         if (!waveActive.value) return
         queueGeneration++
+        service?.cancelCrossfade()
         waiting = null
         waveActive.value = false
         player?.run {
@@ -102,6 +147,7 @@ class Playback @Inject constructor() {
     }
     fun chooseVersion(original: Track, recording: Track) {
         val p=player
+        service?.cancelCrossfade()
         if (p==null || p.mediaItemCount==0) { play(listOf(recording)); return }
         queueGeneration++
         val replace=p.currentMediaItem?.mediaId==original.id
@@ -115,22 +161,34 @@ class Playback @Inject constructor() {
         val p = player ?: return
         when {
             p.playerError != null -> {
+                service?.cancelCrossfade()
                 val song = p.currentMediaItem?.song
                 if (song != null && service != null) service?.reload(song, p.currentPosition, manual = true)
                 else { p.prepare(); p.play() }
             }
-            p.playbackState == Player.STATE_ENDED -> { p.seekToDefaultPosition(); p.play() }
+            p.playbackState == Player.STATE_ENDED -> {
+                service?.cancelCrossfade()
+                p.seekToDefaultPosition()
+                p.play()
+            }
+            service != null -> service?.softToggle()
             p.playWhenReady -> p.pause()
             else -> p.play()
         }
     }
-    fun previous() { player?.seekToPrevious() }
-    fun next() { player?.seekToNextMediaItem() }
-    fun seek(ms: Long) { player?.run {
-        val rate=currentMediaItem?.queueTag?.recording?.speed ?: 1f
-        seekTo((ms.coerceAtLeast(0)*rate.toDouble()).toLong())
-    } }
-    fun jump(i: Int) { player?.run { if (i in 0 until mediaItemCount) { seekToDefaultPosition(i); prepare(); play() } } }
+    fun previous() { service?.cancelCrossfade(); player?.seekToPrevious() }
+    fun next() { service?.cancelCrossfade(); player?.seekToNextMediaItem() }
+    fun seek(ms: Long) {
+        service?.cancelCrossfade()
+        player?.run {
+            val rate=currentMediaItem?.queueTag?.recording?.speed ?: 1f
+            seekTo((ms.coerceAtLeast(0)*rate.toDouble()).toLong())
+        }
+    }
+    fun jump(i: Int) {
+        service?.cancelCrossfade()
+        player?.run { if (i in 0 until mediaItemCount) { seekToDefaultPosition(i); prepare(); play() } }
+    }
     fun shuffle() { player?.run { shuffleModeEnabled = !shuffleModeEnabled } }
     fun repeat() { player?.run { repeatMode = when (repeatMode) {
         Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
@@ -150,16 +208,21 @@ class Playback @Inject constructor() {
 }
 
 @AndroidEntryPoint
-class PlayerService : MediaSessionService(), Player.Listener {
+class PlayerService : MediaLibraryService(), Player.Listener {
     @Inject lateinit var playback: Playback
     @Inject lateinit var audio: AudioStore
     @Inject lateinit var library: LibraryStore
     @Inject lateinit var catalog: Catalog
     @Inject lateinit var settings: Settings
+    @Inject lateinit var localAudio: LocalAudioStore
+    @Inject lateinit var analyzer: TrackAnalyzer
     internal lateinit var player: ExoPlayer
-    private lateinit var session: MediaSession
+    internal lateinit var session: MediaLibrarySession
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var prefs = Prefs()
+    private var latestLib = Library()
+    private val autoSearchCache = linkedMapOf<String, List<MediaItem>>()
+    private val autoSearchTracks = linkedMapOf<String, Track>()
     private var deadline: Long? = null
     private var atEnd = false
     private var played = false
@@ -167,16 +230,316 @@ class PlayerService : MediaSessionService(), Player.Listener {
     private var radioJob: Job? = null
     private var radioSeed: String? = null
     private var consecutiveWaveSkips = 0
+    private var lastTrackId: String? = null
+    private var rampJob: Job? = null
+    private lateinit var primaryDsp: RegaliaAudioProcessor
+    private val fadeDsp = RegaliaAudioProcessor()
+    private var fadeDeck: ExoPlayer? = null
+    private var fadeTargetIndex: Int = C.INDEX_UNSET
+    private var fadeTargetId: String? = null
+    private var fadeActive: Boolean = false
     private val effects = Effects()
     private val current get() = player.currentMediaItem?.song
     internal fun resetWaveSkipCount() { consecutiveWaveSkips = 0 }
+
+    private fun buildDspRenderersFactory(processor: RegaliaAudioProcessor) =
+        object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(processor))
+                .build()
+        }
+
+    private fun ensureFadeDeck(): ExoPlayer {
+        fadeDeck?.let { return it }
+        val deck = ExoPlayer.Builder(this, buildDspRenderersFactory(fadeDsp), ResolvingFactory(this, audio))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
+                DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
+                750, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
+            ).build())
+            .setAudioAttributes(AudioAttributes.DEFAULT, false)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .build()
+        deck.trackSelectionParameters = deck.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
+        deck.volume = 0f
+        fadeDeck = deck
+        return deck
+    }
+
+    internal fun cancelCrossfade() {
+        val hadFade = fadeActive || fadeTargetIndex != C.INDEX_UNSET || fadeTargetId != null
+        fadeActive = false
+        fadeTargetIndex = C.INDEX_UNSET
+        fadeTargetId = null
+        fadeDeck?.let { deck ->
+            deck.pause()
+            deck.clearMediaItems()
+            deck.volume = 0f
+        }
+        if (hadFade && deadline == null && !atEnd && rampJob?.isActive != true && ::player.isInitialized) {
+            player.volume = 1f
+        }
+    }
+
+    internal fun softToggle() {
+        rampJob?.cancel()
+        if (player.playWhenReady) {
+            if (fadeActive) cancelCrossfade()
+            val startVol = player.volume.coerceIn(0f, 1f)
+            rampJob = scope.launch {
+                val steps = 7
+                for (i in 1..steps) {
+                    val frac = 1f - i.toFloat() / steps
+                    player.volume = (startVol * frac).coerceIn(0f, 1f)
+                    delay(20)
+                }
+                player.pause()
+                if (deadline == null && !atEnd) player.volume = 1f
+            }
+        } else {
+            val targetVol = if (deadline == null && !atEnd) 1f else player.volume.coerceIn(0.05f, 1f)
+            player.volume = 0.05f
+            player.play()
+            rampJob = scope.launch {
+                val steps = 7
+                for (i in 1..steps) {
+                    val frac = i.toFloat() / steps
+                    if (!player.playWhenReady) break
+                    player.volume = (0.05f + (targetVol - 0.05f) * frac).coerceIn(0f, 1f)
+                    delay(20)
+                }
+                if (deadline == null && !atEnd && !fadeActive) player.volume = 1f
+            }
+        }
+    }
+
+    private fun buildLikeButton(liked: Boolean): CommandButton =
+        CommandButton.Builder(
+            if (liked) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED
+        )
+            .setDisplayName(getString(if (liked) R.string.unlike else R.string.like))
+            .setSessionCommand(SessionCommand(AutoIds.CMD_TOGGLE_LIKE, Bundle.EMPTY))
+            .build()
+
+    private fun refreshSessionCustomLayout() {
+        if (!::session.isInitialized) return
+        val curId = current?.id
+        val liked = curId != null && latestLib.likes.any { it.id == curId }
+        session.setCustomLayout(ImmutableList.of(buildLikeButton(liked)))
+    }
+
+    private fun pushWidgets() {
+        val cur = playback.now.value
+        val curId = cur.track?.id
+        val liked = curId != null && latestLib.likes.any { it.id == curId }
+        RegaliaWidgetUpdater.updateAll(this, cur, liked, playback.waveActive.value)
+    }
+
+    private suspend fun buildAutoAuraQueue(mood: TrackMood?): List<Track> {
+        val lib = library.library.first()
+        val local = localAudio.tracks.value
+        if (!audio.online()) {
+            val saved = lib.downloads.mapNotNull(lib.byId::get) + local
+            return saved.distinctBy(Track::id).shuffled().take(25)
+        }
+        val candidates = mutableListOf<Track>()
+        if (mood != null) {
+            runCatching { catalog.moodTracks(mood, "") }.getOrNull()?.let { candidates += it }
+        }
+        val seed = lib.likes.firstOrNull() ?: lib.recent.firstOrNull()
+        if (seed != null && !seed.local) {
+            runCatching { catalog.relatedHybrid(seed) }.getOrNull()?.let { candidates += it }
+        }
+        if (candidates.size < 8) {
+            runCatching { catalog.charts("all-music") }.getOrNull()?.let { candidates += it }
+        }
+        if (candidates.isEmpty()) candidates += lib.likes + local
+        return candidates.distinctBy(Track::id).take(30)
+    }
+
+    private val libraryCallback = object : MediaLibrarySession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                .add(SessionCommand(AutoIds.CMD_TOGGLE_LIKE, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(sessionCommands)
+                .setCustomLayout(ImmutableList.of(buildLikeButton(false)))
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == AutoIds.CMD_TOGGLE_LIKE) {
+                val song = current ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_INVALID_STATE))
+                scope.launch {
+                    library.like(song)
+                    refreshSessionCustomLayout()
+                    pushWidgets()
+                }
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(AutoLibrary.rootItem(this@PlayerService), params))
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val all = AutoLibrary.childrenFor(this@PlayerService, parentId, latestLib, localAudio.tracks.value)
+            val from = (page.coerceAtLeast(0) * pageSize.coerceAtLeast(1)).coerceAtMost(all.size)
+            val to = (from + pageSize.coerceAtLeast(1)).coerceAtMost(all.size)
+            return Futures.immediateFuture(
+                LibraryResult.ofItemList(ImmutableList.copyOf(all.subList(from, to)), params)
+            )
+        }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val resolved = AutoLibrary.resolvePlayable(mediaId, latestLib, localAudio.tracks.value, autoSearchTracks)
+            val track = resolved?.tracks?.getOrNull(resolved.startIndex)
+            return if (track != null) {
+                Futures.immediateFuture(LibraryResult.ofItem(AutoLibrary.playableItem(mediaId, track), null))
+            } else {
+                Futures.immediateFuture(LibraryResult.ofError(SessionResult.RESULT_ERROR_BAD_VALUE))
+            }
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val first = mediaItems.firstOrNull()
+                ?: return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+            val id = first.mediaId
+            if (id == AutoIds.AURA_START || id.startsWith(AutoIds.AURA_MOOD_PREFIX)) {
+                val mood = if (id.startsWith(AutoIds.AURA_MOOD_PREFIX)) {
+                    runCatching { TrackMood.valueOf(id.removePrefix(AutoIds.AURA_MOOD_PREFIX)) }.getOrNull()
+                } else null
+                val future = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                scope.launch {
+                    val queue = buildAutoAuraQueue(mood)
+                    if (queue.isNotEmpty()) {
+                        playback.waveActive.value = true
+                        future.set(MediaSession.MediaItemsWithStartPosition(queue.map { it.item() }, 0, 0L))
+                    } else {
+                        future.set(MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L))
+                    }
+                }
+                return future
+            }
+            val resolved = AutoLibrary.resolvePlayable(id, latestLib, localAudio.tracks.value, autoSearchTracks)
+            if (resolved != null) {
+                playback.waveActive.value = false
+                return Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(
+                        resolved.tracks.map { it.item() },
+                        resolved.startIndex,
+                        0L
+                    )
+                )
+            }
+            return super.onSetMediaItems(mediaSession, controller, mediaItems, startIndex, startPositionMs)
+        }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<Void>> {
+            val q = query.trim()
+            if (q.isEmpty()) {
+                return Futures.immediateFuture(LibraryResult.ofVoid(params))
+            }
+            scope.launch {
+                val ql = q.lowercase()
+                val localMatches = (latestLib.likes + localAudio.tracks.value + latestLib.recent)
+                    .distinctBy(Track::id)
+                    .filter { it.title.lowercase().contains(ql) || it.artist.lowercase().contains(ql) }
+                    .take(10)
+                val onlineMatches = if (audio.online()) {
+                    runCatching { catalog.search(q, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }
+                        .getOrDefault(emptyList())
+                        .take(12)
+                } else emptyList()
+                val combined = (localMatches + onlineMatches).distinctBy(Track::id).take(20)
+                combined.forEach { autoSearchTracks[it.id] = it }
+                val items = combined.map { AutoLibrary.playableItem("${AutoIds.PLAY_PREFIX}search:${it.id}", it) }
+                autoSearchCache[q] = items
+                session.notifySearchResultChanged(browser, q, items.size, params)
+            }
+            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+        }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            val list = autoSearchCache[query.trim()].orEmpty()
+            val from = (page.coerceAtLeast(0) * pageSize.coerceAtLeast(1)).coerceAtMost(list.size)
+            val to = (from + pageSize.coerceAtLeast(1)).coerceAtMost(list.size)
+            return Futures.immediateFuture(
+                LibraryResult.ofItemList(ImmutableList.copyOf(list.subList(from, to)), params)
+            )
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val resumePool = (latestLib.recent.ifEmpty { latestLib.likes }.ifEmpty { localAudio.tracks.value }).take(20)
+            return if (resumePool.isNotEmpty()) {
+                Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(resumePool.map { it.item() }, 0, 0L)
+                )
+            } else {
+                super.onPlaybackResumption(mediaSession, controller)
+            }
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().apply {
             setSmallIcon(R.drawable.ic_regalia_small)
         })
-        player = ExoPlayer.Builder(this,ResolvingFactory(audio))
+        primaryDsp = RegaliaAudioProcessor { levels -> playback.audioLevels.value = levels }
+        player = ExoPlayer.Builder(this, buildDspRenderersFactory(primaryDsp), ResolvingFactory(this, audio))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
                 750, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
@@ -188,40 +551,87 @@ class PlayerService : MediaSessionService(), Player.Listener {
         player.addListener(this)
         val intent = PendingIntent.getActivity(this,0,Intent(this,MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        session = MediaSession.Builder(this,player).setSessionActivity(intent).build()
+        session = MediaLibrarySession.Builder(this, player, libraryCallback)
+            .setSessionActivity(intent)
+            .build()
         playback.service = this
         playback.connected()
         scope.launch {
+            library.library.collect {
+                latestLib = it
+                refreshSessionCustomLayout()
+                pushWidgets()
+            }
+        }
+        scope.launch {
             settings.prefs.collect {
                 prefs = it
+                primaryDsp.reverbWet = it.tone.reverb
+                primaryDsp.normalizeEnabled = it.tone.normalize
+                fadeDsp.reverbWet = it.tone.reverb
+                fadeDsp.normalizeEnabled = it.tone.normalize
                 if (!it.radio) { radioJob?.cancel(); radioSeed = null }
+                if (it.crossfadeSec <= 0) cancelCrossfade()
+                applyRecordingRate(player.currentMediaItem)
+                fadeDeck?.let { deck -> applyPlaybackRate(deck, deck.currentMediaItem) }
                 applyFx()
             }
         }
         scope.launch {
             while (isActive) {
                 tick()
-                delay(if (player.playWhenReady || deadline != null) 250 else 650)
+                val fast = playback.loop.value.active || fadeActive
+                delay(when {
+                    fast -> 60
+                    player.playWhenReady || deadline != null -> 250
+                    else -> 650
+                })
             }
         }
     }
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
     override fun onAudioSessionIdChanged(audioSessionId: Int) { applyFx() }
     private fun applyFx() { playback.fxLimited.value = !effects.apply(player.audioSessionId,prefs.tone) }
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         played = false
+        val newId = mediaItem?.mediaId
+        if (newId != lastTrackId) {
+            playback.loop.value = LoopRange()
+            lastTrackId = newId
+        }
         applyRecordingRate(mediaItem)
         error = null
         radioJob?.cancel()
         radioSeed = null
         if (atEnd && reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) timer(0)
     }
-    // A verified, varispeed upload needs both pitch and tempo restored. The next queue item
-    // always resets to its own rate, even during automatic transitions and repeat.
+    // Compose verified varispeed upload correction with user Speed/Pitch vibe settings.
+    // Timestamps/seek remain scaled strictly by recordingSpeed so track duration stays accurate.
+    private fun applyPlaybackRate(target: ExoPlayer, item: MediaItem?) {
+        val recordingSpeed = item?.queueTag?.recording?.speed?.takeIf { it in .85f..1.16f } ?: 1f
+        val userSpeed = prefs.tone.speed.coerceIn(0.5f, 2.0f)
+        val userPitch = prefs.tone.pitch.coerceIn(0.5f, 2.0f)
+        val effectiveSpeed = (recordingSpeed * userSpeed).coerceIn(0.4f, 2.5f)
+        val effectivePitch = (recordingSpeed * userPitch).coerceIn(0.4f, 2.5f)
+        val params = if (kotlin.math.abs(effectiveSpeed - 1f) < 0.001f &&
+            kotlin.math.abs(effectivePitch - 1f) < 0.001f
+        ) PlaybackParameters.DEFAULT else PlaybackParameters(effectiveSpeed, effectivePitch)
+        if (target.playbackParameters != params) target.playbackParameters = params
+    }
     private fun applyRecordingRate(item: MediaItem?) {
-        val speed=item?.queueTag?.recording?.speed?.takeIf { it in .85f..1.16f } ?: 1f
-        val params=if(speed==1f) PlaybackParameters.DEFAULT else PlaybackParameters(speed,speed)
-        if(player.playbackParameters!=params) player.playbackParameters=params
+        applyPlaybackRate(player, item)
+    }
+    internal fun applyTone(tone: Tone) {
+        prefs = prefs.copy(tone = tone)
+        if (::primaryDsp.isInitialized) {
+            primaryDsp.reverbWet = tone.reverb
+            primaryDsp.normalizeEnabled = tone.normalize
+        }
+        fadeDsp.reverbWet = tone.reverb
+        fadeDsp.normalizeEnabled = tone.normalize
+        applyRecordingRate(player.currentMediaItem)
+        fadeDeck?.let { deck -> applyPlaybackRate(deck, deck.currentMediaItem) }
+        applyFx()
     }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (atEnd && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) timer(0)
@@ -319,6 +729,8 @@ class PlayerService : MediaSessionService(), Player.Listener {
             player.playbackState !in listOf(Player.STATE_IDLE,Player.STATE_ENDED),
             player.playbackState == Player.STATE_BUFFERING, player.shuffleModeEnabled,player.repeatMode,recording!=null,error,next,
             recording?.track,recording?.speed ?: 1f,recording?.acoustic==true)
+        refreshSessionCustomLayout()
+        pushWidgets()
     }
     internal fun timer(minutes: Int) {
         deadline = if (minutes > 0) SystemClock.elapsedRealtime() + minutes * 60_000L else null
@@ -343,12 +755,76 @@ class PlayerService : MediaSessionService(), Player.Listener {
             } else player.volume = (left / 9000f).coerceIn(.01f,1f)
         }
         playback.position.value = Position(elapsed,duration,left?.takeIf { it > 0 },atEnd)
+        if (!player.isPlaying) {
+            playback.audioLevels.value = AudioLevels.ZERO
+        }
         if (song == null) return
+        val activeLoop = playback.loop.value
+        if (activeLoop.active && player.isPlaying && elapsed >= activeLoop.endMs!!) {
+            playback.seek(activeLoop.startMs!!)
+            return
+        }
         if (player.isPlaying && !played && elapsed >= minOf(2500L,duration / 2)) {
             played = true
             scope.launch { library.played(song) }
         }
-        if (prefs.radio && !playback.waveActive.value && !atEnd && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF &&
+        // Dual-deck equal-power crossfade
+        val fadeSec = prefs.crossfadeSec
+        val remainingMs = duration - elapsed
+        val fadeMs = fadeSec * 1000L
+        val timeline = player.currentTimeline
+        val curIdx = player.currentMediaItemIndex
+        val nextIdx = if (curIdx in 0 until timeline.windowCount && player.repeatMode != Player.REPEAT_MODE_ONE) {
+            timeline.getNextWindowIndex(curIdx, player.repeatMode, player.shuffleModeEnabled)
+        } else C.INDEX_UNSET
+        val eligible = fadeSec > 0 && !activeLoop.active && deadline == null && !atEnd &&
+            player.isPlaying && player.playbackState == Player.STATE_READY &&
+            duration > fadeMs + 4000L && nextIdx != C.INDEX_UNSET && nextIdx != curIdx
+        if (eligible) {
+            val nextSong = player.getMediaItemAt(nextIdx).song
+            if (nextSong != null && remainingMs <= fadeMs + 5000L) {
+                if (fadeTargetIndex != nextIdx || fadeTargetId != nextSong.id) {
+                    val deck = ensureFadeDeck()
+                    fadeActive = false
+                    fadeTargetIndex = nextIdx
+                    fadeTargetId = nextSong.id
+                    deck.setMediaItem(nextSong.item())
+                    deck.playWhenReady = false
+                    deck.volume = 0f
+                    applyPlaybackRate(deck, deck.currentMediaItem)
+                    deck.prepare()
+                }
+                val deck = fadeDeck
+                if (deck != null && remainingMs <= fadeMs && deck.playbackState == Player.STATE_READY) {
+                    if (!fadeActive) {
+                        fadeActive = true
+                        applyPlaybackRate(deck, deck.currentMediaItem)
+                        deck.play()
+                    }
+                    val progress = (1f - remainingMs.toFloat() / fadeMs).coerceIn(0f, 1f)
+                    val (outGain, inGain) = crossfadeGains(progress)
+                    if (rampJob?.isActive != true) player.volume = outGain
+                    deck.volume = inGain
+                    if (progress >= 0.98f || remainingMs <= 150L) {
+                        val handoffPos = deck.currentPosition.coerceAtLeast(0L)
+                        deck.pause()
+                        deck.clearMediaItems()
+                        deck.volume = 0f
+                        fadeActive = false
+                        fadeTargetIndex = C.INDEX_UNSET
+                        fadeTargetId = null
+                        player.seekTo(nextIdx, handoffPos)
+                        player.volume = 1f
+                        player.play()
+                    }
+                }
+            } else if (fadeTargetIndex != C.INDEX_UNSET && remainingMs > fadeMs + 6000L) {
+                cancelCrossfade()
+            }
+        } else if (fadeActive || (fadeTargetIndex != C.INDEX_UNSET && !player.playWhenReady)) {
+            cancelCrossfade()
+        }
+        if (prefs.radio && !song.local && !playback.waveActive.value && !atEnd && player.playWhenReady && player.repeatMode == Player.REPEAT_MODE_OFF &&
             !player.hasNextMediaItem() && radioSeed != song.id && (player.playbackState == Player.STATE_ENDED ||
                 (player.isPlaying && duration > 0 && duration - elapsed < 20_000)) && audio.online()) {
             radioSeed = song.id
@@ -366,12 +842,18 @@ class PlayerService : MediaSessionService(), Player.Listener {
     }
     override fun onDestroy() {
         playback.service = null
+        rampJob?.cancel()
+        cancelCrossfade()
+        fadeDeck?.release()
+        fadeDeck = null
         scope.cancel()
         effects.close()
         player.removeListener(this)
         session.release()
         player.release()
         playback.waveActive.value = false
+        playback.audioLevels.value = AudioLevels.ZERO
+        playback.loop.value = LoopRange()
         playback.now.value = Now()
         playback.position.value = Position()
         super.onDestroy()

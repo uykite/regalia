@@ -19,7 +19,7 @@ class CompatibilityTest {
     @Test fun startOnAndroidEight() {
         val icon=ui.activity.getDrawable(ui.activity.applicationInfo.icon)
         org.junit.Assert.assertTrue(icon is android.graphics.drawable.AdaptiveIconDrawable)
-        ui.onNodeWithText("Wave").assertIsDisplayed()
+        ui.onNodeWithText("Aura").assertIsDisplayed()
         ui.onNodeWithContentDescription("Appearance").assertIsDisplayed()
         ui.onNodeWithContentDescription("Library").assertIsDisplayed()
     }

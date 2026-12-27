@@ -143,6 +143,26 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
             if (layer in listOf(Overlay.Queue,Overlay.Timer,Overlay.Lyrics)) layer = null
         }
     }
+    LaunchedEffect(model) {
+        model.navCommands.collect { cmd ->
+            layer = null
+            when (cmd) {
+                MusicViewModel.NavCommand.ExpandPlayer -> full = true
+                MusicViewModel.NavCommand.OpenRemote -> {
+                    full = false
+                    nav.navigate("remote") { launchSingleTop = true }
+                }
+                MusicViewModel.NavCommand.OpenSpotifyImport -> {
+                    full = false
+                    nav.navigate("spotify_import") { launchSingleTop = true }
+                }
+                MusicViewModel.NavCommand.OpenWave -> {
+                    full = false
+                    nav.navigate("wave") { launchSingleTop = true }
+                }
+            }
+        }
+    }
     val stored by model.look.collectAsStateWithLifecycle()
     ThemeProvider(stored) {
         val view=androidx.compose.ui.platform.LocalView.current
@@ -250,10 +270,25 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                             composable("list/{key}") { Box(Modifier.fillMaxSize().background(pushBg)) { Detail(it.arguments?.getString("key").orEmpty()) } }
                         }
                         if (!editing && !keyboard && (dock || now.track != null)) {
+                            val tactileBottom = stored.isTactileBento
+                            val bottomVeil = if (tactileBottom) {
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    0.34f to Ink.copy(0.92f),
+                                    0.78f to Ink.copy(0.98f),
+                                    1f to Ink
+                                )
+                            } else {
+                                Brush.verticalGradient(
+                                    0f to Color.Transparent,
+                                    .40f to Ink.copy(if (stored.floating) .74f else .96f),
+                                    .85f to Ink
+                                )
+                            }
                             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start=inset)
-                                .background(Brush.verticalGradient(0f to Color.Transparent,.40f to Ink.copy(if(stored.floating) .74f else .96f),.85f to Ink))
+                                .background(bottomVeil)
                                 .navigationBarsPadding()
-                                .padding(horizontal=14.dp).padding(top=18.dp,bottom=10.dp),
+                                .padding(horizontal=14.dp).padding(top=if(tactileBottom) 26.dp else 18.dp,bottom=10.dp),
                                 horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(9.dp)) {
                                 AnimatedVisibility(
                                     visible = now.track != null,
@@ -274,9 +309,16 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                         PlayerSurface(song,now)
                     }
                 }
+                AnimatedVisibility(
+                    visible = layer == Overlay.Lyrics && now.track != null,
+                    enter = if (stored.motion) slideInVertically(tween(360, easing = EmphasizedEasing)) { it } + fadeIn(tween(220)) else EnterTransition.None,
+                    exit = if (stored.motion) slideOutVertically(tween(300, easing = EmphasizedEasing)) { it } + fadeOut(tween(200)) else ExitTransition.None
+                ) {
+                    FullscreenLyricsOverlay(onClose = { layer = null })
+                }
                 BackHandler(full && layer == null) { full=false }
                 SnackbarHost(messages,Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(bottom=if (full) 14.dp else if (dock) 85.dp else 12.dp).imePadding()) { msg ->
+                    .padding(bottom=if (full || layer == Overlay.Lyrics) 14.dp else if (dock) 85.dp else 12.dp).imePadding()) { msg ->
                     val bentoToast = stored.mode == "bento"
                     val toastMod = if (bentoToast) Modifier.padding(horizontal=20.dp,vertical=10.dp).bentoSurface(18.dp,elevation=8.dp,fill=Panel)
                         else Modifier.padding(horizontal=20.dp,vertical=10.dp).glass(22.dp,Panel.copy(.98f))
@@ -292,7 +334,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                         }
                     }
                 }
-                layer?.let { Sheets(it) }
+                layer?.takeIf { it != Overlay.Lyrics }?.let { Sheets(it) }
                 val readyRelease = updateState.release
                 if (updateState.phase == UpdatePhase.READY && readyRelease != null &&
                     updateState.dismissedTag != readyRelease.tag
@@ -378,6 +420,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
     }
     val wave=style.mode=="wave"
     val bento=style.mode=="bento"
+    val tactile=style.isTactileBento
     val light=Ink.luminance()>.5f
     val dockAccent=Lilac
     val lit=style.lightStrength()
@@ -386,6 +429,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         pulseInf.animateFloat(0.62f, 1f, infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wp")
     } else remember { mutableFloatStateOf(1f) }
     val casing=when {
+        tactile -> Modifier.bentoSurface(36.dp,elevation=12.dp,fill=Panel.copy(if (light) 0.92f else 0.90f))
         bento -> Modifier.bentoSurface(36.dp,elevation=10.dp,fill=Panel.copy(.95f))
         wave -> Modifier.shadow(16.dp,CircleShape).background(Panel.copy(.83f),CircleShape).frost(36.dp,true)
         else -> Modifier.glass(36.dp,Panel.copy(.96f))
@@ -462,6 +506,13 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                         "library" -> LibraryMark(iconColor)
                         "wave" -> Icon(icon, null, Modifier.size(23.dp), tint = iconColor)
                         else -> Icon(LineIcons.resolve(icon), null, Modifier.size(23.dp), tint = iconColor)
+                    }
+                    if (tactile && isWave && waveRunning && !selected) {
+                        BentoLedDot(
+                            color = Lilac,
+                            pulsing = true,
+                            modifier = Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-4).dp)
+                        )
                     }
                 }
                 androidx.compose.animation.AnimatedVisibility(selected && style.labels,

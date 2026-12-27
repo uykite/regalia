@@ -311,9 +311,12 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
 }
 
 private fun Look.readable(): Boolean {
-    val fg = foreground.rgb().luminance()
-    return listOf(background,card).all {
-        val bg=it.rgb().luminance()
-        (maxOf(bg,fg)+.05f)/(minOf(bg,fg)+.05f) >= 3f
+    fun check(target: Look): Boolean {
+        val fg = target.foreground.rgb().luminance()
+        return listOf(target.background, target.card).all {
+            val bg = it.rgb().luminance()
+            (maxOf(bg, fg) + .05f) / (minOf(bg, fg) + .05f) >= 3f
+        }
     }
+    return if (scheme == "system") check(switchScheme("light")) && check(switchScheme("dark")) else check(this)
 }

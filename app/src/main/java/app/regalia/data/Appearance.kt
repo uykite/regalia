@@ -40,7 +40,9 @@ data class Look(
     val stations: List<String> = stationOrder, val nav: List<String> = tabOrder, val zones: Map<String,Int> = defaultZones,
     val hidden: Set<String> = setOf("player.add","mini.previous","mini.queue","mini.download","mini.next"),
     val pins: List<String> = emptyList(),
-    val browse: List<String> = browseSections, val genreList: Boolean = false
+    val browse: List<String> = browseSections, val genreList: Boolean = false,
+    val tactile: Boolean = false,
+    val visualizer: Boolean = true, val spectrum: Boolean = true
 ) {
     fun visible(group: String, key: String) = "$group.$key" !in hidden
     fun zone(key: String) = zones[key] ?: 3
@@ -90,8 +92,8 @@ val presets = listOf(
     Look("SoundCloud","wave",accent="#FF5500",background="#09090C",card="#19191D",font="inter",corners=18,
         floating=true,hidden=setOf("mini.previous","mini.download","mini.queue","mini.like","player.add")),
     Look("Regalia","art",accent="#ABC7FF",background="#0A0B0E",card="#21232A",font="manrope",corners=17,floating=true),
-    Look("Bento","bento",scheme="light",accent="#0066FF",background="#F5F6F9",card="#FFFFFF",
-        foreground="#111318",secondary="#646975",font="inter",corners=18,floating=true,
+    Look("Bento","bento",scheme="system",accent="#0066FF",background="#0B0D12",card="#14171F",
+        foreground="#F4F6FA",secondary="#8E95A5",font="inter",corners=18,floating=true,
         hidden=setOf("mini.previous","mini.download","mini.queue","player.add")),
     Look("Carbon",accent="#F2F2F2",background="#0C0C0C",card="#191919",corners=12),
     Look("Midnight",accent="#7AA2FF",background="#070A12",card="#171E33",font="onest",corners=14),
@@ -104,7 +106,7 @@ val presets = listOf(
         foreground="#2A1321",secondary="#765368",font="nunito",corners=22)
 )
 
-val initialLook get() = presets[1]
+val initialLook get() = presets[3]
 
 fun Look.switchScheme(value: String): Look {
     val light = value=="light"

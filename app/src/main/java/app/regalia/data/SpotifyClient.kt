@@ -47,7 +47,8 @@ private fun JsonObject.arr(key: String): List<JsonElement> = (get(key) as? JsonA
 
 private fun bestSpotifyArt(obj: JsonObject?): String {
     val images = obj?.arr("images").orEmpty().filterIsInstance<JsonObject>()
-    return images.firstOrNull { it.str("url").startsWith("https://") }?.str("url").orEmpty()
+        .filter { it.str("url").startsWith("https://") }
+    return images.maxByOrNull { it.int("width") }?.str("url").orEmpty()
 }
 
 private fun parseAddedAt(raw: String): Long =
@@ -754,11 +755,54 @@ class SpotifyClient @Inject constructor(
         val trimmed = raw.trim()
         parseSpotifyPlaylistId(trimmed)?.let { return@withContext it }
         if (isSpotifyShortLink(trimmed)) {
-            val req = Request.Builder().url(trimmed).header("User-Agent", SPOTIFY_DESKTOP_UA).build()
-            val finalUrl = request(req, readBody = false).url
+            val finalUrl = resolveShortLink(trimmed)
             return@withContext parseSpotifyPlaylistId(finalUrl)
                 ?: throw IllegalArgumentException("Invalid Spotify playlist URL")
         }
         throw IllegalArgumentException("Invalid Spotify playlist URL")
+    }
+
+    suspend fun resolveShortLink(raw: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(raw.trim()).header("User-Agent", SPOTIFY_DESKTOP_UA).build()
+        request(req, readBody = false).url
+    }
+
+    suspend fun fetchPublicEntityMeta(kind: String, id: String): Pair<String, String>? = withContext(Dispatchers.IO) {
+        // Prefer embed __NEXT_DATA__ because it includes both title and artist cleanly
+        runCatching {
+            val embedReq = Request.Builder()
+                .url("https://open.spotify.com/embed/$kind/$id")
+                .header("User-Agent", SPOTIFY_DESKTOP_UA)
+                .build()
+            val html = request(embedReq).body
+            val rawJson = nextDataRegex.find(html)?.groupValues?.get(1)?.trim()
+            if (!rawJson.isNullOrBlank()) {
+                val root = json.parseToJsonElement(rawJson) as? JsonObject
+                val entity = root?.obj("props")?.obj("pageProps")?.obj("state")?.obj("data")?.obj("entity")
+                if (entity != null) {
+                    val title = entity.str("name").ifBlank { entity.str("title") }.trim()
+                    val artist = entity.arr("artists").filterIsInstance<JsonObject>()
+                        .firstOrNull()?.str("name")
+                        ?.ifBlank { entity.str("subtitle") }
+                        .orEmpty()
+                        .replace('\u00A0', ' ')
+                        .substringBefore(',')
+                        .trim()
+                    if (title.isNotBlank()) return@withContext title to artist
+                }
+            }
+        }
+        // Fallback: Spotify public oEmbed endpoint
+        runCatching {
+            val oembedUrl = "https://open.spotify.com/oembed?url=https://open.spotify.com/$kind/$id"
+            val req = Request.Builder().url(oembedUrl).header("User-Agent", SPOTIFY_DESKTOP_UA).build()
+            val body = request(req).body
+            if (body.isNotBlank()) {
+                val obj = json.parseToJsonElement(body) as? JsonObject
+                val title = obj?.str("title").orEmpty().trim()
+                if (title.isNotBlank()) return@withContext title to ""
+            }
+        }
+        null
     }
 }

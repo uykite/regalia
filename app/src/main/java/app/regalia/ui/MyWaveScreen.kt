@@ -118,6 +118,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -533,12 +534,22 @@ internal fun WaveAuraBackdrop(
 
     val samples by vm.wave.collectAsStateWithLifecycle()
     val position = vm.player.position.collectAsStateWithLifecycle()
+    val audioLevels by vm.player.audioLevels.collectAsStateWithLifecycle()
     val posVal = position.value
     val sampleIdx = (posVal.elapsed.toDouble() / posVal.duration.coerceAtLeast(1L) * samples.size).toInt()
-    val rawEnergy = if (playing) (samples.getOrNull(sampleIdx) ?: 0.28f) else 0.08f
+    val visualizerOn = style.visualizer && style.motion
+    val hasLiveAudio = visualizerOn && (audioLevels.rms > 0.005f || audioLevels.bass > 0.005f)
+    val rawEnergy = liveAuraEnergy(
+        playing = playing,
+        visualizerOn = visualizerOn,
+        levels = audioLevels,
+        fallbackSample = samples.getOrNull(sampleIdx) ?: 0.28f
+    )
     val smoothEnergy by animateFloatAsState(
         targetValue = rawEnergy,
-        animationSpec = if (style.motion) tween(220, easing = EmphasizedEasing) else snap(),
+        animationSpec = if (style.motion) {
+            tween(if (hasLiveAudio) 85 else 220, easing = if (hasLiveAudio) LinearEasing else EmphasizedEasing)
+        } else snap(),
         label = "auraEnergy"
     )
     val smoothPlayback by animateFloatAsState(
@@ -812,30 +823,65 @@ internal fun MyWaveScreen() {
     val scrimBottom by animateColorAsState(auraPalette.bgBottom, auraAnim, label = "auraScrimBottom")
     val auraAccent by animateColorAsState(auraPalette.accent, auraAnim, label = "auraUiAccent")
 
-    Box(Modifier.fillMaxSize().background(scrimBottom)) {
-        WaveAuraBackdrop(
-            song = song,
-            playing = waveActive && now.playing,
-            mood = waveState.config.mood,
-            pulseTime = waveState.pulseTime,
-            pulsePositive = waveState.pulsePositive,
-            modifier = Modifier.fillMaxSize(),
-            centerYFraction = 0.37f,
-            palette = auraPalette,
-            coverArt = auraVisuals.coverArt,
-            showCoverBackdrop = true
-        )
-        // Soft readability scrim at bottom & top
-        Box(
-            Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    0f to scrimTop.copy(0.42f),
-                    0.24f to Color.Transparent,
-                    0.62f to Color.Transparent,
-                    0.96f to scrimBottom.copy(0.84f)
+    val bento = style.mode == "bento"
+    val tactile = style.isTactileBento
+    val light = Ink.luminance() > 0.5f
+    val accentTint = Lilac
+    val baseBg = if (bento) Ink else scrimBottom
+    Box(Modifier.fillMaxSize().background(baseBg)) {
+        if (bento) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                val bloomAlpha = if (light) 0.22f else 0.30f
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(auraPalette.primary.copy(alpha = bloomAlpha), Color.Transparent),
+                        center = Offset(w * 0.25f, h * 0.28f),
+                        radius = w * 0.98f
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(auraPalette.secondary.copy(alpha = bloomAlpha * 0.90f), Color.Transparent),
+                        center = Offset(w * 0.85f, h * 0.42f),
+                        radius = w * 0.92f
+                    )
+                )
+                drawRect(
+                    Brush.radialGradient(
+                        listOf(accentTint.copy(alpha = bloomAlpha * 0.55f), Color.Transparent),
+                        center = Offset(w * 0.50f, h * 0.78f),
+                        radius = w * 0.85f
+                    )
+                )
+                drawRect(bentoGrainBrush(), alpha = if (light) 0.45f else 0.35f)
+            }
+        } else {
+            WaveAuraBackdrop(
+                song = song,
+                playing = waveActive && now.playing,
+                mood = waveState.config.mood,
+                pulseTime = waveState.pulseTime,
+                pulsePositive = waveState.pulsePositive,
+                modifier = Modifier.fillMaxSize(),
+                centerYFraction = 0.37f,
+                palette = auraPalette,
+                coverArt = auraVisuals.coverArt,
+                showCoverBackdrop = true
+            )
+            // Soft readability scrim at bottom & top
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to scrimTop.copy(0.42f),
+                        0.24f to Color.Transparent,
+                        0.62f to Color.Transparent,
+                        0.96f to scrimBottom.copy(0.84f)
+                    )
                 )
             )
-        )
+        }
 
         Column(
             Modifier
@@ -878,7 +924,19 @@ internal fun MyWaveScreen() {
                             }
                             if (isEmpty() && waveState.config.hideLiked) append(stringResource(R.string.no_likes_wave))
                         }
-                        Label(chipText, 11, Lilac, FontWeight.SemiBold, lines = 1)
+                        if (tactile) {
+                            Text(
+                                text = chipText,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Lilac,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Label(chipText, 11, Lilac, FontWeight.SemiBold, lines = 1)
+                        }
                     }
                 }
                 Box(Modifier.align(Alignment.CenterEnd)) {
@@ -922,7 +980,28 @@ internal fun MyWaveScreen() {
                             label = "waveCoverShadow"
                         )
                         val shape = RoundedCornerShape(cardRadius.coerceAtLeast(22.dp))
-                        Box(
+                        val artFrameMod = if (bento) {
+                            Modifier
+                                .size(artSide)
+                                .offset { IntOffset(dragX.value.roundToInt(), 0) }
+                                .graphicsLayer {
+                                    scaleX = coverScale
+                                    scaleY = coverScale
+                                    rotationZ = (dragX.value / 34f).coerceIn(-8f, 8f)
+                                }
+                                .then(
+                                    if (tactile) Modifier.bentoArtGlow(
+                                        auraPalette.primary,
+                                        cardRadius.coerceAtLeast(22.dp),
+                                        intensity = if (now.playing) 1.35f else 0.7f
+                                    ) else Modifier
+                                )
+                                .bentoSurface(
+                                    corner = cardRadius.coerceAtLeast(22.dp),
+                                    elevation = if (now.playing) 20.dp else 6.dp,
+                                    fill = Panel
+                                )
+                        } else {
                             Modifier
                                 .size(artSide)
                                 .offset { IntOffset(dragX.value.roundToInt(), 0) }
@@ -940,6 +1019,9 @@ internal fun MyWaveScreen() {
                                     ),
                                     shape
                                 )
+                        }
+                        Box(
+                            artFrameMod
                                 .pointerInput(song?.id) {
                                     detectHorizontalDragGestures(
                                         onDragEnd = {
@@ -1010,24 +1092,34 @@ internal fun MyWaveScreen() {
                         }
                     }
                     AnimatedVisibility(visible = waveState.feedbackNotice == null, enter = fadeIn(), exit = fadeOut()) {
-                        Row(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(White.copy(0.09f))
-                                .border(1.dp, White.copy(0.14f), CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = auraAccent)
-                            Label(
-                                waveReasonText(currentReason),
-                                12,
-                                White.copy(0.86f),
-                                FontWeight.Medium,
-                                lines = 1,
-                                modifier = Modifier.widthIn(max = 260.dp)
+                        if (bento) {
+                            BentoBadge(
+                                text = waveReasonText(currentReason),
+                                accent = hasActiveFilter,
+                                dot = waveActive && now.playing,
+                                pulsingDot = tactile && waveActive && now.playing,
+                                modifier = Modifier.widthIn(max = 280.dp)
                             )
+                        } else {
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(White.copy(0.09f))
+                                    .border(1.dp, White.copy(0.14f), CircleShape)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = auraAccent)
+                                Label(
+                                    waveReasonText(currentReason),
+                                    12,
+                                    White.copy(0.86f),
+                                    FontWeight.Medium,
+                                    lines = 1,
+                                    modifier = Modifier.widthIn(max = 260.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1084,7 +1176,7 @@ internal fun MyWaveScreen() {
 
                     Spacer(Modifier.height(10.dp))
                     if (song != null) {
-                        WaveControl(song, compact = true)
+                        if (bento) BentoWaveform(song) else WaveControl(song, compact = true)
                     }
 
                     Spacer(Modifier.height(18.dp))
@@ -1097,11 +1189,19 @@ internal fun MyWaveScreen() {
                     ) {
                         // Dislike button
                         val dislikeBg by animateColorAsState(
-                            if (disliked) Pink.copy(0.24f) else White.copy(0.08f),
+                            when {
+                                disliked -> Pink.copy(if (bento && light) 0.14f else 0.24f)
+                                bento -> Panel
+                                else -> White.copy(0.08f)
+                            },
                             label = "dislikeBg"
                         )
                         val dislikeRim by animateColorAsState(
-                            if (disliked) Pink.copy(0.65f) else White.copy(0.16f),
+                            when {
+                                disliked -> Pink.copy(0.65f)
+                                bento -> bentoHairline()
+                                else -> White.copy(0.16f)
+                            },
                             label = "dislikeRim"
                         )
                         Box(
@@ -1138,13 +1238,17 @@ internal fun MyWaveScreen() {
                             model.player.previous()
                         }
 
-                        DeckPlay(
-                            playing = now.playing,
-                            loading = now.buffering || waveState.loading,
-                            label = if (now.playing) R.string.pause else R.string.play,
-                            diameter = 70.dp
-                        ) {
-                            if (song != null) model.player.toggle() else model.startMyWave()
+                        if (bento) {
+                            PlayButton(now, 68.dp)
+                        } else {
+                            DeckPlay(
+                                playing = now.playing,
+                                loading = now.buffering || waveState.loading,
+                                label = if (now.playing) R.string.pause else R.string.play,
+                                diameter = 70.dp
+                            ) {
+                                if (song != null) model.player.toggle() else model.startMyWave()
+                            }
                         }
 
                         DeckButton(Icons.Rounded.SkipNext, R.string.next, size = 44.dp) {
@@ -1154,11 +1258,19 @@ internal fun MyWaveScreen() {
 
                         // Like button
                         val likeBg by animateColorAsState(
-                            if (liked) Lilac.copy(0.26f) else White.copy(0.08f),
+                            when {
+                                liked -> Lilac.copy(if (bento && light) 0.14f else 0.26f)
+                                bento -> Panel
+                                else -> White.copy(0.08f)
+                            },
                             label = "likeBg"
                         )
                         val likeRim by animateColorAsState(
-                            if (liked) Lilac.copy(0.70f) else White.copy(0.16f),
+                            when {
+                                liked -> Lilac.copy(0.70f)
+                                bento -> bentoHairline()
+                                else -> White.copy(0.16f)
+                            },
                             label = "likeRim"
                         )
                         Box(
@@ -1189,10 +1301,13 @@ internal fun MyWaveScreen() {
                     Spacer(Modifier.height(22.dp))
 
                     // Bottom frosted action bar
+                    val barMod = if (bento) {
+                        Modifier.bentoSurface(28.dp, elevation = 6.dp, fill = Panel)
+                    } else {
+                        Modifier.frost(28.dp, base = lerp(scrimBottom, Panel, 0.54f))
+                    }
                     Row(
-                        Modifier
-                            .frost(28.dp, base = lerp(scrimBottom, Panel, 0.54f))
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        barMod.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -1218,16 +1333,16 @@ internal fun MyWaveScreen() {
 
     if (showTune) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val sheetBg = if (Ink.luminance() > .5f) Panel else lerp(Ink, Panel, .86f)
+        val sheetBg = if (bento || light) Panel else lerp(Ink, Panel, .86f)
         ModalBottomSheet(
             onDismissRequest = { showTune = false },
             sheetState = sheetState,
             containerColor = sheetBg,
             contentColor = White,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+            shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
             dragHandle = {
                 Box(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(38.dp, 4.dp).background(White.copy(.24f), CircleShape))
+                    Box(Modifier.size(38.dp, 4.dp).background(if (bento && light) Color.Black.copy(.16f) else White.copy(.24f), CircleShape))
                 }
             }
         ) {

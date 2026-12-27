@@ -57,7 +57,11 @@ import kotlin.math.abs
     val artists=remember(tracks) { tracks.filter { it.artist.isNotBlank() }.distinctBy { it.artist }.take(12) }
     if(artists.isEmpty()) return
     Section(stringResource(R.string.top_artists))
-    LazyRow(contentPadding=PaddingValues(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(9.dp)) {
+    LazyRow(
+        modifier = if (look.mode == "bento") Modifier.fillMaxWidth().edgeFade(16.dp) else Modifier.fillMaxWidth(),
+        contentPadding=PaddingValues(horizontal=16.dp),
+        horizontalArrangement=Arrangement.spacedBy(9.dp)
+    ) {
         items(artists) { song ->
             Row(Modifier.frost(25.dp).clickable { model.find(song.artist,kind=Kind.ARTIST,submit=true) }
                 .padding(start=4.dp,end=13.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -109,6 +113,60 @@ import kotlin.math.abs
                     mood==null -> model.playDaily()
                     else -> open()
                 }
+            }
+            val bento = look.mode == "bento"
+            if (bento) {
+                Box(
+                    Modifier.fillMaxWidth().height(h)
+                        .bentoSurface(cardRadius, fill = Panel)
+                        .clickable(onClickLabel = stringResource(R.string.open_mix), onClick = open)
+                ) {
+                    MixArtwork(first, Modifier.matchParentSize(), 0.dp)
+                    Box(
+                        Modifier.matchParentSize().background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = 0.25f),
+                                0.35f to Color.Transparent,
+                                0.72f to Color.Black.copy(alpha = 0.62f),
+                                1f to Color.Black.copy(alpha = 0.84f)
+                            )
+                        )
+                    )
+                    BentoBadge(
+                        text = stringResource(if (mood == null) R.string.made_for else mood.genre),
+                        accent = playing,
+                        dot = playing,
+                        onImage = true,
+                        modifier = Modifier.align(Alignment.TopStart).padding(14.dp)
+                    )
+                    Row(
+                        Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            BentoHeading(title, if (mood == null) 24 else 20, FontWeight.ExtraBold, lines = 1, color = Color.White)
+                            if (first != null) Label(first.artist, 12, Color.White.copy(alpha = 0.82f), FontWeight.Medium, lines = 1)
+                        }
+                        Box(
+                            Modifier.size(40.dp).clip(CircleShape).background(accent).pressClick(0.88f, play),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (pending && mood == null) CircularProgressIndicator(Modifier.size(18.dp), color = AccentDark, strokeWidth = 2.dp)
+                            else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(22.dp), tint = AccentDark)
+                        }
+                    }
+                    if (!wide) Row(
+                        Modifier.align(Alignment.TopEnd).padding(top = 18.dp, end = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        repeat(pager.pageCount) { i ->
+                            Box(Modifier.size(if (i == index) 14.dp else 5.dp, 5.dp)
+                                .background(Color.White.copy(if (i == index) 0.95f else 0.45f), CircleShape))
+                        }
+                    }
+                }
+                return@HorizontalPager
             }
             Box(Modifier.fillMaxWidth().height(h).graphicsLayer {
                 if(moving && !wide) {
@@ -201,33 +259,36 @@ internal fun genreVisual(id: String): GenreVisual = when (id) {
 @Composable private fun GenreCatalog() {
     val model=vm
     val style=look
+    val bento=style.mode=="bento"
     val list=style.genreList
     val nav=actions
     val focus=LocalFocusManager.current
-    Row(Modifier.padding(start=16.dp,end=16.dp,top=12.dp,bottom=8.dp).fillMaxWidth(),
+    Row(Modifier.padding(start=16.dp,end=16.dp,top=if(bento) 20.dp else 12.dp,bottom=10.dp).fillMaxWidth(),
         verticalAlignment=Alignment.CenterVertically) {
-        Label(stringResource(R.string.genre_title),18,weight=FontWeight.ExtraBold,modifier=Modifier.weight(1f))
+        if (bento) BentoHeading(stringResource(R.string.genre_title),20,FontWeight.ExtraBold,lines=1,modifier=Modifier.weight(1f))
+        else Label(stringResource(R.string.genre_title),18,weight=FontWeight.ExtraBold,modifier=Modifier.weight(1f))
         Row(Modifier.frost(22.dp).padding(3.dp)) {
             listOf(false,true).forEach { rows ->
                 val selected=rows==list
                 Box(Modifier.size(34.dp,28.dp).clip(CircleShape)
-                    .background(if(selected) White.copy(.14f) else Color.Transparent)
+                    .background(if(selected) { if(bento) Lilac.copy(if(Ink.luminance()>.5f) .14f else .22f) else White.copy(.14f) } else Color.Transparent)
                     .semantics { this.selected=selected }.clickable(role=Role.Tab) {
                         if(!selected) model.edit { appearance(style.copy(genreList=rows)) }
                     },contentAlignment=Alignment.Center) {
                     Glyph(if(rows) Icons.AutoMirrored.Rounded.FormatListBulleted else Icons.Rounded.GridView,
-                        if(rows) R.string.list else R.string.grid_view,if(selected) White else Quiet,17.dp)
+                        if(rows) R.string.list else R.string.grid_view,if(selected) { if(bento) Lilac else White } else Quiet,17.dp)
                 }
             }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal=16.dp)) {
+        val gap = if (bento) 12.dp else 10.dp
         val columns=when { list -> 1; maxWidth>=935.dp -> 6; maxWidth>=530.dp -> 3; else -> 2 }
-        val rowHeight=if(list) 58.dp else (((maxWidth-10.dp*(columns-1))/columns)*.48f).coerceIn(74.dp,108.dp)
+        val rowHeight=if(list) 60.dp else (((maxWidth-gap*(columns-1))/columns)*.50f).coerceIn(78.dp,112.dp)
         val compact=maxWidth.value/columns/LocalDensity.current.fontScale<165f
-        Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement=Arrangement.spacedBy(gap)) {
             genres.drop(1).chunked(columns).forEach { group ->
-                Row(horizontalArrangement=Arrangement.spacedBy(10.dp),modifier=Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement=Arrangement.spacedBy(gap),modifier=Modifier.fillMaxWidth()) {
                     group.forEach { (id,title) ->
                         key(id) {
                             val visual=genreVisual(id)
@@ -261,7 +322,31 @@ internal fun genreVisual(id: String): GenreVisual = when (id) {
 }
 
 @Composable private fun GenreTile(visual: GenreVisual,title: String,mod: Modifier,compact: Boolean,open: () -> Unit) {
+    val bento=look.mode=="bento"
     val light=Ink.luminance()>.5f
+    if (bento) {
+        Box(mod.bentoSurface(cardRadius, fill = Panel).pressClick(0.96f, open)) {
+            Canvas(Modifier.matchParentSize()) {
+                drawCircle(
+                    Brush.radialGradient(
+                        listOf(visual.primary.copy(if (light) 0.14f else 0.22f), Color.Transparent),
+                        center = Offset(size.width * 0.88f, size.height * 0.18f),
+                        radius = size.width * 0.78f
+                    ),
+                    radius = size.width * 0.78f,
+                    center = Offset(size.width * 0.88f, size.height * 0.18f)
+                )
+            }
+            Column(
+                Modifier.fillMaxSize().padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                GenreIconBadge(visual, Modifier.size(30.dp), 9.dp)
+                BentoHeading(title, if (compact) 14 else 15, FontWeight.Bold, lines = 2)
+            }
+        }
+        return
+    }
     val shape=RoundedCornerShape(cardRadius)
     val base=if(light) lerp(Panel,visual.primary,.08f) else lerp(Ink,Panel,.72f)
     val glowStrength=if(light) .18f else .24f

@@ -146,18 +146,18 @@ import kotlin.math.roundToInt
                     Box(Modifier.padding(vertical=4.dp).size(48.dp,2.dp).background(tint,CircleShape))
                     Icon(Icons.Rounded.PlayArrow,null,Modifier.size(16.dp).background(tint,CircleShape).padding(2.dp),tint=Color.White)
                 }
-                "bento" -> Column(Modifier.fillMaxSize().padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                "bento" -> Column(Modifier.fillMaxSize().background(Color(0xFFF5F6F9)).padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.weight(1f).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                         Box(Modifier.weight(1.15f).fillMaxHeight().background(tint,RoundedCornerShape(5.dp)))
                         Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.weight(1f).fillMaxWidth().background(item.card.rgb(),RoundedCornerShape(5.dp))
+                            Box(Modifier.weight(1f).fillMaxWidth().background(Color.White,RoundedCornerShape(5.dp))
                                 .border(1.dp,Color.Black.copy(.08f),RoundedCornerShape(5.dp)))
                             Box(Modifier.weight(1f).fillMaxWidth().background(tint.copy(.18f),RoundedCornerShape(5.dp))
                                 .border(1.dp,tint.copy(.32f),RoundedCornerShape(5.dp)))
                         }
                     }
                     Box(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(.62f).height(9.dp)
-                        .background(item.card.rgb(),CircleShape)
+                        .background(Color.White,CircleShape)
                         .border(1.dp,Color.Black.copy(.08f),CircleShape))
                 }
                 else -> {
@@ -176,13 +176,20 @@ import kotlin.math.roundToInt
     var edit by rememberSaveable { mutableIntStateOf(-1) }
     PanelGroup(R.string.app_style,Icons.Rounded.DashboardCustomize) {
         Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
-            listOf(presets[1],presets[0],presets[2],presets[3]).chunked(2).forEach { row ->
+            listOf(presets[3],presets[1],presets[0],presets[2]).chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
                     row.forEach { s ->
                         StyleCard(s,s.mode==d.mode,Modifier.weight(1f).testTag("style-"+s.mode)) { if(s.mode!=d.mode) update(d.style(s.mode)) }
                     }
                 }
             }
+        }
+        if (d.mode == "bento") {
+            HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), color = Edge)
+            Box(Modifier.testTag("bento-tactile-toggle")) {
+                ToggleRow(stringResource(R.string.bento_tactile), d.tactile) { update(d.copy(tactile = it)) }
+            }
+            EditorHint(R.string.bento_tactile_info)
         }
     }
     PanelGroup(R.string.colors,Icons.Rounded.Palette) {

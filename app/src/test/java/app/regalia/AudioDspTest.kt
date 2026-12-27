@@ -1,0 +1,195 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package app.regalia
+
+import androidx.media3.common.C
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import app.regalia.data.Tone
+import app.regalia.data.storedTone
+import app.regalia.playback.AudioLevels
+import app.regalia.playback.RegaliaAudioProcessor
+import app.regalia.playback.crossfadeGains
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class AudioDspTest {
+
+    private fun pcmBuffer(samples: ShortArray): ByteBuffer {
+        val buf = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+        for (s in samples) buf.putShort(s)
+        buf.flip()
+        return buf
+    }
+
+    private fun readShorts(buf: ByteBuffer): ShortArray {
+        val count = buf.remaining() / 2
+        val out = ShortArray(count)
+        for (i in 0 until count) out[i] = buf.short
+        return out
+    }
+
+    @Test fun passthroughLeavesSamplesUnchanged() {
+        val processor = RegaliaAudioProcessor()
+        processor.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        val input = ShortArray(1024) { i -> (sin(2.0 * PI * 440.0 * (i / 2) / 44100.0) * 12000).toInt().toShort() }
+        processor.queueInput(pcmBuffer(input))
+        val output = readShorts(processor.output)
+        assertArrayEquals(input, output)
+        processor.reset()
+    }
+
+    @Test fun reverbProducesNonZeroTailWithoutClipping() {
+        val processor = RegaliaAudioProcessor()
+        processor.reverbWet = 0.6f
+        processor.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        // Send a loud impulse followed by silence
+        val frames = 6000
+        val samples = ShortArray(frames * 2)
+        samples[0] = 30000
+        samples[1] = 30000
+        processor.queueInput(pcmBuffer(samples))
+        val output = readShorts(processor.output)
+        var tailPeak = 0
+        var maxSample = 0
+        for (i in output.indices) {
+            val a = abs(output[i].toInt())
+            if (a > maxSample) maxSample = a
+            if (i >= 1000 && a > tailPeak) tailPeak = a
+        }
+        assertTrue("Expected non-zero reverb tail, got $tailPeak", tailPeak > 50)
+        assertTrue("Expected no overflow beyond Short.MAX_VALUE", maxSample <= Short.MAX_VALUE)
+        processor.reset()
+    }
+
+    @Test fun normalizationBoostsQuietSignalsAndTamesHotSignalsAndGatesSilence() {
+        fun rms(samples: ShortArray): Double {
+            var sum = 0.0
+            for (s in samples) {
+                val v = s / 32768.0
+                sum += v * v
+            }
+            return sqrt(sum / samples.size)
+        }
+
+        // Quiet signal (~0.05 amplitude)
+        val quietProc = RegaliaAudioProcessor()
+        quietProc.normalizeEnabled = true
+        quietProc.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        quietProc.flush()
+        val quietIn = ShortArray(44100 * 2) { i -> (sin(2.0 * PI * 440.0 * (i / 2) / 44100.0) * 1600).toInt().toShort() }
+        quietProc.queueInput(pcmBuffer(quietIn))
+        val quietOut = readShorts(quietProc.output)
+        val quietTailRms = rms(quietOut.copyOfRange(quietOut.size / 2, quietOut.size))
+        val quietInRms = rms(quietIn)
+        assertTrue("Expected quiet signal boosted: in=$quietInRms out=$quietTailRms", quietTailRms > quietInRms * 1.4)
+        quietProc.reset()
+
+        // Hot signal (~0.95 amplitude)
+        val hotProc = RegaliaAudioProcessor()
+        hotProc.normalizeEnabled = true
+        hotProc.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        hotProc.flush()
+        val hotIn = ShortArray(44100 * 2) { i -> (sin(2.0 * PI * 440.0 * (i / 2) / 44100.0) * 31000).toInt().toShort() }
+        hotProc.queueInput(pcmBuffer(hotIn))
+        val hotOut = readShorts(hotProc.output)
+        val hotTailRms = rms(hotOut.copyOfRange(hotOut.size / 2, hotOut.size))
+        val hotInRms = rms(hotIn)
+        assertTrue("Expected hot signal tamed: in=$hotInRms out=$hotTailRms", hotTailRms < hotInRms * 0.75)
+        hotProc.reset()
+
+        // Silence should remain gated near zero
+        val silProc = RegaliaAudioProcessor()
+        silProc.normalizeEnabled = true
+        silProc.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        silProc.flush()
+        val silIn = ShortArray(4096) { 0 }
+        silProc.queueInput(pcmBuffer(silIn))
+        val silOut = readShorts(silProc.output)
+        assertArrayEquals(silIn, silOut)
+        silProc.reset()
+    }
+
+    @Test fun fftSeparatesBassAndTrebleAndProducesFiniteBands() {
+        fun analyzeSine(freqHz: Double): AudioLevels {
+            var latest = AudioLevels.ZERO
+            val processor = RegaliaAudioProcessor { latest = it }
+            processor.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+            processor.flush()
+            val frames = 4096
+            val samples = ShortArray(frames * 2) { i ->
+                (sin(2.0 * PI * freqHz * (i / 2) / 44100.0) * 18000).toInt().toShort()
+            }
+            processor.queueInput(pcmBuffer(samples))
+            processor.output
+            val captured = latest
+            processor.reset()
+            assertEquals("reset() must emit AudioLevels.ZERO", AudioLevels.ZERO, latest)
+            return captured
+        }
+
+        val low = analyzeSine(120.0)
+        val high = analyzeSine(4500.0)
+        assertEquals(16, low.bands.size)
+        assertEquals(16, high.bands.size)
+        assertTrue("All low bands must be finite in 0..1", low.bands.all { it.isFinite() && it in 0f..1f })
+        assertTrue("All high bands must be finite in 0..1", high.bands.all { it.isFinite() && it in 0f..1f })
+        assertTrue("120Hz should have bass > treble: bass=${low.bass} treble=${low.treble}", low.bass > low.treble)
+        assertTrue("4500Hz should have treble > bass: bass=${high.bass} treble=${high.treble}", high.treble > high.bass)
+    }
+
+    @Test fun crossfadeGainsFollowEqualPowerCurve() {
+        val (startOut, startIn) = crossfadeGains(0f)
+        assertEquals(1f, startOut, 1e-5f)
+        assertEquals(0f, startIn, 1e-5f)
+
+        val (endOut, endIn) = crossfadeGains(1f)
+        assertEquals(0f, endOut, 1e-5f)
+        assertEquals(1f, endIn, 1e-5f)
+
+        for (i in 0..20) {
+            val p = i / 20f
+            val (o, inn) = crossfadeGains(p)
+            val power = o * o + inn * inn
+            assertEquals("Equal power failed at p=$p", 1f, power, 1e-4f)
+        }
+    }
+
+    @Test fun storedToneReadsLegacyJsonAndClampsOutOfRangeValues() {
+        val legacy = """{"enabled":true,"preset":2,"levels":[-3,0,4,3,1],"bass":400}"""
+        val parsed = storedTone(legacy)
+        assertTrue(parsed.enabled)
+        assertEquals(2, parsed.preset)
+        assertEquals(listOf(-3, 0, 4, 3, 1), parsed.levels)
+        assertEquals(400, parsed.bass)
+        assertFalse(parsed.normalize)
+        assertEquals(1f, parsed.speed, 1e-5f)
+        assertEquals(1f, parsed.pitch, 1e-5f)
+        assertEquals(0f, parsed.reverb, 1e-5f)
+        assertEquals(0, parsed.vibePreset)
+        assertTrue(parsed.hasActiveAudioFx)
+        assertFalse(parsed.hasVibe)
+
+        val wildVibe = """{"enabled":false,"preset":0,"levels":[0,0,0,0,0],"bass":0,"normalize":true,"speed":9.0,"pitch":0.1,"reverb":3.5,"vibePreset":-9}"""
+        val clamped = storedTone(wildVibe)
+        assertTrue(clamped.normalize)
+        assertEquals(2.0f, clamped.speed, 1e-5f)
+        assertEquals(0.5f, clamped.pitch, 1e-5f)
+        assertEquals(1.0f, clamped.reverb, 1e-5f)
+        assertEquals(0, clamped.vibePreset)
+        assertTrue(clamped.hasVibe)
+        assertTrue(clamped.hasActiveAudioFx)
+
+        val invalidEq = """{"enabled":true,"preset":99,"levels":[-50,0,50,0,0],"bass":5000}"""
+        assertEquals(Tone(), storedTone(invalidEq))
+
+        assertEquals(Tone(), storedTone("not-json"))
+        assertEquals(Tone(), storedTone(null))
+    }
+}

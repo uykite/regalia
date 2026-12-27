@@ -1,6 +1,7 @@
 package app.regalia
 
 import app.regalia.data.*
+import app.regalia.domain.highResArtworkUrl
 import app.regalia.domain.json
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.*
@@ -27,7 +28,10 @@ class AppearanceTest {
     }
 
     @Test fun allBundledThemesAndCombinationsAreValid() {
-        assertEquals("wave",initialLook.mode)
+        assertEquals("bento",initialLook.mode)
+        assertEquals("system",initialLook.scheme)
+        assertTrue(initialLook.floating)
+        assertFalse(initialLook.tactile)
         assertEquals(12,presets.map { it.name }.toSet().size)
         for(p in presets) {
             assertEquals(p,json.decodeFromString<Look>(json.encodeToString(p)).checked())
@@ -40,12 +44,52 @@ class AppearanceTest {
         }
         val bento = Look().style("bento").checked()
         assertEquals("bento", bento.mode)
-        assertEquals("light", bento.scheme)
+        assertEquals("system", bento.scheme)
         assertTrue(bento.floating)
+        assertFalse(bento.tactile)
+        val tactile = bento.copy(tactile = true).checked()
+        assertTrue(parseLook(json.encodeToString(tactile.portable())).tactile)
+        assertTrue(tactile.switchScheme("dark").checked().tactile)
+        assertTrue(tactile.switchScheme("light").checked().tactile)
+        assertTrue(tactile.colors(presets[4]).checked().tactile)
+        val legacyJson = json.encodeToString(bento).replace(",\"tactile\":false", "")
+        assertFalse(parseLook(legacyJson).tactile)
         val bentoDark = bento.switchScheme("dark").checked()
         assertEquals("#0B0D12", bentoDark.background)
         val bentoLight = bentoDark.switchScheme("light").checked()
         assertEquals("#F5F6F9", bentoLight.background)
+    }
+
+    @Test fun highResArtworkUpgradesLowResUrls() {
+        assertEquals("", highResArtworkUrl("   "))
+        assertEquals(
+            "https://i1.sndcdn.com/artworks-abc-t500x500.jpg",
+            highResArtworkUrl("http://i1.sndcdn.com/artworks-abc-large.jpg")
+        )
+        assertEquals(
+            "https://i1.sndcdn.com/artworks-xyz-t500x500.png",
+            highResArtworkUrl("https://i1.sndcdn.com/artworks-xyz-t200x200.png")
+        )
+        assertEquals(
+            "https://i1.sndcdn.com/artworks-xyz-t500x500.jpg",
+            highResArtworkUrl("https://i1.sndcdn.com/artworks-xyz-badge.jpg")
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w1080-h1080-l90-rj",
+            highResArtworkUrl("https://lh3.googleusercontent.com/abc=w120-h120-l90-rj")
+        )
+        assertEquals(
+            "https://yt3.ggpht.com/avatar=s1080",
+            highResArtworkUrl("https://yt3.ggpht.com/avatar=s88-c-k-c0x00ffffff-no-rj")
+        )
+        assertEquals(
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/sddefault.jpg?sqp=1",
+            highResArtworkUrl("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg?sqp=1")
+        )
+        assertEquals(
+            "https://i.scdn.co/image/ab67616d0000b2731234",
+            highResArtworkUrl("https://i.scdn.co/image/ab67616d0000b2731234")
+        )
     }
 
     @Test fun desktopJsonUsesOnlyPortableFields() {
@@ -59,7 +103,7 @@ class AppearanceTest {
         val light=parseLook("""{"name":"Custom","scheme":"white","font":"not-bundled","background":"#EEEEEF","accent":"#da1154"}""")
         assertEquals("light",light.scheme)
         assertEquals("inter",light.font)
-        assertEquals("#151517",light.foreground)
+        assertEquals("#111318",light.foreground)
     }
 
     @Test fun themeExchangeKeepsPersonalDataOnDevice() {

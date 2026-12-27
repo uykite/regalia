@@ -65,7 +65,7 @@ private fun JsonObject.str(key: String) = (get(key) as? JsonPrimitive)?.contentO
 private fun JsonObject.num(key: String) = str(key).toLongOrNull() ?: 0L
 private fun JsonObject.obj(key: String) = get(key) as? JsonObject ?: JsonObject(emptyMap())
 private fun JsonObject.array(key: String) = (get(key) as? JsonArray).orEmpty().filterIsInstance<JsonObject>()
-private fun String.large() = replace("-large.", "-t500x500.").replace("http://", "https://")
+private fun String.large() = highResArtworkUrl(this)
 private fun JsonObject.art() = str("artwork_url").ifBlank { obj("user").str("avatar_url") }.large()
 
 private val scTagRegex = Regex(""""([^"]+)"|(\S+)""")
@@ -327,7 +327,7 @@ class Catalog @Inject constructor(
                     val lenText = renderer.obj("lengthText").array("runs").joinToString("") { it.str("text") }
                         .ifBlank { renderer.obj("lengthText").str("simpleText") }
                     val thumbs = renderer.obj("thumbnail").array("thumbnails")
-                    val art = thumbs.maxByOrNull { it.num("width") }?.str("url").orEmpty()
+                    val art = highResArtworkUrl(thumbs.maxByOrNull { it.num("width") }?.str("url").orEmpty())
                     if (videoId.matches(Regex("""[\w-]{6,32}""")) && title.isNotBlank()) {
                         out.add(
                             Track(
@@ -417,6 +417,7 @@ class Catalog @Inject constructor(
     }
 
     suspend fun related(track: Track): List<Track> = withContext(Dispatchers.IO) {
+        if (track.local) return@withContext emptyList()
         if (track.sc) {
             val id = track.id.substringAfter(':')
             return@withContext lookupIo { tracks("tracks/$id/related") }.filterNot { it.id == track.id }
@@ -571,7 +572,7 @@ class Catalog @Inject constructor(
     private fun youtubeTrack(item: StreamInfoItem): Track {
         val id = ServiceList.YouTube.streamLHFactory.getId(item.url)
         return Track("yt:$id",item.name,item.uploaderName.orEmpty(),item.url,
-            item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),item.duration.coerceAtLeast(0) * 1000,
+            highResArtworkUrl(item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()),item.duration.coerceAtLeast(0) * 1000,
             verified=item.isUploaderVerified, uploader=item.uploaderName.orEmpty(),plays=item.viewCount.coerceAtLeast(0))
     }
     private fun youtubeSearch(query: String, kind: Kind, music: Boolean = false): List<Hit> {
@@ -590,7 +591,7 @@ class Catalog @Inject constructor(
                     id = item.url,
                     name = item.name,
                     by = item.uploaderName.orEmpty(),
-                    art = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                    art = highResArtworkUrl(item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()),
                     url = item.url,
                     source = Source.YT,
                     kind = Kind.ALBUM,
@@ -603,7 +604,7 @@ class Catalog @Inject constructor(
                     id = channelId.ifBlank { item.url },
                     name = item.name,
                     by = "",
-                    art = item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),
+                    art = highResArtworkUrl(item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()),
                     url = item.url,
                     source = Source.YT,
                     kind = Kind.ARTIST,
@@ -617,7 +618,7 @@ class Catalog @Inject constructor(
             }
             if (song == null && !(item is PlaylistInfoItem && kind == Kind.PLAYLIST)) return@mapNotNull null
             Hit(item.url,item.name,song?.artist ?: (item as? PlaylistInfoItem)?.uploaderName.orEmpty(),
-                item.thumbnails.maxByOrNull { it.width }?.url.orEmpty(),item.url,Source.YT,kind,song)
+                highResArtworkUrl(item.thumbnails.maxByOrNull { it.width }?.url.orEmpty()),item.url,Source.YT,kind,song)
         }
     }
 
@@ -2269,7 +2270,78 @@ class Catalog @Inject constructor(
         if (samples.isEmpty()) emptyList() else waveform(samples, song.id)
     }
 
-    suspend fun wave(song: Track): List<Float> = measuredWave(song).ifEmpty { waveform(emptyList(), song.id) }
+    sealed interface ExternalResolution {
+        data class SingleTrack(val track: Track) : ExternalResolution
+        data class Collection(val hit: Hit) : ExternalResolution
+    }
+
+    suspend fun resolveExternalSoundCloud(raw: String): ExternalResolution = lookupIo {
+        var link = raw.trim()
+        require(webHost(link, "soundcloud.com"))
+        if (link.toHttpUrl().host == "on.soundcloud.com") {
+            http.newCall(Request.Builder().url(link).header("User-Agent", BROWSER).build()).executeScoped().use {
+                link = it.request.url.toString()
+            }
+        }
+        require(webHost(link, "soundcloud.com"))
+        link = link.substringBefore('?').substringBefore('#')
+        val resolved = api("resolve", "url" to link).jsonObject
+        when (resolved.str("kind")) {
+            "track" -> ExternalResolution.SingleTrack(scTrack(resolved))
+            "playlist" -> {
+                val isAlbum = resolved.str("is_album") == "true" || resolved.str("set_type") == "album"
+                val title = resolved.str("title").ifBlank { "SoundCloud" }
+                val by = resolved.obj("user").str("username")
+                val art = resolved.art()
+                ExternalResolution.Collection(
+                    Hit(
+                        id = resolved.str("id"),
+                        name = title,
+                        by = by,
+                        art = art,
+                        url = resolved.str("permalink_url").ifBlank { link },
+                        source = Source.SC,
+                        kind = if (isAlbum) Kind.ALBUM else Kind.PLAYLIST,
+                        trackCount = resolved.num("track_count").takeIf { it > 0 } ?: -1L
+                    )
+                )
+            }
+            "user" -> ExternalResolution.Collection(
+                Hit(
+                    id = resolved.str("id"),
+                    name = resolved.str("username").ifBlank { "Artist" },
+                    by = "",
+                    art = resolved.str("avatar_url").large(),
+                    url = resolved.str("permalink_url").ifBlank { link },
+                    source = Source.SC,
+                    kind = Kind.ARTIST,
+                    verified = resolved.str("verified") == "true",
+                    followers = resolved.num("followers_count").takeIf { it > 0 } ?: -1L
+                )
+            )
+            else -> throw IOException("Unsupported SoundCloud entity")
+        }
+    }
+
+    suspend fun resolveYoutubeTrack(rawUrl: String, videoId: String): Track = lookupIo {
+        val watchUrl = rawUrl.ifBlank { "https://www.youtube.com/watch?v=$videoId" }
+        val extractor = ServiceList.YouTube.getStreamExtractor(watchUrl)
+        extractor.fetchPage()
+        val art = extractor.thumbnails.maxByOrNull { it.width * it.height }?.url.orEmpty()
+        Track(
+            id = "yt:$videoId",
+            title = extractor.name.ifBlank { "YouTube" },
+            artist = youtubeArtistName(extractor.uploaderName.ifBlank { "YouTube" }),
+            url = watchUrl,
+            art = art,
+            duration = (extractor.length.coerceAtLeast(0L)) * 1000L,
+            uploader = extractor.uploaderName
+        )
+    }
+
+    suspend fun wave(song: Track): List<Float> =
+        if (song.local) waveform(emptyList(), song.id)
+        else measuredWave(song).ifEmpty { waveform(emptyList(), song.id) }
 
     suspend fun lyrics(song: Track): Lyrics = withContext(Dispatchers.IO) {
         val title = song.title.substringAfter(" - ").replace(Regex("""(?i)\s*[(\[](official|lyrics|audio|video).*$"""),"").trim()

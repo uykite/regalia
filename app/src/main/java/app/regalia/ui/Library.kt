@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -41,6 +42,7 @@ import app.regalia.domain.*
     val nav = actions
     val model = vm
     val lib by model.library.collectAsStateWithLifecycle()
+    val localTracks by model.localTracks.collectAsStateWithLifecycle()
     val importing by model.importing.collectAsStateWithLifecycle()
     val spotifyState by model.spotifyState.collectAsStateWithLifecycle()
     val style = look
@@ -96,14 +98,18 @@ import app.regalia.domain.*
         item {
             if (glass) {
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 12.dp),
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Label(stringResource(R.string.your_library), 26, White, FontWeight.ExtraBold,
-                        modifier = Modifier.weight(1f))
-                    DeckButton(Icons.Rounded.Add, R.string.new_playlist, size = 36.dp) { nav.overlay(Overlay.Edit()) }
-                    Spacer(Modifier.width(7.dp))
-                    DeckButton(Icons.Outlined.Settings, R.string.settings, size = 36.dp) { nav.go("settings") }
+                    if (style.mode == "bento") {
+                        BentoHeading(stringResource(R.string.your_library), 26, FontWeight.ExtraBold, lines = 1, modifier = Modifier.weight(1f))
+                    } else {
+                        Label(stringResource(R.string.your_library), 26, White, FontWeight.ExtraBold,
+                            modifier = Modifier.weight(1f))
+                    }
+                    DeckButton(Icons.Rounded.Add, R.string.new_playlist, size = 38.dp) { nav.overlay(Overlay.Edit()) }
+                    Spacer(Modifier.width(8.dp))
+                    DeckButton(Icons.Outlined.Settings, R.string.settings, size = 38.dp) { nav.go("settings") }
                 }
             } else {
                 MobileHeading(R.string.your_library) {
@@ -118,7 +124,8 @@ import app.regalia.domain.*
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Label(stringResource(R.string.playlists), 19, White, FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                        if (style.mode == "bento") BentoHeading(stringResource(R.string.playlists), 20, FontWeight.ExtraBold, lines = 1, modifier = Modifier.weight(1f))
+                        else Label(stringResource(R.string.playlists), 19, White, FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                         if (glass) {
                             Row(
                                 Modifier.clip(CircleShape)
@@ -303,7 +310,7 @@ import app.regalia.domain.*
                 item("collections-" + group.joinToString("-")) {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (style.mode == "bento") 10.dp else 8.dp)
                     ) {
                         val rows = when (group.size) {
                             2 -> listOf(group)
@@ -317,10 +324,10 @@ import app.regalia.domain.*
                                 val previewArts = if (section == "likes") lib.likes.take(3) else emptyList()
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .frost(18.dp, base = lerp(Ink, Panel, .55f))
-                                        .border(1.dp, accent.copy(0.22f), RoundedCornerShape(18.dp))
+                                        .frost(18.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
+                                        .border(1.dp, if (style.mode == "bento") bentoHairline() else accent.copy(0.22f), RoundedCornerShape(18.dp))
                                         .pressClick(0.98f) { nav.go("list/$section") }
-                                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                                        .padding(horizontal = 14.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     CollectionBadge(icon, Modifier.size(44.dp), 12.dp)
@@ -344,14 +351,14 @@ import app.regalia.domain.*
                                     Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
                                 }
                             } else {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(if (style.mode == "bento") 10.dp else 8.dp)) {
                                     rowItems.forEach { section ->
                                         val (res, num, icon) = meta(section)
                                         Row(
                                             Modifier.weight(1f)
-                                                .frost(15.dp, base = lerp(Ink, Panel, .55f))
+                                                .frost(15.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
                                                 .pressClick(0.97f) { nav.go("list/$section") }
-                                                .padding(horizontal = 11.dp, vertical = 11.dp),
+                                                .padding(horizontal = 12.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             CollectionBadge(icon, Modifier.size(34.dp), 10.dp)
@@ -368,6 +375,35 @@ import app.regalia.domain.*
                         }
                     }
                 }
+            }
+        }
+        item("on-device-card") {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp)
+                    .frost(16.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
+                    .pressClick(0.98f) { nav.go("list/local") }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                        .background(Lilac.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(20.dp), tint = Lilac)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Label(stringResource(R.string.local_music), 15, White, FontWeight.SemiBold)
+                    Label(
+                        stringResource(R.string.count, localTracks.size),
+                        12,
+                        Quiet,
+                        modifier = Modifier.padding(top = 1.dp)
+                    )
+                }
+                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
             }
         }
     }
@@ -393,16 +429,30 @@ private enum class LikesSort(val labelRes: Int) {
     val daily by model.daily.collectAsStateWithLifecycle()
     val feed by model.feed.collectAsStateWithLifecycle()
     val progress by model.audio.progress.collectAsStateWithLifecycle()
+    val localTracks by model.localTracks.collectAsStateWithLifecycle()
+    val localScanning by model.localScanning.collectAsStateWithLifecycle()
     val trackFeatures by model.trackFeatures.collectAsStateWithLifecycle()
     val analyzingLikes by model.analyzingLikes.collectAsStateWithLifecycle()
     val style = look
     val isLikes = key == "likes"
+    val isLocal = key == "local"
+    var localPermGranted by remember { mutableStateOf(model.hasLocalAudioPermission()) }
+    val localPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        localPermGranted = granted || model.hasLocalAudioPermission()
+        if (localPermGranted) model.refreshLocalAudio()
+    }
+    LaunchedEffect(isLocal, localPermGranted) {
+        if (isLocal && localPermGranted && localTracks.isEmpty() && !localScanning) {
+            model.refreshLocalAudio()
+        }
+    }
     val mix = lib.mixes.find { it.id == key }
     val collection = remote.takeIf { key == "remote" }
     val (title, rawSongs) = when (key) {
         "daily" -> stringResource(R.string.daily) to daily
         "chart" -> stringResource(R.string.popular_now) to feed.items
         "likes" -> stringResource(R.string.likes) to lib.likes
+        "local" -> stringResource(R.string.local_music) to localTracks
         "offline" -> stringResource(R.string.downloads) to
             (lib.downloads + progress.keys).mapNotNull(lib.byId::get)
         "history" -> stringResource(R.string.history) to lib.recent
@@ -416,6 +466,7 @@ private enum class LikesSort(val labelRes: Int) {
     var likesSortId by rememberSaveable { mutableStateOf(LikesSort.RECENT.name) }
     var selectedMoodId by rememberSaveable { mutableStateOf("") }
     var selectedGenre by rememberSaveable { mutableStateOf("") }
+    var selectedFolder by rememberSaveable { mutableStateOf("") }
     var sortMenu by remember { mutableStateOf(false) }
 
     val likesSort = LikesSort.entries.firstOrNull { it.name == likesSortId } ?: LikesSort.RECENT
@@ -443,24 +494,44 @@ private enum class LikesSort(val labelRes: Int) {
     val playCounts = remember(lib.rows, isLikes) {
         if (!isLikes) emptyMap() else lib.rows.associate { it.track.id to it.plays }
     }
-    val songs = remember(rawSongs, trackFeatures, isLikes, likesQuery, likesSort, selectedMood, selectedGenre, playCounts) {
-        if (!isLikes) rawSongs
-        else {
-            val q = normalized(likesQuery)
-            val filtered = rawSongs.filter { song ->
-                val feat = trackFeatures[song.id] ?: model.quickTrackFeatures(song)
-                val moodOk = selectedMood == null || selectedMood in feat.moodSet()
-                val genreOk = selectedGenre.isEmpty() || feat.genre.equals(selectedGenre, ignoreCase = true)
-                val queryOk = q.isEmpty() ||
-                    normalized(song.title).contains(q) ||
-                    normalized(song.artist).contains(q)
-                moodOk && genreOk && queryOk
+    val localFolders = remember(rawSongs, isLocal) {
+        if (!isLocal) emptyList()
+        else rawSongs.mapNotNull { it.folder.takeIf { f -> f.isNotBlank() } }
+            .groupingBy { it }.eachCount()
+            .entries.sortedByDescending { it.value }
+            .map { it.key to it.value }
+    }
+    val songs = remember(rawSongs, trackFeatures, isLikes, isLocal, likesQuery, likesSort, selectedMood, selectedGenre, selectedFolder, playCounts) {
+        when {
+            isLocal -> {
+                val q = normalized(likesQuery)
+                rawSongs.filter { song ->
+                    val folderOk = selectedFolder.isEmpty() || song.folder.equals(selectedFolder, ignoreCase = true)
+                    val queryOk = q.isEmpty() ||
+                        normalized(song.title).contains(q) ||
+                        normalized(song.artist).contains(q) ||
+                        normalized(song.album).contains(q)
+                    folderOk && queryOk
+                }
             }
-            when (likesSort) {
-                LikesSort.RECENT -> filtered
-                LikesSort.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
-                LikesSort.TITLE -> filtered.sortedBy { it.title.lowercase() }
-                LikesSort.FREQUENT -> filtered.sortedByDescending { playCounts[it.id] ?: 0 }
+            !isLikes -> rawSongs
+            else -> {
+                val q = normalized(likesQuery)
+                val filtered = rawSongs.filter { song ->
+                    val feat = trackFeatures[song.id] ?: model.quickTrackFeatures(song)
+                    val moodOk = selectedMood == null || selectedMood in feat.moodSet()
+                    val genreOk = selectedGenre.isEmpty() || feat.genre.equals(selectedGenre, ignoreCase = true)
+                    val queryOk = q.isEmpty() ||
+                        normalized(song.title).contains(q) ||
+                        normalized(song.artist).contains(q)
+                    moodOk && genreOk && queryOk
+                }
+                when (likesSort) {
+                    LikesSort.RECENT -> filtered
+                    LikesSort.ARTIST -> filtered.sortedBy { it.artist.lowercase() }
+                    LikesSort.TITLE -> filtered.sortedBy { it.title.lowercase() }
+                    LikesSort.FREQUENT -> filtered.sortedByDescending { playCounts[it.id] ?: 0 }
+                }
             }
         }
     }
@@ -505,6 +576,10 @@ private enum class LikesSort(val labelRes: Int) {
                 DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
                     model.refreshDaily()
                 }
+            } else if (isLocal && localPermGranted) {
+                DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
+                    model.refreshLocalAudio()
+                }
             } else if (key == "remote" && rawSongs.isNotEmpty()) {
                 DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, active = true, size = 38.dp, shape = 13.dp) {
                     model.playlist(title, rawSongs)
@@ -512,14 +587,37 @@ private enum class LikesSort(val labelRes: Int) {
             }
         }
     }
-    if (collection?.loading == true || collection?.issue != null || (rawSongs.isEmpty() && artistAlbums.isEmpty())) {
+    if (isLocal && !localPermGranted) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            TitleBar(title, true, onBack = goBack, right = rightButtons)
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(Lilac.copy(0.16f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(28.dp), tint = Lilac)
+                }
+                Label(stringResource(R.string.local_permission_title), 17, White, FontWeight.Bold)
+                Label(stringResource(R.string.local_permission_detail), 13, Quiet, lines = 3)
+                Spacer(Modifier.height(4.dp))
+                Pill(stringResource(R.string.local_permission_grant), true, Icons.Rounded.LockOpen) {
+                    localPermLauncher.launch(model.localAudio.permissionName)
+                }
+            }
+        }
+    } else if (collection?.loading == true || collection?.issue != null || (isLocal && localScanning && rawSongs.isEmpty()) || (rawSongs.isEmpty() && artistAlbums.isEmpty())) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             TitleBar(title, true, onBack = goBack, right = rightButtons)
             when {
-                collection?.loading == true -> Loading()
+                collection?.loading == true || (isLocal && localScanning) -> Loading()
                 collection?.issue != null -> Notice(Icons.Rounded.CloudOff, collection.issue) { model.retryRemote() }
                 else -> Notice(Icons.Rounded.MusicNote, when (key) {
                     "likes" -> R.string.no_likes
+                    "local" -> R.string.local_empty
                     "offline" -> R.string.no_downloads
                     "history", "frequent" -> R.string.no_history
                     "remote" -> R.string.no_results
@@ -557,10 +655,29 @@ private enum class LikesSort(val labelRes: Int) {
                     badgeId = badgeId,
                     artist = artist,
                     playLabel = R.string.play_all,
-                    showDownload = key != "offline",
+                    showDownload = key != "offline" && !isLocal,
                     onBack = goBack,
                     rightActions = rightButtons
                 )
+            }
+            if (isLocal && localFolders.isNotEmpty()) {
+                item("local-folders") {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Pill(stringResource(R.string.local_all_folders), selectedFolder.isEmpty()) {
+                            selectedFolder = ""
+                        }
+                        localFolders.forEach { (folder, count) ->
+                            Pill("$folder · $count", selectedFolder.equals(folder, ignoreCase = true)) {
+                                selectedFolder = if (selectedFolder.equals(folder, ignoreCase = true)) "" else folder
+                            }
+                        }
+                    }
+                }
             }
             if (isLikes) {
                 item("likes-filters") {
@@ -574,7 +691,7 @@ private enum class LikesSort(val labelRes: Int) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
-                                Modifier.weight(1f).height(42.dp).frost(14.dp, base = lerp(Ink, Panel, .55f))
+                                Modifier.weight(1f).height(42.dp).frost(14.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
                                     .padding(horizontal = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -603,7 +720,7 @@ private enum class LikesSort(val labelRes: Int) {
                             }
                             Box {
                                 Row(
-                                    Modifier.height(42.dp).frost(14.dp, base = lerp(Ink, Panel, .55f))
+                                    Modifier.height(42.dp).frost(14.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
                                         .clickable { sortMenu = true }
                                         .padding(horizontal = 11.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -629,7 +746,10 @@ private enum class LikesSort(val labelRes: Int) {
                         }
 
                         Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                            Modifier.fillMaxWidth()
+                                .then(if (style.mode == "bento") Modifier.edgeFade(16.dp) else Modifier)
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -692,6 +812,7 @@ private enum class LikesSort(val labelRes: Int) {
                 item("artist-albums") {
                     Section(stringResource(R.string.artist_albums))
                     LazyRow(
+                        modifier = if (style.mode == "bento") Modifier.fillMaxWidth().edgeFade(16.dp) else Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -776,6 +897,7 @@ private enum class LikesSort(val labelRes: Int) {
                 .padding(top = 4.dp, bottom = LocalBottom.current + 28.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            val style = look
             Column(Modifier.fillMaxWidth().frost(18.dp, base = lerp(Ink, Panel, .55f))) {
                 MenuLine(
                     Icons.Rounded.Palette,
@@ -783,11 +905,26 @@ private enum class LikesSort(val labelRes: Int) {
                     stringResource(R.string.appearance_hint),
                     end = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet) }
                 ) { nav.go("appearance") }
-                if (!look.visible("nav", "search")) {
+                if (style.mode == "bento") {
+                    RowDivider()
+                    Box(Modifier.testTag("settings-bento-tactile")) {
+                        MenuLine(
+                            Icons.Rounded.Layers,
+                            stringResource(R.string.bento_tactile),
+                            stringResource(R.string.bento_tactile_info),
+                            end = {
+                                GlassSwitch(style.tactile, { checked ->
+                                    model.edit { appearance(style.copy(tactile = checked)) }
+                                })
+                            }
+                        ) { model.edit { appearance(style.copy(tactile = !style.tactile)) } }
+                    }
+                }
+                if (!style.visible("nav", "search")) {
                     RowDivider()
                     MenuLine(Icons.Rounded.Search, stringResource(R.string.search)) { nav.go("search") }
                 }
-                if (!look.visible("nav", "library")) {
+                if (!style.visible("nav", "library")) {
                     RowDivider()
                     MenuLine(Icons.Rounded.LibraryMusic, stringResource(R.string.library)) { nav.go("library") }
                 }
@@ -815,17 +952,53 @@ private enum class LikesSort(val labelRes: Int) {
             SettingsSection(R.string.settings_playback) {
                 MenuLine(
                     Icons.Rounded.GraphicEq,
-                    stringResource(R.string.equalizer),
+                    stringResource(R.string.sound_studio),
                     end = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             StatusBadge(
-                                stringResource(if (prefs.tone.enabled) R.string.settings_on else R.string.settings_off),
-                                prefs.tone.enabled
+                                stringResource(if (prefs.tone.hasActiveAudioFx) R.string.settings_on else R.string.settings_off),
+                                prefs.tone.hasActiveAudioFx
                             )
                             Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet)
                         }
                     }
                 ) { nav.overlay(Overlay.Eq) }
+                RowDivider()
+                MenuLine(
+                    Icons.Rounded.Equalizer,
+                    stringResource(R.string.loudness_normalize),
+                    stringResource(R.string.loudness_normalize_info),
+                    end = {
+                        GlassSwitch(prefs.tone.normalize, { checked ->
+                            model.edit { tone(prefs.tone.copy(normalize = checked)) }
+                        })
+                    }
+                ) { model.edit { tone(prefs.tone.copy(normalize = !prefs.tone.normalize)) } }
+                RowDivider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.SyncAlt, null, Modifier.size(20.dp), tint = Lilac)
+                        Label(stringResource(R.string.crossfade), 15, White, FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                        Text(
+                            if (prefs.crossfadeSec == 0) stringResource(R.string.crossfade_off)
+                            else stringResource(R.string.crossfade_seconds, prefs.crossfadeSec),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (prefs.crossfadeSec > 0) Lilac else Quiet
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val cfOptions = app.regalia.data.CROSSFADE_OPTIONS
+                    val cfLabels = cfOptions.map { sec ->
+                        if (sec == 0) stringResource(R.string.crossfade_off)
+                        else stringResource(R.string.crossfade_seconds, sec)
+                    }
+                    val cfIdx = cfOptions.indexOf(prefs.crossfadeSec).coerceAtLeast(0)
+                    SegmentedControl(cfLabels, cfIdx) { selected ->
+                        model.edit { crossfade(cfOptions[selected]) }
+                    }
+                }
                 RowDivider()
                 MenuLine(
                     Icons.Rounded.AllInclusive,

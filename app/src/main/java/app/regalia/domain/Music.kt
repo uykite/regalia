@@ -19,12 +19,19 @@ data class Track(
     val preview: Boolean = false, val album: String = "",
     val isrc: String = "", val verified: Boolean = false, val musicCatalog: Boolean = false,
     val uploader: String = "", val plays: Long = 0,
-    val genre: String = "", val tags: List<String> = emptyList()
+    val genre: String = "", val tags: List<String> = emptyList(),
+    val folder: String = ""
 ) {
     val sc get() = id.startsWith("sc:")
+    val local get() = id.startsWith("local:")
     fun validate() {
-        require(id.matches(Regex("""sc:\d+|yt:[\w-]{6,32}|scurl:[a-f0-9]+""")))
+        require(id.matches(Regex("""sc:\d+|yt:[\w-]{6,32}|scurl:[a-f0-9]+|local:[A-Za-z0-9_-]{1,64}""")))
         require(title.isNotBlank() && duration >= 0)
+        if (local) {
+            require(url.startsWith("content://") || url.startsWith("file://"))
+            require(art.isEmpty() || art.startsWith("content://") || art.startsWith("file://"))
+            return
+        }
         require(webHost(url, if (sc || id.startsWith("scurl:")) "soundcloud.com" else "youtube.com"))
         require(wave.isEmpty() || webHost(wave, "sndcdn.com"))
         require(art.isEmpty() || listOf("sndcdn.com","ytimg.com","ggpht.com","googleusercontent.com").any { webHost(art, it) })

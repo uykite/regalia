@@ -25,8 +25,10 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.data.Look
 import app.regalia.domain.Track
+import app.regalia.domain.highResArtworkUrl
 import coil.imageLoader
 import coil.request.ImageRequest
+import coil.size.Size
 import kotlinx.coroutines.delay
 
 @Composable internal fun mixFeed(id: String): Feed {
@@ -49,22 +51,35 @@ import kotlinx.coroutines.delay
         Icon(Icons.Rounded.Album,null,Modifier.fillMaxSize(.38f),tint=White.copy(.22f))
         if(!lead?.art.isNullOrBlank()) key(lead.art) {
             val context=LocalContext.current
-            // Every copy of the sleeve uses the same Coil key and a bounded software bitmap.
+            val upgraded = remember(lead.art) { highResArtworkUrl(lead.art) }
+            // Every copy of the sleeve uses the same Coil key and high-res bitmap with original fallback.
             // A transient CDN error should not leave the main cover blank until the user taps Play.
-            val image by produceState<ImageBitmap?>(null,lead.art) {
-                val request=ImageRequest.Builder(context).data(lead.art)
-                    .size(512).allowHardware(false).build()
-                repeat(2) { attempt ->
-                    if(attempt>0) delay(900)
-                    val result=context.imageLoader.execute(request).drawable
-                    if(result!=null) {
-                        value=result.toBitmap().asImageBitmap()
-                        return@produceState
+            val image by produceState<ImageBitmap?>(null, upgraded, lead.art) {
+                val urls = listOf(upgraded, lead.art).filter { it.isNotBlank() }.distinct()
+                for (candidate in urls) {
+                    val request = ImageRequest.Builder(context)
+                        .data(candidate)
+                        .size(Size.ORIGINAL)
+                        .allowHardware(false)
+                        .build()
+                    repeat(2) { attempt ->
+                        if (attempt > 0) delay(700)
+                        val result = context.imageLoader.execute(request).drawable
+                        if (result != null) {
+                            value = result.toBitmap().asImageBitmap()
+                            return@produceState
+                        }
                     }
                 }
             }
             image?.let {
-                Image(it,null,Modifier.matchParentSize().testTag("loaded-cover-"+lead.id),contentScale=ContentScale.Crop)
+                Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize().testTag("loaded-cover-"+lead.id),
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High
+                )
             }
         }
     }

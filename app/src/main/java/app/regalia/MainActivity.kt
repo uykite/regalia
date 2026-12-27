@@ -1,5 +1,6 @@
 package app.regalia
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -18,5 +19,14 @@ class MainActivity : AppCompatActivity() {
         @Suppress("DEPRECATION")
         if (android.os.Build.VERSION.SDK_INT in 29..34) window.isStatusBarContrastEnforced = false
         setContent { Regalia(vm) }
+        if (savedInstanceState == null) {
+            vm.handleIncomingIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        vm.handleIncomingIntent(intent)
     }
 }

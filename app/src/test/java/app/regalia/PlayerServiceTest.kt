@@ -300,6 +300,77 @@ class PlayerServiceTest {
         } finally { controller.destroy() }
     }
 
+    @Test fun userVibeComposesWithRecordingRateWithoutAlteringSeek() {
+        val controller = Robolectric.buildService(PlayerService::class.java).create()
+        try {
+            val service = controller.get()
+            val a = Track("sc:1", "Track", "Artist", "https://soundcloud.com/test/1", duration = 200000)
+            val b = a.copy(id = "sc:2", duration = 222000)
+            val item = a.item()
+            item.queueTag!!.recording = app.regalia.data.Recording(b, 1.10f, true)
+            val player = service.player
+            player.setMediaItems(listOf(item, b.item()))
+            service.applyTone(app.regalia.data.Tone(speed = 0.85f, pitch = 0.80f, reverb = 0.5f, vibePreset = -1))
+            assertEquals(1.10f * 0.85f, player.playbackParameters.speed, 0.001f)
+            assertEquals(1.10f * 0.80f, player.playbackParameters.pitch, 0.001f)
+            service.playback.seek(10000L)
+            assertEquals(11000L, player.currentPosition)
+        } finally { controller.destroy() }
+    }
+
+    @Test fun abLoopStateTransitionsAndClearsOnTrackChange() {
+        val controller = Robolectric.buildService(PlayerService::class.java).create()
+        try {
+            val service = controller.get()
+            val playback = service.playback
+            val a = Track("sc:1", "First", "Artist", "https://soundcloud.com/test/1", duration = 120000)
+            val b = a.copy(id = "sc:2", title = "Second")
+            service.player.setMediaItems(listOf(a.item(), b.item()))
+
+            playback.setLoopA(10_000L)
+            assertEquals(10_000L, playback.loop.value.startMs)
+            assertNull(playback.loop.value.endMs)
+            assertFalse(playback.loop.value.active)
+
+            // Too close to A (<500ms) is ignored
+            playback.setLoopB(10_200L)
+            assertNull(playback.loop.value.endMs)
+            assertFalse(playback.loop.value.active)
+
+            // Valid B activates loop
+            playback.setLoopB(25_000L)
+            assertEquals(10_000L, playback.loop.value.startMs)
+            assertEquals(25_000L, playback.loop.value.endMs)
+            assertTrue(playback.loop.value.active)
+
+            // B earlier than A by >=500ms swaps cleanly
+            playback.setLoopB(5_000L)
+            assertEquals(5_000L, playback.loop.value.startMs)
+            assertEquals(10_000L, playback.loop.value.endMs)
+            assertTrue(playback.loop.value.active)
+
+            // Moving A past B - 500ms clears B
+            playback.setLoopA(12_000L)
+            assertEquals(12_000L, playback.loop.value.startMs)
+            assertNull(playback.loop.value.endMs)
+            assertFalse(playback.loop.value.active)
+
+            playback.setLoopB(20_000L)
+            assertTrue(playback.loop.value.active)
+
+            // Switching to another track clears loop
+            service.player.seekToDefaultPosition(1)
+            assertNull(playback.loop.value.startMs)
+            assertNull(playback.loop.value.endMs)
+            assertFalse(playback.loop.value.active)
+
+            playback.setLoopA(1000L)
+            playback.setLoopB(5000L)
+            playback.clearLoop()
+            assertFalse(playback.loop.value.active)
+        } finally { controller.destroy() }
+    }
+
     @Test fun downloadServiceCanInitialize() {
         val controller = Robolectric.buildService(OfflineService::class.java).create()
         try { assertNotNull(controller.get().store.manager) }

@@ -50,8 +50,8 @@ private val families by lazy { mapOf("inter" to variableFamily(R.font.inter),"ma
     "system" to FontFamily.SansSerif,"mono" to FontFamily.Monospace,"serif" to FontFamily.Serif) }
 
 @Composable internal fun ThemeProvider(value: Look, content: @Composable () -> Unit) {
-    val light = value.scheme=="light" || value.scheme=="system" && !isSystemInDarkTheme()
-    val scheme = if (value.scheme=="system" && light) value.switchScheme("light") else value
+    val light = value.scheme=="light" || (value.scheme=="system" && !isSystemInDarkTheme())
+    val scheme = if (value.scheme=="system") value.switchScheme(if (light) "light" else "dark") else value
     val accent = value.accent.rgb()
     val bg = scheme.background.rgb()
     val card = scheme.card.rgb()

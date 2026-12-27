@@ -1,6 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package app.regalia.playback
 
+import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +14,7 @@ import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import app.regalia.domain.Track
+import app.regalia.domain.highResArtworkUrl
 import app.regalia.domain.webHost
 import app.regalia.data.Address
 import app.regalia.data.Recording
@@ -49,7 +51,7 @@ internal fun Track.item(
 ) = MediaItem.Builder()
     .setMediaId(id).setUri(url).setTag(QueueTag(this, recovery, failedUrl, attempts, failedUrls, failedClients))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist)
-        .setArtworkUri(art.takeIf { it.isNotBlank() }?.let(Uri::parse))
+        .setArtworkUri(art.takeIf { it.isNotBlank() }?.let { Uri.parse(highResArtworkUrl(it)) })
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).build()).build()
 internal val MediaItem.queueTag: QueueTag? get() = localConfiguration?.tag as? QueueTag
 internal val MediaItem.song: Track? get() = queueTag?.song
@@ -99,8 +101,12 @@ internal class StreamLoadPolicy : DefaultLoadErrorHandlingPolicy() {
 
 /** Resolve on lazy preparation, when the item approaches the head of the queue.
  * ExoPlayer's outer MaskingMediaSource waits for the real child timeline. */
-internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Factory {
+internal class ResolvingFactory(
+    context: Context,
+    private val store: AudioStore
+) : MediaSource.Factory {
     private val sources = DefaultMediaSourceFactory(store.data).setLoadErrorHandlingPolicy(StreamLoadPolicy())
+    private val localSources = DefaultMediaSourceFactory(context)
     override fun getSupportedTypes() = sources.supportedTypes
     override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider) =
         apply { sources.setDrmSessionManagerProvider(provider) }
@@ -115,6 +121,14 @@ internal class ResolvingFactory(private val store: AudioStore) : MediaSource.Fac
         override fun prepareSourceInternal(transferListener: TransferListener?) {
             super.prepareSourceInternal(transferListener)
             failure = null
+            val directSong = item.song
+            if (directSong != null && (directSong.local || directSong.url.startsWith("content://") || directSong.url.startsWith("file://"))) {
+                val playable = item.buildUpon().setUri(directSong.url).build()
+                val source = localSources.createMediaSource(playable)
+                child = source
+                prepareChildSource(Unit, source)
+                return
+            }
             val dispatcher = Handler(checkNotNull(Looper.myLooper())).asCoroutineDispatcher()
             job = CoroutineScope(dispatcher).launch {
                 try {
