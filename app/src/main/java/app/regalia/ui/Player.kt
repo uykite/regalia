@@ -37,6 +37,7 @@ import app.regalia.playback.Now
     val p = model.player
     val style = look
     if (style.mode=="wave") { DesktopPlayer(song,now,scroll,inset); return }
+    if (style.mode=="bento") { BentoFullPlayer(song,now,scroll,inset); return }
     val buttons = style.player.filter { style.visible("player",it) }
     val shape = radius
     val spotify = style.mode=="spotify"

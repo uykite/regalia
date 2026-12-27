@@ -31,6 +31,10 @@ import app.regalia.domain.*
 import app.regalia.playback.Now
 
 @Composable internal fun Modifier.frost(r: Dp=15.dp,selected: Boolean=false,base: Color=Panel): Modifier {
+    if (look.mode == "bento") {
+        val fill = if (selected) lerp(base, Lilac, if (Ink.luminance() > .5f) .08f else .14f) else base
+        return bentoSurface(corner = r, selected = selected, fill = fill)
+    }
     val shape=RoundedCornerShape(r)
     val light=Ink.luminance()>.5f
     val shine=if(selected) .24f else if(light) .16f else .12f
@@ -79,6 +83,10 @@ import app.regalia.playback.Now
 
 @Composable internal fun DeckButton(icon: ImageVector,res: Int,active: Boolean=false,size: Dp=39.dp,
                                     shape: Dp=size/2,click: () -> Unit) {
+    if (look.mode == "bento") {
+        BentoIconButton(icon, res, active, size, shape, click)
+        return
+    }
     val tint by androidx.compose.animation.animateColorAsState(if(active) Lilac else White.copy(.92f),
         androidx.compose.animation.core.tween(if(look.motion) 180 else 0),label="tool")
     val outline=RoundedCornerShape(shape)

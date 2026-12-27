@@ -28,16 +28,24 @@ class AppearanceTest {
 
     @Test fun allBundledThemesAndCombinationsAreValid() {
         assertEquals("wave",initialLook.mode)
-        assertEquals(11,presets.map { it.name }.toSet().size)
+        assertEquals(12,presets.map { it.name }.toSet().size)
         for(p in presets) {
             assertEquals(p,json.decodeFromString<Look>(json.encodeToString(p)).checked())
-            for(mode in listOf("wave","spotify","art")) {
+            for(mode in listOf("wave","spotify","art","bento")) {
                 val look=p.style(mode).checked()
                 assertEquals(mode,look.mode)
                 assertTrue(look.visible("mini","play"))
                 assertEquals(look,parseLook(json.encodeToString(look)))
             }
         }
+        val bento = Look().style("bento").checked()
+        assertEquals("bento", bento.mode)
+        assertEquals("light", bento.scheme)
+        assertTrue(bento.floating)
+        val bentoDark = bento.switchScheme("dark").checked()
+        assertEquals("#0B0D12", bentoDark.background)
+        val bentoLight = bentoDark.switchScheme("light").checked()
+        assertEquals("#F5F6F9", bentoLight.background)
     }
 
     @Test fun desktopJsonUsesOnlyPortableFields() {

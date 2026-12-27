@@ -61,7 +61,8 @@ class MusicViewModel @Inject constructor(
     private val catalog: Catalog, private val store: LibraryStore,
     val settings: Settings, val audio: AudioStore, val player: Playback,
     val spotify: SpotifyImportManager,
-    val analyzer: TrackAnalyzer
+    val analyzer: TrackAnalyzer,
+    val updater: AppUpdater
 ) : ViewModel() {
     private val scope get() = viewModelScope
     private fun <T> Flow<T>.state(initial: T) = stateIn(scope,SharingStarted.Eagerly,initial)
@@ -75,6 +76,9 @@ class MusicViewModel @Inject constructor(
     val waveActive = player.waveActive
     val waveState = MutableStateFlow(WaveUiState())
     val prefs = settings.prefs.state(Prefs())
+    val updateState = updater.state
+    private var updateJob: Job? = null
+    private var autoUpdateChecked = false
     val look = settings.look.state(initialLook)
     val themes = settings.themes.state(emptyList())
     val queries = store.dao.queries().state(emptyList())
@@ -292,6 +296,18 @@ class MusicViewModel @Inject constructor(
             }
         }
         if (catalog.youtubeSignedIn) warmYoutube()
+        scope.launch {
+            combine(
+                audio.connected,
+                settings.prefs.map { it.autoUpdate }.distinctUntilChanged()
+            ) { online, autoUpdate -> online to autoUpdate }.collect { (online, autoUpdate) ->
+                if (online && autoUpdate && !autoUpdateChecked) {
+                    autoUpdateChecked = true
+                    delay(2500L)
+                    checkForUpdates(manual = false)
+                }
+            }
+        }
         // Background mood/genre analysis for liked songs (Spotify-style filters)
         scope.launch {
             audio.connected.collectLatest { online ->
@@ -1269,5 +1285,42 @@ class MusicViewModel @Inject constructor(
     }
     suspend fun searchTracks(query: String, source: Source): List<Track> =
         catalog.search(query, source, Kind.TRACK).mapNotNull(Hit::track)
+    fun checkForUpdates(manual: Boolean = true) {
+        if (!audio.online()) {
+            if (manual) notify(R.string.offline)
+            return
+        }
+        if (updateJob?.isActive == true && !manual) return
+        if (manual) updateJob?.cancel()
+        updateJob = scope.launch {
+            updater.checkForUpdate(manual = manual, autoDownload = manual || prefs.value.autoUpdate)
+        }
+    }
+    fun downloadUpdate() {
+        val release = updateState.value.release ?: return
+        if (updateJob?.isActive == true) return
+        if (!audio.online()) {
+            notify(R.string.offline)
+            return
+        }
+        updateJob = scope.launch { updater.downloadRelease(release) }
+    }
+    fun installUpdate(activityContext: Context) {
+        when (updater.installApk(activityContext)) {
+            InstallOutcome.NeedsPermission -> notify(R.string.update_permission_hint)
+            InstallOutcome.MissingFile, InstallOutcome.Failed -> notify(R.string.update_install_failed)
+            InstallOutcome.Launched -> Unit
+        }
+    }
+    fun resumePendingInstallIfPermitted(activityContext: Context) {
+        if (updateState.value.pendingInstallAfterPermission &&
+            activityContext.packageManager.canRequestPackageInstalls()
+        ) {
+            installUpdate(activityContext)
+        }
+    }
+    fun dismissUpdatePrompt() {
+        updateState.value.release?.tag?.let { updater.dismissPrompt(it) }
+    }
     fun edit(block: suspend Settings.() -> Unit) { scope.launch { settings.block() } }
 }

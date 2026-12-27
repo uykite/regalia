@@ -136,6 +136,10 @@ internal val moods = listOf(
 }
 
 @Composable internal fun Skeleton() {
+    if (look.mode == "bento") {
+        BentoSkeletonRow()
+        return
+    }
     val pulse = rememberInfiniteTransition(label="load").animateFloat(.045f,.105f,
         infiniteRepeatable(tween(1100),RepeatMode.Reverse),label="opacity")
     Row(Modifier.fillMaxWidth().graphicsLayer { alpha=pulse.value }.padding(horizontal=20.dp,vertical=9.dp),
@@ -172,8 +176,14 @@ internal val moods = listOf(
     val pair = deckColors(lead)
     val glowA = genreColors?.first ?: accentOverride ?: if (lead != null) pair.edge else Lilac
     val glowB = genreColors?.second ?: if (lead != null) pair.opposite else lerp(Lilac, Color(0xFF6C5CE7), .5f)
+    val bento = look.mode == "bento"
     val light = Ink.luminance() > .5f
-    val glowAlpha = if (light) .20f else .34f
+    val glowAlpha = when {
+        bento && light -> .12f
+        bento -> .18f
+        light -> .20f
+        else -> .34f
+    }
     val fadeInk = Ink
 
     Box(Modifier.fillMaxWidth()) {
@@ -239,9 +249,21 @@ internal val moods = listOf(
             }
             Spacer(Modifier.height(16.dp))
             if (artist != null) {
+                if (bento) BentoEyebrow("${stringResource(R.string.collection)} / ${stringResource(R.string.artists)}", modifier = Modifier.padding(bottom = 4.dp))
                 Column(Modifier.padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     ArtistIdentity(artist, title, large = true)
                 }
+            } else if (bento) {
+                BentoEyebrow("${stringResource(R.string.collection)} / $title", modifier = Modifier.padding(bottom = 4.dp, start = 24.dp, end = 24.dp))
+                BentoHeading(
+                    text = title,
+                    size = 26,
+                    weight = FontWeight.ExtraBold,
+                    lines = 2,
+                    color = White,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
             } else {
                 Text(
                     title,

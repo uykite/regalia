@@ -81,28 +81,36 @@ internal val actions @Composable get() = LocalActions.current
 @Composable internal fun TitleBar(title: String, back: Boolean = false, onBack: (() -> Unit)? = null, right: @Composable RowScope.() -> Unit = {}) {
     val nav = actions
     val glassChrome = look.mode != "spotify"
+    val bento = look.mode == "bento"
     Row(Modifier.fillMaxWidth().padding(start = if (back && !glassChrome) 6.dp else 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (back) {
-            if (glassChrome) {
+            if (bento) {
+                BentoIconButton(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back, size = 38.dp, shape = 12.dp) { onBack?.invoke() ?: nav.back() }
+                Spacer(Modifier.width(12.dp))
+            } else if (glassChrome) {
                 DeckButton(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back, size = 38.dp, shape = 13.dp) { onBack?.invoke() ?: nav.back() }
                 Spacer(Modifier.width(12.dp))
             } else {
                 Action(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back) { onBack?.invoke() ?: nav.back() }
             }
         }
-        Label(title, if (back) 24 else 27, weight = if (back) FontWeight.Bold else FontWeight.ExtraBold,
+        if (bento) BentoHeading(title, if (back) 24 else 26, if (back) FontWeight.Bold else FontWeight.ExtraBold,
+            lines = 1, modifier = Modifier.weight(1f))
+        else Label(title, if (back) 24 else 27, weight = if (back) FontWeight.Bold else FontWeight.ExtraBold,
             modifier = Modifier.weight(1f))
         right()
     }
 }
 @Composable internal fun Section(title: String, more: (() -> Unit)? = null) {
+    val bento = look.mode == "bento"
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 22.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Label(title, 20, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f), lines = 2)
+        if (bento) BentoHeading(title, 20, FontWeight.ExtraBold, lines = 2, modifier = Modifier.weight(1f))
+        else Label(title, 20, weight = FontWeight.ExtraBold, modifier = Modifier.weight(1f), lines = 2)
         if (more != null) Box(Modifier.clip(CircleShape)
-            .background(White.copy(.065f))
-            .border(1.dp, Edge, CircleShape)
+            .background(if (bento) Panel else White.copy(.065f))
+            .border(1.dp, if (bento) bentoHairline() else Edge, CircleShape)
             .clickable(onClick = more)
             .padding(horizontal = 11.dp, vertical = 5.dp)) {
             Label(stringResource(R.string.see_all), 12, White.copy(.84f), FontWeight.SemiBold)
@@ -286,16 +294,22 @@ internal val actions @Composable get() = LocalActions.current
     onDismissAction: () -> Unit = onDismiss,
     content: (@Composable ColumnScope.() -> Unit)? = null
 ) {
+    val bento = look.mode == "bento"
     val light = Ink.luminance() > .5f
     val base = if (light) Panel.copy(.96f) else lerp(Ink, Panel, .86f).copy(.96f)
+    val cardMod = if (bento) {
+        Modifier.bentoSurface(24.dp, elevation = 14.dp, fill = Panel)
+    } else {
+        Modifier.shadow(if (light) 12.dp else 28.dp, RoundedCornerShape(24.dp))
+            .frost(24.dp, base = base)
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp)
                 .widthIn(max = 420.dp)
-                .shadow(if (light) 12.dp else 28.dp, RoundedCornerShape(24.dp))
-                .frost(24.dp, base = base)
+                .then(cardMod)
                 .padding(horizontal = 22.dp, vertical = 20.dp)
         ) {
             Column(Modifier.fillMaxWidth()) {
@@ -385,6 +399,10 @@ internal val actions @Composable get() = LocalActions.current
     modifier: Modifier = Modifier,
     onSelect: (Int) -> Unit
 ) {
+    if (look.mode == "bento") {
+        BentoSegmentedControl(options, selectedIndex, modifier, onSelect)
+        return
+    }
     val accent = Lilac
     val count = options.size.coerceAtLeast(1)
     val safeIndex = selectedIndex.coerceIn(0, count - 1)
@@ -457,6 +475,10 @@ internal val actions @Composable get() = LocalActions.current
 }
 
 @Composable internal fun Notice(icon: ImageVector, title: Int, detail: Int? = null, retry: (() -> Unit)? = null) {
+    if (look.mode == "bento") {
+        BentoEmptyState(icon, title, detail, if (retry != null) R.string.retry else null, retry)
+        return
+    }
     val accent = Lilac
     Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).frost(22.dp)) {
         Column(
@@ -550,6 +572,10 @@ internal fun soften(bitmap: Bitmap, amount: Int = 50): ImageBitmap {
     val motion = rememberInfiniteTransition(label="ambient")
     val phase = if (style.motion && style.artColors && song != null) motion.animateFloat(0f,1f,infiniteRepeatable(tween(11000,easing=FastOutSlowInEasing),
         RepeatMode.Reverse),label="drift") else remember { mutableFloatStateOf(.1f) }
+    if (style.mode == "bento") {
+        BentoBackdrop(if (song == null) accent else primary, secondary, phase.value, full)
+        return
+    }
     Box(Modifier.fillMaxSize().background(Ink)) {
         Wallpaper(style)
         if (!style.artColors || (song==null && style.mode!="art")) return@Box

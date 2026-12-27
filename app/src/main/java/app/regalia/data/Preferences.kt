@@ -16,7 +16,7 @@ import javax.inject.Singleton
 private val Context.settings by preferencesDataStore("regalia")
 @Serializable data class Tone(val enabled: Boolean = false, val preset: Int = 0,
                             val levels: List<Int> = listOf(0,0,0,0,0), val bass: Int = 0)
-data class Prefs(val gb: Int = 2, val radio: Boolean = true, val tone: Tone = Tone())
+data class Prefs(val gb: Int = 2, val radio: Boolean = true, val tone: Tone = Tone(), val autoUpdate: Boolean = true)
 
 internal fun storedTone(raw: String?): Tone {
     val value = raw?.let { runCatching { json.decodeFromString<Tone>(it) }.getOrNull() }
@@ -50,10 +50,12 @@ internal fun storedThemes(raw: String?): List<Look> {
     private val gb = intPreferencesKey("gigabytes")
     private val radio = booleanPreferencesKey("continue")
     private val tone = stringPreferencesKey("audiofx")
+    private val autoUpdateKey = booleanPreferencesKey("auto_update")
     val prefs = store.data.map { p ->
-        Prefs(p[gb]?.takeIf { it in listOf(1,2,5) } ?: 2, p[radio] ?: true, storedTone(p[tone]))
+        Prefs(p[gb]?.takeIf { it in listOf(1,2,5) } ?: 2, p[radio] ?: true, storedTone(p[tone]), p[autoUpdateKey] ?: true)
     }
     suspend fun size(value: Int) { require(value in listOf(1,2,5)); store.edit { it[gb] = value } }
     suspend fun radio(on: Boolean) { store.edit { it[radio] = on } }
     suspend fun tone(value: Tone) { store.edit { it[tone] = json.encodeToString(value) } }
+    suspend fun autoUpdate(on: Boolean) { store.edit { it[autoUpdateKey] = on } }
 }

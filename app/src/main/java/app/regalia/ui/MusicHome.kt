@@ -55,6 +55,7 @@ import coil.compose.AsyncImage
 }
 
 @Composable internal fun MusicHome() {
+    if (look.mode == "bento") { BentoHome(); return }
     val model = vm
     val nav = actions
     val style = look

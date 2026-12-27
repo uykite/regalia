@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -31,7 +32,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.regalia.BuildConfig
 import app.regalia.R
+import app.regalia.data.UpdatePhase
 import app.regalia.domain.*
 
 @Composable internal fun LibraryScreen() {
@@ -144,7 +147,10 @@ import app.regalia.domain.*
                         }
                     }
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        Modifier.fillMaxWidth()
+                            .then(if (style.mode == "bento") Modifier.edgeFade(14.dp) else Modifier)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (!glass) {
@@ -176,22 +182,34 @@ import app.regalia.domain.*
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            rowItems.forEach { mix ->
+                            rowItems.forEachIndexed { colIdx, mix ->
                                 val songs = lib.entries(mix.id)
-                                Column(
+                                val isBento = style.mode == "bento"
+                                val cardMod = if (isBento) {
+                                    Modifier.weight(1f)
+                                        .staggerReveal(colIdx)
+                                        .bentoSurface(16.dp, fill = Panel)
+                                        .combinedClickable(
+                                            onClick = { nav.go("list/${mix.id}") },
+                                            onLongClick = { menuMixId = mix.id }
+                                        )
+                                        .padding(8.dp)
+                                } else {
                                     Modifier.weight(1f)
                                         .combinedClickable(
                                             onClick = { nav.go("list/${mix.id}") },
                                             onLongClick = { menuMixId = mix.id }
                                         )
-                                ) {
+                                }
+                                Column(cardMod) {
                                     Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-                                        MixArtwork(songs.firstOrNull(), Modifier.matchParentSize(), 16.dp)
+                                        MixArtwork(songs.firstOrNull(), Modifier.matchParentSize(), if (isBento) 12.dp else 16.dp)
                                         Box(
                                             Modifier.matchParentSize().border(
                                                 1.dp,
-                                                Brush.linearGradient(listOf(White.copy(0.22f), White.copy(0.05f), White.copy(0.10f))),
-                                                RoundedCornerShape(16.dp)
+                                                if (isBento) Brush.linearGradient(listOf(bentoHairline(), bentoHairline()))
+                                                else Brush.linearGradient(listOf(White.copy(0.22f), White.copy(0.05f), White.copy(0.10f))),
+                                                RoundedCornerShape(if (isBento) 12.dp else 16.dp)
                                             )
                                         )
                                         Box(Modifier.align(Alignment.TopEnd).padding(8.dp)) {
@@ -735,7 +753,9 @@ private enum class LikesSort(val labelRes: Int) {
 @Composable internal fun SettingsScreen() {
     val model = vm
     val nav = actions
+    val context = LocalContext.current
     val prefs by model.prefs.collectAsStateWithLifecycle()
+    val updateState by model.updateState.collectAsStateWithLifecycle()
     val used by model.cache.collectAsStateWithLifecycle()
     val disliked by model.dislikedTracks.collectAsStateWithLifecycle()
     val ytSignedIn by model.youtubeSignedIn.collectAsStateWithLifecycle()
@@ -917,6 +937,63 @@ private enum class LikesSort(val labelRes: Int) {
                 RowDivider()
                 MenuLine(Icons.Rounded.FileOpen, stringResource(R.string.restore)) {
                     open.launch(arrayOf("application/json", "text/plain", "application/octet-stream"))
+                }
+            }
+
+            SettingsSection(R.string.settings_updates) {
+                MenuLine(
+                    Icons.Rounded.CloudDownload,
+                    stringResource(R.string.update_auto),
+                    stringResource(R.string.update_auto_info),
+                    end = { GlassSwitch(prefs.autoUpdate, { model.edit { autoUpdate(it) } }) }
+                ) { model.edit { autoUpdate(!prefs.autoUpdate) } }
+                RowDivider()
+                val rel = updateState.release
+                val currentVer = BuildConfig.VERSION_NAME
+                val subtitle = when (updateState.phase) {
+                    UpdatePhase.CHECKING -> stringResource(R.string.update_checking)
+                    UpdatePhase.UP_TO_DATE -> stringResource(R.string.update_up_to_date, currentVer)
+                    UpdatePhase.AVAILABLE -> stringResource(R.string.update_available, rel?.version.orEmpty())
+                    UpdatePhase.DOWNLOADING -> stringResource(R.string.update_downloading, (updateState.progress * 100f).toInt())
+                    UpdatePhase.READY -> stringResource(R.string.update_ready_sub, rel?.version.orEmpty())
+                    UpdatePhase.ERROR -> stringResource(updateState.errorRes ?: R.string.update_check_failed)
+                    UpdatePhase.IDLE -> stringResource(R.string.update_version, currentVer)
+                }
+                val badgeText = when (updateState.phase) {
+                    UpdatePhase.AVAILABLE -> stringResource(R.string.update_badge_new)
+                    UpdatePhase.READY -> stringResource(R.string.update_badge_ready)
+                    else -> null
+                }
+                MenuLine(
+                    Icons.Rounded.SystemUpdate,
+                    stringResource(R.string.update_check),
+                    subtitle,
+                    end = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            when {
+                                updateState.phase == UpdatePhase.CHECKING ->
+                                    CircularProgressIndicator(Modifier.size(16.dp), color = Lilac, strokeWidth = 2.dp)
+                                badgeText != null -> StatusBadge(badgeText, true)
+                            }
+                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet)
+                        }
+                    }
+                ) {
+                    when (updateState.phase) {
+                        UpdatePhase.READY -> model.installUpdate(context)
+                        UpdatePhase.AVAILABLE -> model.downloadUpdate()
+                        UpdatePhase.CHECKING, UpdatePhase.DOWNLOADING -> Unit
+                        else -> model.checkForUpdates(manual = true)
+                    }
+                }
+                if (updateState.phase == UpdatePhase.DOWNLOADING) {
+                    LinearProgressIndicator(
+                        progress = { updateState.progress },
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)
+                            .height(4.dp).clip(CircleShape),
+                        color = Lilac,
+                        trackColor = White.copy(.12f)
+                    )
                 }
             }
         }

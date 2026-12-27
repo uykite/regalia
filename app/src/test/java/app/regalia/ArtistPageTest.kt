@@ -72,7 +72,7 @@ class ArtistPageTest {
                     val testCatalog = Catalog(client, keys)
                     return MusicViewModel(ui.activity.applicationContext, testCatalog, service.library,
                         service.settings, service.audio, service.playback, baseModel.spotify,
-                        app.regalia.data.TrackAnalyzer(client, testCatalog, service.library)) as T
+                        app.regalia.data.TrackAnalyzer(client, testCatalog, service.library), baseModel.updater) as T
                 }
             })
             provider["artist-test",MusicViewModel::class.java].also { testModel ->

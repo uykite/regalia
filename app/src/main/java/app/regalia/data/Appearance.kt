@@ -45,7 +45,7 @@ data class Look(
     fun visible(group: String, key: String) = "$group.$key" !in hidden
     fun zone(key: String) = zones[key] ?: 3
     fun checked(): Look {
-        require(mode in listOf("spotify","wave","art") && scheme in listOf("dark","light","system"))
+        require(mode in listOf("spotify","wave","art","bento") && scheme in listOf("dark","light","system"))
         require(listOf(accent,background,card,foreground,secondary).all { it.matches(Regex("#[0-9a-fA-F]{6}")) })
         require(font in fonts && name.length in 1..60 && profile.length in 1..45 && profile.isNotBlank() && name.isNotBlank())
         require(scale in 85..115 && textSize in 85..125 && corners in 0..32 && rows in 1..4 && shelf in 110..195)
@@ -71,6 +71,7 @@ data class Look(
         val base = when (id) {
             "wave" -> presets[1]
             "art" -> presets[2]
+            "bento" -> presets[3]
             else -> presets[0]
         }
         return colors(base).copy(mode=id,floating=id!="spotify",labels=true,compact=false,
@@ -89,6 +90,9 @@ val presets = listOf(
     Look("SoundCloud","wave",accent="#FF5500",background="#09090C",card="#19191D",font="inter",corners=18,
         floating=true,hidden=setOf("mini.previous","mini.download","mini.queue","mini.like","player.add")),
     Look("Regalia","art",accent="#ABC7FF",background="#0A0B0E",card="#21232A",font="manrope",corners=17,floating=true),
+    Look("Bento","bento",scheme="light",accent="#0066FF",background="#F5F6F9",card="#FFFFFF",
+        foreground="#111318",secondary="#646975",font="inter",corners=18,floating=true,
+        hidden=setOf("mini.previous","mini.download","mini.queue","player.add")),
     Look("Carbon",accent="#F2F2F2",background="#0C0C0C",card="#191919",corners=12),
     Look("Midnight",accent="#7AA2FF",background="#070A12",card="#171E33",font="onest",corners=14),
     Look("Night Flight",accent="#FF5500",background="#07060B",card="#201836",font="manrope",corners=14),
@@ -104,6 +108,11 @@ val initialLook get() = presets[1]
 
 fun Look.switchScheme(value: String): Look {
     val light = value=="light"
+    if (mode == "bento") {
+        return copy(scheme=value,background=if(light) "#F5F6F9" else "#0B0D12",
+            card=if(light) "#FFFFFF" else "#14171F",foreground=if(light) "#111318" else "#F4F6FA",
+            secondary=if(light) "#646975" else "#8E95A5")
+    }
     return copy(scheme=value,background=if(light) "#FAFAFA" else "#121212",
         card=if(light) "#E9E9EC" else "#292929",foreground=if(light) "#151517" else "#FFFFFF",
         secondary=if(light) "#56565C" else "#B3B3B3")

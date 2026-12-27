@@ -146,6 +146,20 @@ import kotlin.math.roundToInt
                     Box(Modifier.padding(vertical=4.dp).size(48.dp,2.dp).background(tint,CircleShape))
                     Icon(Icons.Rounded.PlayArrow,null,Modifier.size(16.dp).background(tint,CircleShape).padding(2.dp),tint=Color.White)
                 }
+                "bento" -> Column(Modifier.fillMaxSize().padding(6.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.weight(1f).fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.weight(1.15f).fillMaxHeight().background(tint,RoundedCornerShape(5.dp)))
+                        Column(Modifier.weight(1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.weight(1f).fillMaxWidth().background(item.card.rgb(),RoundedCornerShape(5.dp))
+                                .border(1.dp,Color.Black.copy(.08f),RoundedCornerShape(5.dp)))
+                            Box(Modifier.weight(1f).fillMaxWidth().background(tint.copy(.18f),RoundedCornerShape(5.dp))
+                                .border(1.dp,tint.copy(.32f),RoundedCornerShape(5.dp)))
+                        }
+                    }
+                    Box(Modifier.align(Alignment.CenterHorizontally).fillMaxWidth(.62f).height(9.dp)
+                        .background(item.card.rgb(),CircleShape)
+                        .border(1.dp,Color.Black.copy(.08f),CircleShape))
+                }
                 else -> {
                     MixArtwork(mixLead("daily"),Modifier.matchParentSize(),0.dp)
                     Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(.7f)))))
@@ -161,9 +175,13 @@ import kotlin.math.roundToInt
 @Composable internal fun ThemeStyle(d: Look, update: (Look) -> Unit) {
     var edit by rememberSaveable { mutableIntStateOf(-1) }
     PanelGroup(R.string.app_style,Icons.Rounded.DashboardCustomize) {
-        Row(Modifier.padding(10.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            listOf(presets[1],presets[0],presets[2]).forEach { s ->
-                StyleCard(s,s.mode==d.mode,Modifier.weight(1f).testTag("style-"+s.mode)) { if(s.mode!=d.mode) update(d.style(s.mode)) }
+        Column(Modifier.padding(10.dp),verticalArrangement=Arrangement.spacedBy(7.dp)) {
+            listOf(presets[1],presets[0],presets[2],presets[3]).chunked(2).forEach { row ->
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+                    row.forEach { s ->
+                        StyleCard(s,s.mode==d.mode,Modifier.weight(1f).testTag("style-"+s.mode)) { if(s.mode!=d.mode) update(d.style(s.mode)) }
+                    }
+                }
             }
         }
     }
@@ -195,15 +213,18 @@ import kotlin.math.roundToInt
         }
         Label(stringResource(R.string.theme),14,modifier=Modifier.padding(horizontal=14.dp,vertical=12.dp))
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=11.dp),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
-            presets.sortedByDescending { it.mode==d.mode && it in presets.take(3) }.forEach { p ->
+            presets.sortedByDescending { it.mode==d.mode && it in presets.take(4) }.forEach { p ->
                 val active=p.accent.equals(d.accent,true) && p.background.equals(d.background,true) && p.card==d.card
                 Column(Modifier.width(90.dp).clip(RoundedCornerShape(12.dp)).background(Panel)
                     .border(if(active) 2.dp else 1.dp,if(active) Lilac else Edge,RoundedCornerShape(12.dp))
                     .clickable { update(d.colors(p)) }.padding(5.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-                    Column(Modifier.fillMaxWidth().height(43.dp).background(p.background.rgb(),RoundedCornerShape(8.dp)).padding(6.dp),
+                    Column(Modifier.fillMaxWidth().height(43.dp).clip(RoundedCornerShape(8.dp))
+                        .background(p.background.rgb(),RoundedCornerShape(8.dp))
+                        .border(1.dp,Edge,RoundedCornerShape(8.dp)).padding(6.dp),
                         verticalArrangement=Arrangement.SpaceBetween) {
                         Box(Modifier.size(13.dp).background(p.accent.rgb(),CircleShape))
-                        Box(Modifier.fillMaxWidth().height(11.dp).background(p.card.rgb(),RoundedCornerShape(4.dp)))
+                        Box(Modifier.fillMaxWidth().height(11.dp).background(p.card.rgb(),RoundedCornerShape(4.dp))
+                            .border(1.dp,if(p.card.rgb().luminance()>.5f) Color.Black.copy(.08f) else Color.White.copy(.06f),RoundedCornerShape(4.dp)))
                     }
                     Label(p.name,12,modifier=Modifier.padding(vertical=5.dp))
                 }
@@ -238,7 +259,7 @@ import kotlin.math.roundToInt
 @Composable private fun ColorDialog(title: Int, initial: String, cancel: () -> Unit, done: (String) -> Unit) {
     var hex by rememberSaveable { mutableStateOf(initial.drop(1).uppercase()) }
     val color=if(hex.length==6) ("#"+hex).rgb() else initial.rgb()
-    val shades = listOf("FF5500","1ED760","FF365F","FF85C2","BE67FF","7AA2FF","08CEE0","F8C955",
+    val shades = listOf("0066FF","FF5500","1ED760","FF365F","FF85C2","BE67FF","7AA2FF","08CEE0","F8C955",
         "FFFFFF","B3B3B3","56565C","292929","121212","09090C","000000")
     GlassDialog(
         title = stringResource(title),

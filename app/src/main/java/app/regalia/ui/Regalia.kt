@@ -30,10 +30,14 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.*
 import app.regalia.R
+import app.regalia.data.UpdatePhase
 import app.regalia.domain.*
 import app.regalia.playback.Now
 
@@ -74,6 +78,17 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         if (entry.destination.route == "remote") model.resumeRemoteLoad() else model.cancelRemoteLoad()
     }
     val now by model.player.now.collectAsStateWithLifecycle()
+    val updateState by model.updateState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context, model) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                model.resumePendingInstallIfPermitted(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val messages = remember { SnackbarHostState() }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var asked by rememberSaveable { mutableStateOf(false) }
@@ -146,7 +161,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                 val route = if (navRoute == "tabs") activeTab else navRoute
                 val keyboard=route=="search" && WindowInsets.ime.getBottom(LocalDensity.current)>0
                 val editing = route=="appearance" || route=="wave"
-                if (!full && !editing && (route=="search" || stored.mode=="wave"))
+                if (!full && !editing && stored.mode != "bento" && (route=="search" || stored.mode=="wave"))
                     EdgeLighting(route=="search" || route=="library")
                 val mainPage=navRoute=="tabs"
                 val rail=mainPage && stored.mode=="wave" && maxWidth>=980.dp
@@ -262,10 +277,15 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                 BackHandler(full && layer == null) { full=false }
                 SnackbarHost(messages,Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
                     .padding(bottom=if (full) 14.dp else if (dock) 85.dp else 12.dp).imePadding()) { msg ->
-                    Box(Modifier.padding(horizontal=20.dp,vertical=10.dp).glass(22.dp,Panel.copy(.98f))
-                        .padding(horizontal=19.dp,vertical=13.dp)) {
+                    val bentoToast = stored.mode == "bento"
+                    val toastMod = if (bentoToast) Modifier.padding(horizontal=20.dp,vertical=10.dp).bentoSurface(18.dp,elevation=8.dp,fill=Panel)
+                        else Modifier.padding(horizontal=20.dp,vertical=10.dp).glass(22.dp,Panel.copy(.98f))
+                    Box(toastMod.padding(horizontal=19.dp,vertical=13.dp)) {
                         Column {
-                            Label(msg.visuals.message,14,White,FontWeight.Medium,3)
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                if (bentoToast) Box(Modifier.size(7.dp).clip(CircleShape).background(Lilac))
+                                Label(msg.visuals.message,14,White,FontWeight.Medium,3)
+                            }
                             msg.visuals.actionLabel?.let { label ->
                                 TextButton(onClick=msg::performAction) { Label(label,14,Lilac,FontWeight.Bold) }
                             }
@@ -273,6 +293,27 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                     }
                 }
                 layer?.let { Sheets(it) }
+                val readyRelease = updateState.release
+                if (updateState.phase == UpdatePhase.READY && readyRelease != null &&
+                    updateState.dismissedTag != readyRelease.tag
+                ) {
+                    GlassDialog(
+                        title = stringResource(R.string.update_ready_title, readyRelease.version),
+                        onDismiss = { model.dismissUpdatePrompt() },
+                        confirmLabel = stringResource(R.string.update_install),
+                        onConfirm = { model.installUpdate(context) },
+                        dismissLabel = stringResource(R.string.update_later)
+                    ) {
+                        Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                            Label(
+                                readyRelease.notes.ifBlank { stringResource(R.string.update_ready_body) },
+                                13,
+                                Quiet,
+                                lines = 40
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -336,14 +377,19 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         return
     }
     val wave=style.mode=="wave"
+    val bento=style.mode=="bento"
+    val light=Ink.luminance()>.5f
     val dockAccent=Lilac
     val lit=style.lightStrength()
     val pulseInf = rememberInfiniteTransition(label = "dockWavePulse")
     val wavePulse = if (waveRunning && style.motion) {
         pulseInf.animateFloat(0.62f, 1f, infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "wp")
     } else remember { mutableFloatStateOf(1f) }
-    val casing=if(wave) Modifier.shadow(16.dp,CircleShape).background(Panel.copy(.83f),CircleShape).frost(36.dp,true)
-        else Modifier.glass(36.dp,Panel.copy(.96f))
+    val casing=when {
+        bento -> Modifier.bentoSurface(36.dp,elevation=10.dp,fill=Panel.copy(.95f))
+        wave -> Modifier.shadow(16.dp,CircleShape).background(Panel.copy(.83f),CircleShape).frost(36.dp,true)
+        else -> Modifier.glass(36.dp,Panel.copy(.96f))
+    }
     Row(Modifier.widthIn(max=372.dp).fillMaxWidth(.95f).then(casing)
         .padding(horizontal=7.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
         orderedDests.forEach { dest ->
@@ -363,6 +409,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
             val selected = route == dest
             val color by animateColorAsState(
                 when {
+                    selected && bento -> Lilac
                     selected -> White
                     isWave && waveRunning -> Lilac.copy(wavePulse.value)
                     else -> Quiet
@@ -372,6 +419,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
             )
             val bg by animateColorAsState(
                 when {
+                    selected && bento -> Lilac.copy(if (light) .12f else .20f)
                     selected && wave -> Lilac.copy(.14f)
                     selected -> White.copy(.115f)
                     isWave && waveRunning -> Lilac.copy(.09f * wavePulse.value)
@@ -383,23 +431,28 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
             val label = stringResource(res)
             val tabWeight by animateFloatAsState(
                 if (selected && style.labels) 1.72f else 1f,
-                if (style.motion) snappySpring() else snap(),
+                if (style.motion) { if (bento) bentoSpring() else snappySpring() } else snap(),
                 label="dock width"
             )
             val iconScale by animateFloatAsState(
                 if (selected) 1.1f else 1f,
-                if (style.motion) bouncySpring() else snap(),
+                if (style.motion) { if (bento) bentoSpring() else bouncySpring() } else snap(),
                 label="dockIconScale"
             )
             Row(Modifier.weight(tabWeight).height(48.dp).clip(CircleShape).background(bg)
-                .then(if(wave && selected) Modifier.drawBehind {
-                    val p=Offset(center.x,size.height*1.12f)
-                    drawRect(Brush.radialGradient(listOf(dockAccent.copy(.34f*lit),dockAccent.copy(0f)),p,size.width*.60f))
-                }.border(1.dp,Brush.verticalGradient(listOf(Lilac.copy(.48f),Lilac.copy(.13f))),CircleShape) else Modifier)
+                .then(when {
+                    bento && selected -> Modifier.border(1.dp,Lilac.copy(.35f),CircleShape)
+                    wave && selected -> Modifier.drawBehind {
+                        val p=Offset(center.x,size.height*1.12f)
+                        drawRect(Brush.radialGradient(listOf(dockAccent.copy(.34f*lit),dockAccent.copy(0f)),p,size.width*.60f))
+                    }.border(1.dp,Brush.verticalGradient(listOf(Lilac.copy(.48f),Lilac.copy(.13f))),CircleShape)
+                    else -> Modifier
+                })
                 .semantics { contentDescription=label; this.selected=selected }
                 .pressClick(.93f) { if (!selected) nav.go(dest) },
                 verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.Center) {
                 val iconColor = when {
+                    bento && selected -> Lilac
                     wave && selected -> lerp(Lilac, White, .17f)
                     isWave && waveRunning -> Lilac.copy(wavePulse.value)
                     else -> color
@@ -412,7 +465,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                     }
                 }
                 androidx.compose.animation.AnimatedVisibility(selected && style.labels,
-                    enter=expandHorizontally(if(style.motion) snappySpring() else snap()) + fadeIn(tween(if(style.motion) 180 else 0)),
+                    enter=expandHorizontally(if(style.motion) { if (bento) bentoSpring() else snappySpring() } else snap()) + fadeIn(tween(if(style.motion) 180 else 0)),
                     exit=shrinkHorizontally(tween(if(style.motion) 150 else 0)) + fadeOut(tween(if(style.motion) 90 else 0))) {
                     Label(label,12,color,FontWeight.Bold,modifier=Modifier.padding(start=6.dp))
                 }
@@ -435,6 +488,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
     val edge = Edge
     val gesture=Modifier.playerDrag(song.id,mini=true)
     if (style.mode=="wave") { DesktopMini(song,now,gesture); return }
+    if (style.mode=="bento") { BentoMiniPlayer(song,now,gesture); return }
     Box(Modifier.fillMaxWidth().glass(if(style.mode=="spotify") 7.dp else radius,trackTint.copy(style.miniOpacity/100f))
         .clickable { nav.expand(true) }.then(gesture)) {
         Row(Modifier.fillMaxWidth().padding(9.dp),verticalAlignment=Alignment.CenterVertically) {
