@@ -153,6 +153,7 @@ import kotlin.math.*
                         Overlay.Queue -> Queue()
                         Overlay.WaveDislikes -> WaveDislikesSheet()
                         is Overlay.SpotifyManualMatch -> SpotifyManualMatchSheet(layer.entry)
+                        Overlay.SmartRuleEditor -> SmartRuleEditorSheet()
                     }
                 }
             }
@@ -394,8 +395,14 @@ import kotlin.math.*
     var offset by remember { mutableFloatStateOf(0f) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Label(stringResource(R.string.queue), 22, White, FontWeight.Bold, modifier = Modifier.weight(1f))
-        if (now.queue.isNotEmpty()) Box(Modifier.frost(16.dp).padding(horizontal = 10.dp, vertical = 4.dp)) {
-            Text(now.queue.size.toString(), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Lilac, fontWeight = FontWeight.Bold)
+        if (now.queue.isNotEmpty()) {
+            Pill(stringResource(R.string.queue_save), false, Icons.Rounded.LibraryAdd, modifier = Modifier.padding(end = 8.dp)) {
+                val label = now.track?.title?.let { "$it · Mix" } ?: "Queue"
+                model.playlist(label, now.queue)
+            }
+            Box(Modifier.frost(16.dp).padding(horizontal = 10.dp, vertical = 4.dp)) {
+                Text(now.queue.size.toString(), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Lilac, fontWeight = FontWeight.Bold)
+            }
         }
     }
     if (now.queue.isEmpty()) Notice(Icons.AutoMirrored.Rounded.QueueMusic,R.string.no_queue)
@@ -892,6 +899,132 @@ import kotlin.math.*
                             Label(stringResource(R.string.loop_clear), 14, Pink, FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable private fun SmartRuleEditorSheet() {
+    val model = vm
+    val nav = actions
+    var name by remember { mutableStateOf("") }
+    var mood by remember { mutableStateOf("") }
+    var bpmPreset by remember { mutableIntStateOf(0) } // 0=any, 1=<100, 2=100-130, 3=130+
+    var onlyLikes by remember { mutableStateOf(false) }
+    var unplayedOnly by remember { mutableStateOf(false) }
+    var recentDays by remember { mutableIntStateOf(0) } // 0=all, 7, 30
+    var sortBy by remember { mutableStateOf("recent") }
+
+    val (minBpm, maxBpm) = when (bpmPreset) {
+        1 -> 0 to 99
+        2 -> 100 to 130
+        3 -> 130 to 0
+        else -> 0 to 0
+    }
+    val rule = SmartRule(
+        mood = mood,
+        minBpm = minBpm,
+        maxBpm = maxBpm,
+        onlyLikes = onlyLikes,
+        unplayedOnly = unplayedOnly,
+        recentDays = recentDays,
+        sortBy = sortBy
+    )
+    val lib by model.library.collectAsStateWithLifecycle()
+    val local by model.localTracks.collectAsStateWithLifecycle()
+    val events by model.playEvents.collectAsStateWithLifecycle()
+    val features by model.trackFeatures.collectAsStateWithLifecycle()
+    val matchCount = remember(rule, lib, local, events, features) {
+        evaluateSmartPlaylist(rule, lib, local, events, features).size
+    }
+
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Label(stringResource(R.string.smart_rule_title), 21, White, FontWeight.Bold)
+        BasicTextField(
+            value = name,
+            onValueChange = { name = it.take(40) },
+            singleLine = true,
+            textStyle = TextStyle(color = White, fontFamily = uiFont, fontSize = 15.sp, fontWeight = FontWeight.Medium),
+            cursorBrush = SolidColor(Lilac),
+            modifier = Modifier.fillMaxWidth().frost(14.dp, base = Ink.copy(0.55f)).padding(horizontal = 14.dp, vertical = 12.dp),
+            decorationBox = { inner ->
+                Box(Modifier.fillMaxWidth()) {
+                    if (name.isEmpty()) Label(stringResource(R.string.smart_rule_name), 14, Quiet.copy(0.7f))
+                    inner()
+                }
+            }
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label(stringResource(R.string.wave_mood), 12, Quiet, FontWeight.SemiBold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Pill(stringResource(R.string.wave_mood_any), mood.isEmpty()) { mood = "" }
+                TrackMood.entries.forEach { m ->
+                    Pill(stringResource(moodLabelRes(m)), mood == m.id) { mood = if (mood == m.id) "" else m.id }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label("BPM", 12, Quiet, FontWeight.SemiBold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf(
+                    0 to R.string.smart_bpm_any,
+                    1 to R.string.smart_bpm_slow,
+                    2 to R.string.smart_bpm_mid,
+                    3 to R.string.smart_bpm_fast
+                ).forEach { (id, res) ->
+                    Pill(stringResource(res), bpmPreset == id) { bpmPreset = id }
+                }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label(stringResource(R.string.smart_period), 12, Quiet, FontWeight.SemiBold)
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Pill(stringResource(R.string.stats_all), recentDays == 0) { recentDays = 0 }
+                Pill(stringResource(R.string.stats_7d), recentDays == 7) { recentDays = 7 }
+                Pill(stringResource(R.string.stats_30d), recentDays == 30) { recentDays = 30 }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Label(stringResource(R.string.smart_sort), 12, Quiet, FontWeight.SemiBold)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf(
+                    "recent" to R.string.smart_sort_recent,
+                    "plays_desc" to R.string.smart_sort_plays,
+                    "bpm_desc" to R.string.smart_sort_bpm,
+                    "liked_desc" to R.string.smart_sort_liked
+                ).forEach { (id, res) ->
+                    Pill(stringResource(res), sortBy == id) { sortBy = id }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().frost(14.dp).clickable { onlyLikes = !onlyLikes }.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Label(stringResource(R.string.smart_only_likes), 14, White, FontWeight.Medium, modifier = Modifier.weight(1f))
+            GlassSwitch(onlyLikes, { onlyLikes = it })
+        }
+        Row(
+            Modifier.fillMaxWidth().frost(14.dp).clickable { unplayedOnly = !unplayedOnly }.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Label(stringResource(R.string.smart_unplayed_only), 14, White, FontWeight.Medium, modifier = Modifier.weight(1f))
+            GlassSwitch(unplayedOnly, { unplayedOnly = it })
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Label(stringResource(R.string.smart_matches, matchCount), 13, Lilac, FontWeight.Bold)
+            Pill(stringResource(R.string.create), name.isNotBlank(), Icons.Rounded.Add) {
+                if (name.isNotBlank()) {
+                    model.saveSmartPlaylist(name.trim(), rule)
+                    nav.overlay(null)
                 }
             }
         }

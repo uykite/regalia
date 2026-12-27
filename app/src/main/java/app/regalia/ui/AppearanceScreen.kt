@@ -24,12 +24,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.palette.graphics.Palette
 import app.regalia.R
 import app.regalia.data.*
 import app.regalia.domain.json
 import app.regalia.domain.moved
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 
@@ -48,6 +52,46 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
     var title by rememberSaveable { mutableStateOf("") }
     var importing by remember { mutableStateOf(false) }
     var preview by rememberSaveable { mutableStateOf(false) }
+    var previewPage by rememberSaveable { mutableIntStateOf(0) }
+    val generateFromCover: () -> Unit = {
+        val sample = model.player.now.value.track ?: model.daily.value.firstOrNull()
+        val artUrl = sample?.art?.takeIf { it.isNotBlank() }
+        if (artUrl != null) {
+            scope.launch {
+                val nextLook = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val bmp = context.imageLoader.execute(
+                            ImageRequest.Builder(context).data(artUrl).size(144).allowHardware(false).build()
+                        ).drawable?.toBitmap() ?: return@runCatching null
+                        val p = Palette.from(bmp).maximumColorCount(12).generate()
+                        val dom = p.getVibrantColor(p.getDominantColor(android.graphics.Color.parseColor("#0066FF")))
+                        val hsl = FloatArray(3)
+                        android.graphics.Color.colorToHSV(dom, hsl)
+                        val accentHex = String.format("#%06X", 0xFFFFFF and dom)
+                        val isLight = draft.scheme == "light"
+                        val bgRgb = android.graphics.Color.HSVToColor(
+                            floatArrayOf(hsl[0], (hsl[1] * 0.35f).coerceAtMost(0.28f), if (isLight) 0.96f else 0.08f)
+                        )
+                        val cardRgb = android.graphics.Color.HSVToColor(
+                            floatArrayOf(hsl[0], (hsl[1] * 0.32f).coerceAtMost(0.26f), if (isLight) 1.0f else 0.13f)
+                        )
+                        draft.copy(
+                            accent = accentHex,
+                            background = String.format("#%06X", 0xFFFFFF and bgRgb),
+                            card = String.format("#%06X", 0xFFFFFF and cardRgb),
+                            foreground = if (isLight) "#111318" else "#F4F6FA",
+                            secondary = if (isLight) "#5E6472" else "#9299A8",
+                            scheme = if (draft.scheme == "system") "dark" else draft.scheme
+                        )
+                    }.getOrNull()
+                }
+                if (nextLook != null) {
+                    draft = nextLook
+                    model.notify(R.string.theme_from_cover_ok)
+                }
+            }
+        }
+    }
     val apply: () -> Unit = {
         if (!draft.readable()) model.notify(R.string.edit_contrast)
         else if (!importing) scope.launch(Dispatchers.Main.immediate) {
@@ -146,10 +190,18 @@ private val lookSaver = Saver<Look,String>({ json.encodeToString(it) }, { json.d
                 }
             }
             if (!draft.readable()) Label(stringResource(R.string.edit_contrast),13,Pink,lines=3,modifier=Modifier.padding(horizontal=16.dp,vertical=8.dp))
+            if (tab != 1 && tab != 5) {
+                LiveThemeMiniPhone(
+                    draft = draft,
+                    page = previewPage,
+                    onPageChange = { previewPage = it },
+                    onFromCover = generateFromCover,
+                    onExpand = { preview = true }
+                )
+            }
             key(tab) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-                    .padding(horizontal=16.dp).padding(top=10.dp,bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
-                    if (tab!=1 && tab!=5) ThemePreview(draft) { preview=true }
+                    .padding(horizontal=16.dp).padding(top=6.dp,bottom=32.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                     when(tab) {
                         0 -> ThemeStyle(draft,update)
                         1 -> LayoutEditor(draft,update)

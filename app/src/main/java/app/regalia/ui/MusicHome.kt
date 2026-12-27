@@ -63,6 +63,9 @@ import coil.compose.AsyncImage
     val feed by model.feed.collectAsStateWithLifecycle()
     val similar by model.similar.collectAsStateWithLifecycle()
     val daily by model.daily.collectAsStateWithLifecycle()
+    val radar by model.discoveryRadar.collectAsStateWithLifecycle()
+    val radarLoading by model.radarLoading.collectAsStateWithLifecycle()
+    val personalMixes by model.personalMixes.collectAsStateWithLifecycle()
     val bottom = LocalBottom.current
     val wave = style.mode=="wave"
     val art = style.mode=="art"
@@ -89,7 +92,7 @@ import coil.compose.AsyncImage
         LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=bottom+16.dp)) {
             if (art) item("hero") { DailyHero() }
             if (wave && style.showDeck) item("deck") { WaveDeck(daily) }
-            val visible = style.home.filter { style.visible("home",it) && when {
+            val visible = style.home.filter { it != "popular" && style.visible("home",it) && when {
                 wave || art -> true
                 tab==2 -> it in listOf("shortcuts","daily","likes")
                 tab==1 -> it!="shortcuts"
@@ -101,19 +104,35 @@ import coil.compose.AsyncImage
                 when(id) {
                     "shortcuts" -> item("quick") { if (wave) DesktopShelf(lib,chart) else Shortcuts(lib,chart) }
                     "recent" -> if (lib.recent.isNotEmpty()) item(id) { Shelf(R.string.recent,lib.recent.take(10),"history") }
-                    "daily" -> item(id) { if (art) MoodShelf() else Mixes() }
+                    "daily" -> item(id) {
+                        Column(Modifier.fillMaxWidth()) {
+                            Section(stringResource(R.string.made_for))
+                            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                itemsIndexed(personalMixes) { _, mix ->
+                                    val lead = mix.tracks.firstOrNull()
+                                    Column(Modifier.width(152.dp).clip(RoundedCornerShape(cardRadius.coerceAtMost(14.dp)))
+                                        .clickable { nav.go("list/${mix.id}") }) {
+                                        MixArtwork(lead, Modifier.size(152.dp), cardRadius.coerceAtMost(14.dp))
+                                        Label(stringResource(mix.titleRes), 14, White, FontWeight.Bold, modifier = Modifier.padding(top = 7.dp))
+                                        Label(stringResource(mix.subtitleRes), 11, Quiet, lines = 1, modifier = Modifier.padding(top = 2.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     "similar" -> if (similar.isNotEmpty()) item(id) { Shelf(R.string.similar,similar,"similar") }
-                    "popular" -> item(id) { Popular(chart,feed.loading) }
                     "frequent" -> if(lib.frequent.isNotEmpty()) item(id) { Shelf(R.string.frequent,lib.frequent.take(10),"frequent") }
                     "likes" -> if(lib.likes.isNotEmpty()) item(id) { Shelf(R.string.likes,lib.likes.take(10),"likes") }
                     "chart" -> {
-                        item("chart-title") { ChartHeading(feed.genre) }
-                        if (feed.loading) items(4) { Skeleton() }
-                        else if (feed.issue!=null && chart.isEmpty()) item {
-                            Notice(Icons.Rounded.CloudOff,feed.issue!!) { model.charts() }
+                        item("radar-title") {
+                            Section(stringResource(R.string.discovery_radar)) { nav.go("list/radar") }
                         }
-                        else itemsIndexed(chart,key={ _,track -> "top-" + track.id }) { i,song ->
-                            TrackRow(song,rank=i+1) { model.player.play(chart,i) }
+                        if (radarLoading && radar.isEmpty()) items(4) { Skeleton() }
+                        else if (radar.isEmpty()) item {
+                            Notice(Icons.Rounded.AutoAwesome, R.string.radar_empty)
+                        }
+                        else itemsIndexed(radar.take(15), key = { _, track -> "radar-" + track.id }) { i, song ->
+                            TrackRow(song, rank = i + 1, quickLike = true) { model.player.play(radar, i) }
                         }
                     }
                 }

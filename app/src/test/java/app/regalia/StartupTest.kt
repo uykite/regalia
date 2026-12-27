@@ -303,11 +303,10 @@ class StartupTest {
         }
         awaitState(7000) { !model.look.value.visible("browse","genres") }
         ui.onNode(hasContentDescription("Поиск") and isSelectable()).performClick()
-        val artists=ui.onNodeWithText(ui.activity.getString(R.string.top_artists)).assertIsDisplayed()
+        val artists=ui.onNodeWithText(ui.activity.getString(R.string.your_artists)).assertIsDisplayed()
         val pager=ui.onNodeWithTag("featured-mixes").assertIsDisplayed()
-        val popular=ui.onNodeWithText(ui.activity.getString(R.string.popular_now)).assertExists()
+        ui.onNodeWithText(ui.activity.getString(R.string.popular_now)).assertDoesNotExist()
         Assert.assertTrue(artists.getUnclippedBoundsInRoot().top < pager.getUnclippedBoundsInRoot().top)
-        Assert.assertTrue(pager.getUnclippedBoundsInRoot().top < popular.getUnclippedBoundsInRoot().top)
         ui.onNodeWithTag("genre-hiphoprap").assertDoesNotExist()
         ui.onNode(hasTestTag("mix-cover-"+song.id) and hasAnyAncestor(hasTestTag("featured-mixes")),
             useUnmergedTree=true).assertIsDisplayed()
@@ -385,7 +384,7 @@ class StartupTest {
         awaitState(10000) { model.look.value.mode=="spotify" && ui.onAllNodesWithContentDescription("Оформление").fetchSemanticsNodes().isNotEmpty() }
         ui.waitForIdle()
         ui.onNodeWithText("Для тебя").assertIsDisplayed()
-        ui.onNodeWithText("Микс дня").assertDoesNotExist()
+        ui.onNodeWithText("Любимые треки").assertDoesNotExist()
         val restored=kotlinx.coroutines.runBlocking { app.regalia.data.Settings(ui.activity).look.first() }
         Assert.assertEquals("spotify",restored.mode)
         Assert.assertFalse(restored.visible("home","shortcuts"))
@@ -395,11 +394,12 @@ class StartupTest {
         ui.onNodeWithText("Применить").performClick()
         awaitState(10000) { model.look.value.visible("home","shortcuts") && ui.onAllNodesWithContentDescription("Оформление").fetchSemanticsNodes().isNotEmpty() }
         ui.waitForIdle()
-        ui.onNodeWithText("Микс дня").assertIsDisplayed()
+        ui.onNodeWithText("Любимые треки").assertIsDisplayed()
+        ui.onAllNodesWithText("Микс дня").onLast().assertIsDisplayed()
         ui.mainClock.advanceTimeBy(5000)
         ui.waitForIdle()
         capture("spotify")
-        ui.onAllNodesWithText("Ночной заезд").onLast().performClick()
+        ui.onAllNodesWithText("Микс дня").onLast().performClick()
         ui.onNodeWithContentDescription("Назад").performClick()
     }
 

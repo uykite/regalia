@@ -76,40 +76,282 @@ import kotlin.math.roundToInt
     }
 }
 
-@Composable internal fun ThemePreview(draft: Look, expand: () -> Unit) {
+@Composable internal fun LiveThemeMiniPhone(
+    draft: Look,
+    page: Int,
+    onPageChange: (Int) -> Unit,
+    onFromCover: () -> Unit,
+    onExpand: () -> Unit
+) {
     val current by vm.player.now.collectAsState()
-    val bars=remember { app.regalia.domain.waveform(emptyList(),"preview",42) }
+    val bars = remember { app.regalia.domain.waveform(emptyList(), "preview", 28) }
     val sample = current.track ?: mixLead("daily")
     val cover = sample?.art?.takeIf { it.isNotBlank() }
-    ThemeProvider(draft) {
-        Box(Modifier.fillMaxWidth().heightIn(min=114.dp).clip(RoundedCornerShape(17.dp)).background(Ink)
-            .border(1.dp,Edge,RoundedCornerShape(17.dp)).clickable(onClickLabel=stringResource(R.string.preview),onClick=expand)) {
-            Box(Modifier.matchParentSize()) {
-                if (draft.walls.isNotEmpty()) Wallpaper(draft)
-                else {
-                    AsyncImage(cover,null,Modifier.matchParentSize().alpha(if (draft.artColors) .30f else .05f),contentScale=ContentScale.Crop)
-                    Box(Modifier.matchParentSize().background(Brush.horizontalGradient(listOf(Ink.copy(.86f),Ink.copy(.18f),Ink.copy(.8f)))))
-                }
-            }
-            Row(Modifier.padding(14.dp).align(Alignment.CenterStart),verticalAlignment=Alignment.CenterVertically) {
-                MixArtwork(sample,Modifier.size((77*draft.coverSize/100).dp).alpha(draft.coverOpacity/100f))
-                Column(Modifier.weight(1f).padding(horizontal=13.dp)) {
-                    Label(sample?.title ?: stringResource(R.string.daily),17,White,FontWeight.Bold)
-                    Label(sample?.artist ?: draft.profile,13,Quiet)
-                    Spacer(Modifier.height(9.dp))
-                    val fg = Lilac
-                    val bg = White.copy(.34f)
-                    Canvas(Modifier.fillMaxWidth().height(20.dp)) {
-                        bars.forEachIndexed { index,amount ->
-                            val x=(index+.5f)*size.width/bars.size
-                            val y=amount*size.height*.45f
-                            drawLine(if (index<17) fg else bg,androidx.compose.ui.geometry.Offset(x,size.height/2-y),
-                                androidx.compose.ui.geometry.Offset(x,size.height/2+y),1.6.dp.toPx(),StrokeCap.Round)
-                        }
+    val tabs = listOf(R.string.theme_preview_home, R.string.theme_preview_player, R.string.theme_preview_library)
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                tabs.forEachIndexed { idx, res ->
+                    val active = page == idx
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(if (active) Lilac.copy(.18f) else White.copy(.06f))
+                            .border(1.dp, if (active) Lilac.copy(.55f) else Edge, CircleShape)
+                            .clickable { onPageChange(idx) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Label(
+                            stringResource(res),
+                            11,
+                            if (active) White else Quiet,
+                            if (active) FontWeight.Bold else FontWeight.Medium
+                        )
                     }
                 }
-                Box(Modifier.size(42.dp).background(Lilac,CircleShape),contentAlignment=Alignment.Center) {
-                    Glyph(Icons.Rounded.OpenInFull,R.string.preview,AccentDark,19.dp)
+            }
+            Box(
+                Modifier
+                    .clip(CircleShape)
+                    .background(White.copy(.07f))
+                    .border(1.dp, Edge, CircleShape)
+                    .clickable(onClick = onFromCover)
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = Lilac)
+                    Label(stringResource(R.string.theme_from_cover), 11, White, FontWeight.SemiBold)
+                }
+            }
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(White.copy(.07f))
+                    .border(1.dp, Edge, CircleShape)
+                    .clickable(onClickLabel = stringResource(R.string.preview), onClick = onExpand),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.OpenInFull,
+                    stringResource(R.string.preview),
+                    Modifier.size(14.dp),
+                    tint = White
+                )
+            }
+        }
+
+        ThemeProvider(draft) {
+            val corner = draft.corners.coerceIn(4, 24).dp
+            val isLight = Ink.luminance() > 0.5f
+            val borderTint = if (isLight) Color.Black.copy(0.10f) else Color.White.copy(0.14f)
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(148.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(Ink)
+                    .border(1.dp, borderTint, RoundedCornerShape(18.dp))
+                    .clickable(onClickLabel = stringResource(R.string.preview), onClick = onExpand)
+            ) {
+                if (draft.walls.isNotEmpty()) {
+                    Wallpaper(draft)
+                } else if (draft.artColors && cover != null) {
+                    AsyncImage(
+                        cover,
+                        null,
+                        Modifier.matchParentSize().alpha(0.24f),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(
+                        Modifier.matchParentSize().background(
+                            Brush.verticalGradient(
+                                listOf(Ink.copy(0.55f), Ink.copy(0.86f))
+                            )
+                        )
+                    )
+                }
+                when (page) {
+                    0 -> {
+                        Column(
+                            Modifier.fillMaxSize().padding(11.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Label(draft.profile, 13, White, FontWeight.ExtraBold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Box(Modifier.size(16.dp).clip(CircleShape).background(Panel).border(1.dp, borderTint, CircleShape))
+                                    Box(Modifier.size(16.dp).clip(CircleShape).background(Lilac))
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth().weight(1f).padding(vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    Modifier.weight(1.35f).fillMaxHeight()
+                                        .clip(RoundedCornerShape(corner))
+                                        .background(Brush.linearGradient(listOf(Lilac.copy(0.85f), Panel)))
+                                        .border(1.dp, borderTint, RoundedCornerShape(corner))
+                                        .padding(8.dp)
+                                ) {
+                                    Column(Modifier.align(Alignment.BottomStart)) {
+                                        Label(sample?.title ?: stringResource(R.string.daily), 11, Color.White, FontWeight.Bold)
+                                        Label(sample?.artist ?: "Regalia", 9, Color.White.copy(0.8f))
+                                    }
+                                }
+                                Column(
+                                    Modifier.weight(1f).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        Modifier.weight(1f).fillMaxWidth()
+                                            .clip(RoundedCornerShape(corner * 0.7f))
+                                            .background(Panel)
+                                            .border(1.dp, borderTint, RoundedCornerShape(corner * 0.7f))
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Label(stringResource(R.string.my_wave), 10, White, FontWeight.SemiBold)
+                                    }
+                                    Box(
+                                        Modifier.weight(1f).fillMaxWidth()
+                                            .clip(RoundedCornerShape(corner * 0.7f))
+                                            .background(Panel)
+                                            .border(1.dp, borderTint, RoundedCornerShape(corner * 0.7f))
+                                            .padding(horizontal = 8.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        Label(stringResource(R.string.likes), 10, Quiet, FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(if (draft.floating) 20.dp else 8.dp))
+                                    .background(Panel.copy(draft.miniOpacity / 100f))
+                                    .border(1.dp, borderTint, RoundedCornerShape(if (draft.floating) 20.dp else 8.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    MixArtwork(sample, Modifier.size(20.dp), (corner * 0.35f).coerceAtLeast(4.dp))
+                                    Label(sample?.title ?: stringResource(R.string.daily), 10, White, FontWeight.SemiBold)
+                                }
+                                Box(Modifier.size(18.dp).clip(CircleShape).background(Lilac), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.PlayArrow, null, Modifier.size(12.dp), tint = AccentDark)
+                                }
+                            }
+                        }
+                    }
+                    1 -> {
+                        val fg = Lilac
+                        val bg = White.copy(.30f)
+                        Row(
+                            Modifier.fillMaxSize().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            MixArtwork(
+                                sample,
+                                Modifier.size((86 * draft.coverSize / 100).dp).alpha(draft.coverOpacity / 100f),
+                                corner
+                            )
+                            Column(
+                                Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Label(sample?.title ?: stringResource(R.string.daily), 14, White, FontWeight.Bold)
+                                Label(sample?.artist ?: draft.profile, 11, Quiet)
+                                Canvas(Modifier.fillMaxWidth().height(20.dp)) {
+                                    bars.forEachIndexed { idx, amt ->
+                                        val x = (idx + .5f) * size.width / bars.size
+                                        val y = amt * size.height * .45f
+                                        drawLine(
+                                            if (idx < 14) fg else bg,
+                                            androidx.compose.ui.geometry.Offset(x, size.height / 2 - y),
+                                            androidx.compose.ui.geometry.Offset(x, size.height / 2 + y),
+                                            2.dp.toPx(), StrokeCap.Round
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Rounded.SkipPrevious, null, Modifier.size(18.dp), tint = Quiet)
+                                    Box(Modifier.size(30.dp).clip(CircleShape).background(Lilac), contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Pause, null, Modifier.size(18.dp), tint = AccentDark)
+                                    }
+                                    Icon(Icons.Rounded.SkipNext, null, Modifier.size(18.dp), tint = Quiet)
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(
+                            Modifier.fillMaxSize().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Label(stringResource(R.string.your_library), 14, White, FontWeight.ExtraBold)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(R.string.likes, R.string.stats_title, R.string.local_music).forEach { lbl ->
+                                    Column(
+                                        Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(corner * 0.7f))
+                                            .background(Panel)
+                                            .border(1.dp, borderTint, RoundedCornerShape(corner * 0.7f))
+                                            .padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Box(Modifier.size(18.dp).clip(RoundedCornerShape(6.dp)).background(Lilac.copy(0.22f)))
+                                        Label(stringResource(lbl), 10, White, FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(corner * 0.7f))
+                                    .background(Panel)
+                                    .border(1.dp, borderTint, RoundedCornerShape(corner * 0.7f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                MixArtwork(sample, Modifier.size(28.dp), (corner * 0.4f).coerceAtLeast(4.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Label(stringResource(R.string.smart_playlists), 11, White, FontWeight.Bold)
+                                    Label(stringResource(R.string.smart_fast), 9, Quiet)
+                                }
+                                Box(Modifier.size(8.dp).clip(CircleShape).background(Lilac))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -241,24 +483,113 @@ import kotlin.math.roundToInt
         val fields=listOf(R.string.accent to d.accent,R.string.background to d.background,R.string.surface_color to d.card,
             R.string.foreground to d.foreground,R.string.secondary_text to d.secondary)
         fields.forEachIndexed { i,(res,hex) ->
-            Row(Modifier.fillMaxWidth().clickable { edit=i }.padding(horizontal=16.dp,vertical=10.dp),
-                verticalAlignment=Alignment.CenterVertically) {
-                Box(Modifier.size(27.dp).background(hex.rgb(),CircleShape).border(1.dp,White.copy(.2f),CircleShape))
-                Label(stringResource(res),15,modifier=Modifier.weight(1f).padding(horizontal=12.dp))
-                Label(hex.uppercase(),13,Quiet,FontWeight.Medium)
-                Icon(Icons.Rounded.ChevronRight,null,Modifier.padding(start=5.dp).size(19.dp),tint=Quiet)
+            val expanded = edit == i
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable { edit = if (expanded) -1 else i }
+                        .padding(horizontal=16.dp,vertical=10.dp),
+                    verticalAlignment=Alignment.CenterVertically
+                ) {
+                    Box(Modifier.size(27.dp).background(hex.rgb(),CircleShape).border(1.dp,White.copy(.2f),CircleShape))
+                    Label(stringResource(res),15,modifier=Modifier.weight(1f).padding(horizontal=12.dp))
+                    Label(hex.uppercase(),13,if (expanded) Lilac else Quiet,FontWeight.Medium)
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        null, Modifier.padding(start=5.dp).size(19.dp), tint=if (expanded) Lilac else Quiet
+                    )
+                }
+                if (expanded) {
+                    InlineColorEditor(hex) { nextHex ->
+                        val custom = if (i != 0 && d.scheme == "system") d.copy(scheme = "dark") else d
+                        update(
+                            when (i) {
+                                0 -> custom.copy(accent = nextHex)
+                                1 -> custom.copy(background = nextHex)
+                                2 -> custom.copy(card = nextHex)
+                                3 -> custom.copy(foreground = nextHex)
+                                else -> custom.copy(secondary = nextHex)
+                            }
+                        )
+                    }
+                }
             }
         }
-        if (edit in fields.indices) ColorDialog(fields[edit].first,fields[edit].second,{ edit=-1 }) { hex ->
-            val custom = if(edit!=0 && d.scheme=="system") d.copy(scheme="dark") else d
-            update(when(edit) {
-                0 -> custom.copy(accent=hex)
-                1 -> custom.copy(background=hex)
-                2 -> custom.copy(card=hex)
-                3 -> custom.copy(foreground=hex)
-                else -> custom.copy(secondary=hex)
-            })
-            edit=-1
+    }
+}
+
+@Composable private fun InlineColorEditor(initial: String, onChange: (String) -> Unit) {
+    var hex by remember(initial) { mutableStateOf(initial.drop(1).uppercase()) }
+    val color = if (hex.length == 6) ("#$hex").rgb() else initial.rgb()
+    val shades = listOf(
+        "0066FF", "FF5500", "1ED760", "FF365F", "FF85C2", "BE67FF", "7AA2FF", "08CEE0",
+        "F8C955", "FFFFFF", "B3B3B3", "56565C", "292929", "14171F", "0B0D12", "000000"
+    )
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp)
+            .padding(bottom = 12.dp)
+            .frost(14.dp, base = Ink.copy(0.45f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            shades.forEach { swatch ->
+                Box(
+                    Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(("#$swatch").rgb())
+                        .border(if (hex == swatch) 2.dp else 1.dp, if (hex == swatch) White else Edge, CircleShape)
+                        .clickable {
+                            hex = swatch
+                            onChange("#$swatch")
+                        }
+                )
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.width(108.dp).frost(10.dp, base = Ink.copy(.55f)).padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("#", fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = Quiet, fontWeight = FontWeight.Bold)
+                BasicTextField(
+                    hex,
+                    { text ->
+                        val cleaned = text.uppercase().filter { it in "0123456789ABCDEF" }.take(6)
+                        hex = cleaned
+                        if (cleaned.length == 6) onChange("#$cleaned")
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(color = White, fontFamily = FontFamily.Monospace, fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+                    cursorBrush = SolidColor(Lilac),
+                    modifier = Modifier.weight(1f).padding(start = 2.dp)
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                listOf("R", "G", "B").forEachIndexed { chIdx, channel ->
+                    val components = listOf(color.red, color.green, color.blue).map { (it * 255).roundToInt() }.toMutableList()
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.height(26.dp)) {
+                        Text(channel, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Quiet, fontWeight = FontWeight.Bold, modifier = Modifier.width(14.dp))
+                        GlassSlider(
+                            components[chIdx].toFloat(),
+                            { value ->
+                                components[chIdx] = value.roundToInt().coerceIn(0, 255)
+                                val nextHex = components.joinToString("") { it.toString(16).padStart(2, '0') }.uppercase()
+                                hex = nextHex
+                                onChange("#$nextHex")
+                            },
+                            Modifier.weight(1f),
+                            valueRange = 0f..255f
+                        )
+                    }
+                }
+            }
         }
     }
 }

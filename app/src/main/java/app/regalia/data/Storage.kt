@@ -113,6 +113,47 @@ val WAVE_V3_MIGRATION = object : Migration(2, 3) {
     }
 }
 
+@Entity(tableName = "play_events", indices = [Index(value = ["playedAt"])])
+data class PlayEventRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: String,
+    val artist: String,
+    val genre: String,
+    val durationMs: Long,
+    val playedAt: Long
+) {
+    fun toModel(): PlayEvent = PlayEvent(trackId, artist, genre, durationMs, playedAt)
+}
+
+@Entity(tableName = "smart_playlists")
+data class SmartPlaylistRow(
+    @PrimaryKey val id: String,
+    val name: String,
+    val ruleJson: String,
+    val createdAt: Long
+) {
+    fun toModel(): SmartPlaylist = SmartPlaylist(
+        id = id,
+        name = name,
+        rule = runCatching { json.decodeFromString<SmartRule>(ruleJson) }.getOrDefault(SmartRule()),
+        builtIn = false
+    )
+}
+
+val PLAY_EVENTS_V4_MIGRATION = object : Migration(3, 4) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `play_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `trackId` TEXT NOT NULL, `artist` TEXT NOT NULL, `genre` TEXT NOT NULL, `durationMs` INTEGER NOT NULL, `playedAt` INTEGER NOT NULL)"""
+        )
+        db.execSQL(
+            """CREATE INDEX IF NOT EXISTS `index_play_events_playedAt` ON `play_events` (`playedAt`)"""
+        )
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `smart_playlists` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `ruleJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, PRIMARY KEY(`id`))"""
+        )
+    }
+}
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM tracks") fun observe(): Flow<List<Row>>
@@ -141,11 +182,21 @@ interface LibraryDao {
     @Query("DELETE FROM wave_feedback WHERE trackId=:trackId") suspend fun removeFeedback(trackId: String)
     @Query("DELETE FROM wave_feedback WHERE disliked = 1") suspend fun clearDislikes()
     @Query("DELETE FROM wave_feedback") suspend fun clearAllFeedback()
+    @Query("SELECT * FROM play_events ORDER BY playedAt DESC") fun observePlayEvents(): Flow<List<PlayEventRow>>
+    @Query("SELECT * FROM play_events ORDER BY playedAt DESC") suspend fun playEventsSnapshot(): List<PlayEventRow>
+    @Insert suspend fun insertPlayEvent(row: PlayEventRow)
+    @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC") fun observeSmartPlaylists(): Flow<List<SmartPlaylistRow>>
+    @Upsert suspend fun saveSmartPlaylist(row: SmartPlaylistRow)
+    @Query("DELETE FROM smart_playlists WHERE id=:id") suspend fun deleteSmartPlaylist(id: String)
 }
 
 @Database(
-    entities = [Row::class, MixRow::class, Address::class, QueryRow::class, TrackFeaturesRow::class, WaveFeedbackRow::class],
-    version = 3
+    entities = [
+        Row::class, MixRow::class, Address::class, QueryRow::class,
+        TrackFeaturesRow::class, WaveFeedbackRow::class,
+        PlayEventRow::class, SmartPlaylistRow::class
+    ],
+    version = 4
 )
 abstract class MusicDb : RoomDatabase() { abstract fun dao(): LibraryDao }
 
@@ -168,6 +219,12 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
         .map { rows -> rows.associate { it.id to it.toModel() } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
     val waveFeedback: Flow<List<WaveFeedback>> = dao.observeFeedback()
+        .map { rows -> rows.map { it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val playEvents: Flow<List<PlayEvent>> = dao.observePlayEvents()
+        .map { rows -> rows.map { it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val customSmartPlaylists: Flow<List<SmartPlaylist>> = dao.observeSmartPlaylists()
         .map { rows -> rows.map { it.toModel() } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
 
@@ -242,8 +299,36 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     suspend fun clearDislikes() = db.withTransaction { dao.clearDislikes() }
     suspend fun resetWaveTaste() = db.withTransaction { dao.clearAllFeedback() }
     suspend fun played(track: Track) = db.withTransaction {
+        val now = System.currentTimeMillis()
         val item = row(track)
-        dao.save(item.copy(plays = item.plays + 1, lastPlay = System.currentTimeMillis()))
+        dao.save(item.copy(plays = item.plays + 1, lastPlay = now))
+        val genre = dao.feature(track.id)?.genre?.ifBlank { track.genre } ?: track.genre
+        val durationMs = track.duration.takeIf { it > 0L } ?: 180_000L
+        dao.insertPlayEvent(
+            PlayEventRow(
+                trackId = track.id,
+                artist = track.artist,
+                genre = genre,
+                durationMs = durationMs,
+                playedAt = now
+            )
+        )
+    }
+    suspend fun saveSmartPlaylist(name: String, rule: SmartRule, id: String? = null): String = db.withTransaction {
+        require(name.isNotBlank())
+        val finalId = id?.takeIf { it.isNotBlank() } ?: "custom:${UUID.randomUUID()}"
+        dao.saveSmartPlaylist(
+            SmartPlaylistRow(
+                id = finalId,
+                name = name.trim(),
+                ruleJson = json.encodeToString(rule),
+                createdAt = System.currentTimeMillis()
+            )
+        )
+        finalId
+    }
+    suspend fun deleteSmartPlaylist(id: String) = db.withTransaction {
+        dao.deleteSmartPlaylist(id)
     }
     suspend fun remember(track: Track) = db.withTransaction { dao.save(row(track)) }
     suspend fun downloaded(id: String, done: Boolean) = db.withTransaction {

@@ -88,6 +88,16 @@ class MusicViewModel @Inject constructor(
     val trackFeatures = store.features.state(emptyMap())
     val analyzingLikes = analyzer.analyzing
     val waveFeedback = store.waveFeedback.state(emptyList())
+    val playEvents = store.playEvents.state(emptyList())
+    val customSmartPlaylists = store.customSmartPlaylists.state(emptyList())
+    val allSmartPlaylists = customSmartPlaylists.map { custom ->
+        builtInSmartPlaylists() + custom
+    }.state(builtInSmartPlaylists())
+    private val artistMixTracks = MutableStateFlow<List<Track>>(emptyList())
+    private val discoveryMixTracks = MutableStateFlow<List<Track>>(emptyList())
+    val discoveryRadar = MutableStateFlow<List<Track>>(emptyList())
+    val radarLoading = MutableStateFlow(false)
+    private var radarJob: Job? = null
     val dislikedTracks = waveFeedback.map { list ->
         list.filter { it.disliked }.mapNotNull { it.track }
     }.state(emptyList())
@@ -163,6 +173,135 @@ class MusicViewModel @Inject constructor(
                 .distinctBy(::canonicalTrackKey)
         }
     }.state(emptyList())
+    val personalMixes: StateFlow<List<PersonalMix>> = combine(
+        daily,
+        discoveryMixTracks,
+        artistMixTracks,
+        similar,
+        library,
+        waveFeedback
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val dailyList = values[0] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val discExtra = values[1] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val artistExtra = values[2] as List<Track>
+        @Suppress("UNCHECKED_CAST")
+        val simList = values[3] as List<Track>
+        val lib = values[4] as Library
+        @Suppress("UNCHECKED_CAST")
+        val fb = values[5] as List<WaveFeedback>
+        val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
+        val knownIds = lib.likes.mapTo(mutableSetOf()) { it.id } + lib.recent.map { it.id } + dislikedIds
+
+        val discoveryTracks = (discExtra + simList)
+            .filter { it.id !in knownIds }
+            .distinctBy(::canonicalTrackKey)
+            .ifEmpty { simList.filterNot { it.id in dislikedIds } }
+            .take(30)
+
+        val topArtistKeys = buildFavoriteArtistsPool(lib, dislikedIds).mapTo(mutableSetOf(), ::mainArtist)
+        val likedByTop = lib.likes.filter { mainArtist(it.artist) in topArtistKeys && it.id !in dislikedIds }
+        val artistsTracks = mutableListOf<Track>()
+        val maxA = maxOf(likedByTop.size, artistExtra.size)
+        for (i in 0 until maxA) {
+            likedByTop.getOrNull(i)?.let { artistsTracks += it }
+            artistExtra.getOrNull(i)?.takeIf { it.id !in dislikedIds }?.let { artistsTracks += it }
+        }
+        val finalArtists = artistsTracks.distinctBy(::canonicalTrackKey).take(30)
+
+        val replayTracks = (buildReplayMix(lib, dislikedIds) + simList.filterNot { it.id in dislikedIds })
+            .distinctBy(::canonicalTrackKey)
+            .take(30)
+
+        listOf(
+            PersonalMix("mix_daily", R.string.daily, R.string.mix_daily_sub, R.string.badge_personal, dailyList),
+            PersonalMix("mix_discovery", R.string.mix_discovery, R.string.mix_discovery_sub, R.string.badge_fresh, discoveryTracks),
+            PersonalMix("mix_artists", R.string.mix_artists, R.string.mix_artists_sub, R.string.badge_artists, finalArtists),
+            PersonalMix("mix_replay", R.string.mix_replay, R.string.mix_replay_sub, R.string.badge_replay, replayTracks)
+        )
+    }.state(
+        listOf(
+            PersonalMix("mix_daily", R.string.daily, R.string.mix_daily_sub, R.string.badge_personal),
+            PersonalMix("mix_discovery", R.string.mix_discovery, R.string.mix_discovery_sub, R.string.badge_fresh),
+            PersonalMix("mix_artists", R.string.mix_artists, R.string.mix_artists_sub, R.string.badge_artists),
+            PersonalMix("mix_replay", R.string.mix_replay, R.string.mix_replay_sub, R.string.badge_replay)
+        )
+    )
+
+    fun evaluateSmart(rule: SmartRule): List<Track> = evaluateSmartPlaylist(
+        rule = rule,
+        lib = library.value,
+        localTracks = localTracks.value,
+        events = playEvents.value,
+        features = trackFeatures.value
+    )
+
+    fun saveSmartPlaylist(name: String, rule: SmartRule, id: String? = null) {
+        scope.launch {
+            store.saveSmartPlaylist(name, rule, id)
+            notify(R.string.saved)
+        }
+    }
+
+    fun deleteSmartPlaylist(id: String) {
+        scope.launch { store.deleteSmartPlaylist(id) }
+    }
+
+    fun refreshRadar(force: Boolean = false) {
+        if (radarJob?.isActive == true && !force) return
+        radarJob?.cancel()
+        radarJob = scope.launch {
+            val lib = library.value
+            val fb = waveFeedback.value
+            val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
+            val knownIds = lib.likes.mapTo(mutableSetOf()) { it.id } + lib.recent.map { it.id } + dislikedIds
+            if (!audio.online()) {
+                val offlinePool = (lib.playableDownloads(fb) + localTracks.value).distinctBy(Track::id)
+                discoveryRadar.value = offlinePool.take(20)
+                radarLoading.value = false
+                return@launch
+            }
+            val topArtists = buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 4)
+            if (topArtists.isEmpty() && lib.likes.isEmpty()) {
+                discoveryRadar.value = similar.value.filterNot { it.id in dislikedIds }.take(20)
+                radarLoading.value = false
+                return@launch
+            }
+            radarLoading.value = true
+            try {
+                val (artistTracks, freshExplore) = supervisorScope {
+                    val artistDeferred = topArtists.mapIndexed { idx, name ->
+                        async {
+                            dailySeedSemaphore.withPermit {
+                                runCatching { catalog.artistTopTracks(name, idx % 2 == 1) }.getOrDefault(emptyList()).take(6)
+                            }
+                        }
+                    }
+                    val profile = currentWaveProfile(lib, fb, trackFeatures.value)
+                    val topGenres = profile.genreAffinity.entries.sortedByDescending { it.value }.take(2).mapTo(mutableSetOf()) { it.key }
+                    val exploreDeferred = async {
+                        runCatching { catalog.explorationTracks(topGenres, mood = null) }.getOrDefault(emptyList()).take(12)
+                    }
+                    artistDeferred.awaitAll().flatten() to exploreDeferred.await()
+                }
+                ensureActive()
+                val cleanArtist = artistTracks.filterNot { it.id in dislikedIds }.distinctBy(::canonicalTrackKey)
+                artistMixTracks.value = cleanArtist.take(24)
+                val cleanExplore = freshExplore.filterNot { it.id in knownIds }.distinctBy(::canonicalTrackKey)
+                discoveryMixTracks.value = cleanExplore.take(20)
+                val combinedRadar = (cleanExplore + cleanArtist.filter { it.id !in knownIds } + similar.value.filter { it.id !in knownIds })
+                    .distinctBy(::canonicalTrackKey)
+                    .take(24)
+                discoveryRadar.value = combinedRadar.ifEmpty {
+                    (cleanArtist + similar.value.filterNot { it.id in dislikedIds }).distinctBy(::canonicalTrackKey).take(20)
+                }
+            } finally {
+                radarLoading.value = false
+            }
+        }
+    }
     private var searchJob: Job? = null
     private var youtubeWarmupJob: Job? = null
     private var searchSubmit = CompletableDeferred<Unit>()
@@ -193,6 +332,14 @@ class MusicViewModel @Inject constructor(
         controller.addListener({ runCatching { controller.get() }.onFailure { notify(R.string.service_error) } },
             ContextCompat.getMainExecutor(context))
         if (localAudio.hasPermission) refreshLocalAudio()
+        scope.launch {
+            combine(
+                library.map { it.likes.take(5).map(Track::id) }.distinctUntilChanged(),
+                audio.connected
+            ) { _, online -> online }.collect {
+                refreshRadar(force = false)
+            }
+        }
         scope.launch { player.alerts.collect { notify(it) } }
         scope.launch {
             player.skippedWaveTracks.collect { skipped ->

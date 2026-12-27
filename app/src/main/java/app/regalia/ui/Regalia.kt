@@ -57,6 +57,7 @@ internal sealed interface Overlay {
     data object SpotifyLogin : Overlay
     data object WaveDislikes : Overlay
     data class SpotifyManualMatch(val entry: UnmatchedTrack) : Overlay
+    data object SmartRuleEditor : Overlay
 }
 
 internal class Actions(val go: (String) -> Unit, val back: () -> Unit, val expand: (Boolean) -> Unit,
@@ -264,6 +265,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                             composable("wave") { MyWaveScreen() }
                             composable("appearance") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { AppearanceScreen() } }
                             composable("settings") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { SettingsScreen() } }
+                            composable("stats") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { StatsScreen() } }
                             composable("spotify_import") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { SpotifyImportScreen() } }
                             composable("remote") { Box(Modifier.fillMaxSize().background(pushBg)) { Detail("remote") } }
                             composable("mood/{id}") { Box(Modifier.fillMaxSize().background(pushBg)) { MoodDetail(it.arguments?.getString("id").orEmpty()) } }

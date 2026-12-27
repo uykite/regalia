@@ -46,7 +46,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.regalia.R
 import app.regalia.data.Library
+import app.regalia.domain.PersonalMix
 import app.regalia.domain.Track
+import app.regalia.domain.TrackMood
 import app.regalia.domain.clock
 import app.regalia.domain.waveform
 import app.regalia.playback.Now
@@ -59,6 +61,9 @@ import app.regalia.playback.Now
     val feed by model.feed.collectAsStateWithLifecycle()
     val similar by model.similar.collectAsStateWithLifecycle()
     val daily by model.daily.collectAsStateWithLifecycle()
+    val personalMixes by model.personalMixes.collectAsStateWithLifecycle()
+    val radar by model.discoveryRadar.collectAsStateWithLifecycle()
+    val radarLoading by model.radarLoading.collectAsStateWithLifecycle()
     val now by model.player.now.collectAsStateWithLifecycle()
     val waveRunning by model.waveActive.collectAsStateWithLifecycle()
     val bottom = LocalBottom.current
@@ -167,7 +172,7 @@ import app.regalia.playback.Now
             ) { currentTab ->
                 val chart = feed.items
                 val visible = style.home.filter {
-                    style.visible("home", it) && when (currentTab) {
+                    it != "popular" && style.visible("home", it) && when (currentTab) {
                         2 -> it in listOf("shortcuts", "daily", "likes")
                         1 -> it != "shortcuts"
                         else -> true
@@ -177,7 +182,6 @@ import app.regalia.playback.Now
                     when (id) {
                         "recent" -> lib.recent.isNotEmpty()
                         "similar" -> similar.isNotEmpty()
-                        "popular" -> chart.isNotEmpty()
                         "frequent" -> lib.frequent.isNotEmpty()
                         "likes" -> lib.likes.isNotEmpty()
                         else -> true
@@ -209,13 +213,10 @@ import app.regalia.playback.Now
                                 BentoShelf(R.string.recent, lib.recent.take(10), "history", idx, isFirst)
                             }
                             "daily" -> item(id) {
-                                BentoMoodsGrid(idx, isFirst)
+                                BentoPersonalMixesGrid(personalMixes, idx, isFirst)
                             }
                             "similar" -> item(id) {
                                 BentoShelf(R.string.similar, similar, "similar", idx, isFirst)
-                            }
-                            "popular" -> item(id) {
-                                BentoShelf(R.string.popular_now, chart.distinctBy { it.artist }.take(12), "chart", idx, isFirst)
                             }
                             "frequent" -> item(id) {
                                 BentoShelf(R.string.frequent, lib.frequent.take(10), "frequent", idx, isFirst)
@@ -223,8 +224,8 @@ import app.regalia.playback.Now
                             "likes" -> item(id) {
                                 BentoShelf(R.string.likes, lib.likes.take(10), "likes", idx, isFirst)
                             }
-                            "chart" -> item("bento-chart") {
-                                BentoChartSection(chart, feed.loading, feed.issue, feed.genre, idx, isFirst)
+                            "chart" -> item("bento-radar") {
+                                BentoDiscoveryRadarSection(radar, radarLoading, idx, isFirst)
                             }
                         }
                     }
@@ -618,10 +619,13 @@ private data class BentoCompactTile(
     }
 }
 
-@Composable private fun BentoMoodsGrid(sectionIdx: Int, isFirst: Boolean) {
+@Composable private fun BentoPersonalMixesGrid(mixes: List<PersonalMix>, sectionIdx: Int, isFirst: Boolean) {
     val nav = actions
     val tactile = look.isTactileBento
-    val info = listOf(R.string.mix_synth, R.string.mix_electro, R.string.mix_hip, R.string.mix_ambient)
+    val m0 = mixes.getOrNull(0) ?: return
+    val m1 = mixes.getOrNull(1) ?: return
+    val m2 = mixes.getOrNull(2) ?: return
+    val m3 = mixes.getOrNull(3) ?: return
     Column(Modifier.fillMaxWidth()) {
         if (tactile) {
             BentoSectionHeader(stringResource(R.string.made_for), sectionIdx, isFirst)
@@ -638,43 +642,61 @@ private data class BentoCompactTile(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                BentoMoodCard(moods[0], info[0], Modifier.weight(1.35f).height(160.dp)) { nav.go("mood/${moods[0].id}") }
-                BentoMoodCard(moods[1], info[1], Modifier.weight(1f).height(160.dp)) { nav.go("mood/${moods[1].id}") }
+                BentoPersonalMixCard(m0, Color(0xFF1D4ED8), Modifier.weight(1.35f).height(160.dp)) { nav.go("list/${m0.id}") }
+                BentoPersonalMixCard(m1, Color(0xFF7C3AED), Modifier.weight(1f).height(160.dp)) { nav.go("list/${m1.id}") }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                BentoMoodCard(moods[2], info[2], Modifier.weight(1f).height(160.dp)) { nav.go("mood/${moods[2].id}") }
-                BentoMoodCard(moods[3], info[3], Modifier.weight(1.35f).height(160.dp)) { nav.go("mood/${moods[3].id}") }
+                BentoPersonalMixCard(m2, Color(0xFF0F766E), Modifier.weight(1f).height(160.dp)) { nav.go("list/${m2.id}") }
+                BentoPersonalMixCard(m3, Color(0xFFBE185D), Modifier.weight(1.35f).height(160.dp)) { nav.go("list/${m3.id}") }
             }
         }
     }
 }
 
-@Composable private fun BentoMoodCard(mood: Mood, subRes: Int, modifier: Modifier, onClick: () -> Unit) {
+@Composable private fun BentoPersonalMixCard(
+    mix: PersonalMix,
+    fallbackTint: Color,
+    modifier: Modifier,
+    onClick: () -> Unit
+) {
+    val lead = mix.tracks.firstOrNull()
+    val artistsPreview = remember(mix.tracks) {
+        mix.tracks.map { it.artist.trim() }.filter { it.isNotBlank() }.distinct().take(2).joinToString(", ")
+    }
     Box(
         modifier
             .bentoSurface(cardRadius, fill = Panel)
+            .background(Brush.linearGradient(listOf(fallbackTint.copy(0.65f), fallbackTint.copy(0.22f))))
             .pressClick(0.96f, onClick)
     ) {
-        MixArtwork(mixLead(mood.id), Modifier.matchParentSize(), 0.dp)
+        if (lead != null) {
+            MixArtwork(lead, Modifier.matchParentSize(), 0.dp)
+        }
         Box(
             Modifier
                 .matchParentSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to Color.Black.copy(alpha = 0.20f),
+                        0f to Color.Black.copy(alpha = 0.22f),
                         0.40f to Color.Transparent,
-                        1f to Color.Black.copy(alpha = 0.80f)
+                        1f to Color.Black.copy(alpha = 0.84f)
                     )
                 )
         )
         BentoBadge(
-            text = stringResource(mood.genre),
+            text = stringResource(mix.badgeRes),
             onImage = true,
             modifier = Modifier.align(Alignment.TopStart).padding(12.dp)
         )
         Column(Modifier.align(Alignment.BottomStart).padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            BentoHeading(stringResource(mood.title), 16, FontWeight.Bold, lines = 1, color = Color.White)
-            Label(stringResource(subRes), 11, Color.White.copy(alpha = 0.82f), FontWeight.Medium, lines = 1)
+            BentoHeading(stringResource(mix.titleRes), 16, FontWeight.Bold, lines = 1, color = Color.White)
+            Label(
+                artistsPreview.ifBlank { stringResource(mix.subtitleRes) },
+                11,
+                Color.White.copy(alpha = 0.82f),
+                FontWeight.Medium,
+                lines = 1
+            )
         }
     }
 }
@@ -741,25 +763,37 @@ private data class BentoCompactTile(
     }
 }
 
-@Composable private fun BentoChartSection(
-    chart: List<Track>,
+@Composable private fun BentoDiscoveryRadarSection(
+    tracks: List<Track>,
     loading: Boolean,
-    issue: Int?,
-    genre: String,
     sectionIdx: Int,
     isFirst: Boolean
 ) {
     val model = vm
+    val nav = actions
     val tactile = look.isTactileBento
+    val features by model.trackFeatures.collectAsStateWithLifecycle()
+    var selectedMood by rememberSaveable { mutableStateOf("") }
+    val moodFilter = selectedMood.takeIf { it.isNotEmpty() }?.let(TrackMood::fromId)
+    val filtered = remember(tracks, features, moodFilter) {
+        if (moodFilter == null) tracks
+        else tracks.filter { song ->
+            val feat = features[song.id] ?: model.quickTrackFeatures(song)
+            moodFilter in feat.moodSet()
+        }.ifEmpty { tracks }
+    }
     Column(Modifier.fillMaxWidth()) {
         if (tactile) {
-            BentoSectionHeader(stringResource(R.string.top_now), sectionIdx, isFirst)
+            BentoSectionHeader(stringResource(R.string.discovery_radar), sectionIdx, isFirst) { nav.go("list/radar") }
         } else {
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                BentoHeading(stringResource(R.string.top_now), 20, FontWeight.ExtraBold, lines = 1)
+                BentoHeading(stringResource(R.string.discovery_radar), 20, FontWeight.ExtraBold, lines = 1, modifier = Modifier.weight(1f))
+                BentoIconButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 34.dp, shape = 10.dp) {
+                    model.refreshRadar(force = true)
+                }
             }
         }
         Row(
@@ -771,29 +805,32 @@ private data class BentoCompactTile(
                 .padding(bottom = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            genres.forEach { (key, titleRes) ->
-                BentoChip(stringResource(titleRes), selected = key == genre, onClick = {
-                    if (genre != key) model.charts(key)
+            BentoChip(stringResource(R.string.wave_mood_any), selected = selectedMood.isEmpty(), onClick = {
+                selectedMood = ""
+            })
+            listOf(TrackMood.ENERGETIC, TrackMood.NIGHT, TrackMood.CALM, TrackMood.AGGRESSIVE).forEach { mood ->
+                BentoChip(stringResource(moodLabelRes(mood)), selected = selectedMood == mood.id, onClick = {
+                    selectedMood = if (selectedMood == mood.id) "" else mood.id
                 })
             }
         }
         when {
-            loading -> Column(Modifier.padding(horizontal = 16.dp).bentoSurface(cardRadius)) {
+            loading && filtered.isEmpty() -> Column(Modifier.padding(horizontal = 16.dp).bentoSurface(cardRadius)) {
                 repeat(4) { idx ->
                     BentoSkeletonRow()
                     if (idx < 3) HorizontalDivider(Modifier.padding(horizontal = 14.dp), thickness = 1.dp, color = bentoHairline())
                 }
             }
-            issue != null && chart.isEmpty() -> BentoEmptyState(
-                icon = Icons.Rounded.CloudOff,
-                title = issue,
-                actionLabel = R.string.retry,
-                onAction = { model.charts(genre) }
+            filtered.isEmpty() -> BentoEmptyState(
+                icon = Icons.Rounded.AutoAwesome,
+                title = R.string.radar_empty,
+                actionLabel = R.string.start_wave,
+                onAction = { model.startMyWave(); nav.go("wave") }
             )
             else -> Column(Modifier.padding(horizontal = 16.dp).bentoSurface(cardRadius)) {
-                chart.forEachIndexed { i, song ->
-                    TrackRow(song, rank = i + 1) { model.player.play(chart, i) }
-                    if (i < chart.lastIndex) {
+                filtered.take(15).forEachIndexed { i, song ->
+                    TrackRow(song, rank = i + 1, quickLike = true) { model.player.play(filtered, i) }
+                    if (i < minOf(filtered.lastIndex, 14)) {
                         HorizontalDivider(
                             Modifier.padding(start = 52.dp, end = 14.dp),
                             thickness = 1.dp,

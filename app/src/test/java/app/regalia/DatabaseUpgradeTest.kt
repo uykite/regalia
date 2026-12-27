@@ -37,7 +37,7 @@ class DatabaseUpgradeTest {
             db.version=1
         }
         val fresh=Room.databaseBuilder(context,MusicDb::class.java,name)
-            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION).build()
         try {
             val dao=fresh.dao()
             val row=dao.row("sc:1")!!
@@ -52,6 +52,10 @@ class DatabaseUpgradeTest {
             assertEquals("Ambient",dao.feature("sc:1")!!.toModel().genre)
             dao.saveFeedback(WaveFeedbackRow("sc:1","singer",2,false,200L,row.content))
             assertEquals(1,dao.feedbackSnapshot().size)
+            dao.insertPlayEvent(PlayEventRow(trackId="sc:1",artist="Singer",genre="Ambient",durationMs=180_000L,playedAt=300L))
+            assertEquals(1,dao.playEventsSnapshot().size)
+            dao.saveSmartPlaylist(SmartPlaylistRow("custom:1","Night","{\"mood\":\"night\"}",400L))
+            assertEquals(1,dao.observeSmartPlaylists().first().size)
         } finally { fresh.close() }
     }
 }

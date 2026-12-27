@@ -38,14 +38,14 @@ import kotlin.math.abs
 @Composable internal fun DiscoverCatalog() {
     val style=look
     val feed by vm.feed.collectAsStateWithLifecycle()
+    val lib by vm.library.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth()) {
-        style.browse.filter { style.visible("browse",it) }.forEach { section ->
+        style.browse.filter { it != "popular" && style.visible("browse",it) }.forEach { section ->
             key(section) {
                 when(section) {
                     "featured" -> FeaturedMixes()
                     "genres" -> GenreCatalog()
-                    "artists" -> ArtistRail(feed.items)
-                    "popular" -> if(feed.items.isNotEmpty()) Shelf(R.string.popular_now,feed.items.take(12),"chart")
+                    "artists" -> ArtistRail(buildPersonalArtistRail(lib, feed.items))
                 }
             }
         }
@@ -53,17 +53,16 @@ import kotlin.math.abs
 }
 
 @Composable private fun ArtistRail(tracks: List<Track>) {
-    val model=vm
-    val artists=remember(tracks) { tracks.filter { it.artist.isNotBlank() }.distinctBy { it.artist }.take(12) }
-    if(artists.isEmpty()) return
-    Section(stringResource(R.string.top_artists))
+    val nav=actions
+    if(tracks.isEmpty()) return
+    Section(stringResource(R.string.your_artists))
     LazyRow(
         modifier = if (look.mode == "bento") Modifier.fillMaxWidth().edgeFade(16.dp) else Modifier.fillMaxWidth(),
         contentPadding=PaddingValues(horizontal=16.dp),
         horizontalArrangement=Arrangement.spacedBy(9.dp)
     ) {
-        items(artists) { song ->
-            Row(Modifier.frost(25.dp).clickable { model.find(song.artist,kind=Kind.ARTIST,submit=true) }
+        items(tracks, key = { "your-artist-${it.id}" }) { song ->
+            Row(Modifier.frost(25.dp).clickable { nav.openArtist(song, null) }
                 .padding(start=4.dp,end=13.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
                 Cover(song,Modifier.size(35.dp),18.dp)
                 Label(song.artist,13,modifier=Modifier.widthIn(max=140.dp).padding(start=8.dp))
@@ -73,7 +72,9 @@ import kotlin.math.abs
 }
 
 @Composable private fun FeaturedMixes() {
-    val pager=rememberPagerState(pageCount={ moods.size+1 })
+    val model=vm
+    val mixes by model.personalMixes.collectAsStateWithLifecycle()
+    val pager=rememberPagerState(pageCount={ mixes.size.coerceAtLeast(1) })
     val moving=look.motion
     val intensity=look.lightStrength()
     val accent=Lilac
@@ -85,32 +86,29 @@ import kotlin.math.abs
         val shape=RoundedCornerShape(radius)
         HorizontalPager(pager,modifier=Modifier.fillMaxWidth().testTag("featured-mixes"),
             pageSize=PageSize.Fixed(pageWidth),pageSpacing=12.dp,contentPadding=PaddingValues(horizontal=16.dp)) { index ->
-            val mood=moods.getOrNull(index-1)
-            val model=vm
+            val mix = mixes.getOrNull(index) ?: return@HorizontalPager
             val nav=actions
-            val daily by model.daily.collectAsStateWithLifecycle()
             val pending by model.dailyPending.collectAsStateWithLifecycle()
             val now by model.player.now.collectAsStateWithLifecycle()
-            val songs=if(mood==null) daily else mixFeed(mood.id).items
+            val songs = mix.tracks
             val first=songs.firstOrNull()
             val current=first!=null && now.queue.firstOrNull()?.id==first.id && now.queue.take(songs.size)==songs
             val playing=current && now.playing
-            val title=stringResource(mood?.title ?: R.string.daily)
+            val title=stringResource(mix.titleRes)
             val colors=deckColors(first)
             val hue=if(intensity>0) colors.edge else Panel
             val second=if(intensity>0) colors.opposite else Panel
             val focus=LocalFocusManager.current
             val open: () -> Unit = {
                 focus.clearFocus()
-                if(mood!=null) nav.go("mood/"+mood.id)
-                else if(songs.isNotEmpty()) nav.go("list/daily") else model.playDaily()
+                nav.go("list/${mix.id}")
             }
             val play: () -> Unit = {
                 focus.clearFocus()
                 when {
                     current -> model.player.toggle()
                     songs.isNotEmpty() -> model.player.play(songs)
-                    mood==null -> model.playDaily()
+                    index==0 -> model.playDaily()
                     else -> open()
                 }
             }
@@ -133,7 +131,7 @@ import kotlin.math.abs
                         )
                     )
                     BentoBadge(
-                        text = stringResource(if (mood == null) R.string.made_for else mood.genre),
+                        text = stringResource(mix.badgeRes),
                         accent = playing,
                         dot = playing,
                         onImage = true,
@@ -145,14 +143,14 @@ import kotlin.math.abs
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(Modifier.weight(1f)) {
-                            BentoHeading(title, if (mood == null) 24 else 20, FontWeight.ExtraBold, lines = 1, color = Color.White)
-                            if (first != null) Label(first.artist, 12, Color.White.copy(alpha = 0.82f), FontWeight.Medium, lines = 1)
+                            BentoHeading(title, if (index == 0) 24 else 20, FontWeight.ExtraBold, lines = 1, color = Color.White)
+                            Label(first?.artist ?: stringResource(mix.subtitleRes), 12, Color.White.copy(alpha = 0.82f), FontWeight.Medium, lines = 1)
                         }
                         Box(
                             Modifier.size(40.dp).clip(CircleShape).background(accent).pressClick(0.88f, play),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (pending && mood == null) CircularProgressIndicator(Modifier.size(18.dp), color = AccentDark, strokeWidth = 2.dp)
+                            if (pending && index == 0) CircularProgressIndicator(Modifier.size(18.dp), color = AccentDark, strokeWidth = 2.dp)
                             else Icon(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, Modifier.size(22.dp), tint = AccentDark)
                         }
                     }
@@ -211,13 +209,13 @@ import kotlin.math.abs
                     verticalArrangement=Arrangement.Center) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Icon(Icons.Rounded.GraphicEq,null,Modifier.size(16.dp),tint=lerp(accent,Color.White,.22f))
-                        Text(stringResource(if(mood==null) R.string.made_for else mood.genre).uppercase(),
+                        Text(stringResource(mix.badgeRes).uppercase(),
                             Modifier.padding(start=5.dp),fontFamily=uiFont,fontSize=10.sp,fontWeight=FontWeight.Bold,
                             letterSpacing=1.3.sp,lineHeight=14.sp,maxLines=1,color=Color.White.copy(.86f))
                     }
-                    Label(title,if(compact) 22 else if(mood==null) 30 else 24,Color.White,FontWeight.ExtraBold,
+                    Label(title,if(compact) 22 else if(index==0) 30 else 24,Color.White,FontWeight.ExtraBold,
                         modifier=Modifier.padding(top=2.dp).basicMarquee())
-                    if(first!=null && !compact) Label(first.artist,13,Color.White.copy(.73f),FontWeight.Medium)
+                    if(!compact) Label(first?.artist ?: stringResource(mix.subtitleRes),13,Color.White.copy(.73f),FontWeight.Medium)
                     Spacer(Modifier.height(if(compact) 10.dp else 13.dp))
                     val label=stringResource(if(playing) R.string.pause else R.string.listen)
                     Row(Modifier.heightIn(min=36.dp).clip(CircleShape)
@@ -225,7 +223,7 @@ import kotlin.math.abs
                         .border(1.dp,Color.White.copy(.55f),CircleShape)
                         .clickable(onClick=play,role=Role.Button).padding(start=11.dp,end=15.dp,top=6.dp,bottom=6.dp),
                         verticalAlignment=Alignment.CenterVertically) {
-                        if(pending && mood==null) CircularProgressIndicator(Modifier.size(18.dp),color=Color.Black,strokeWidth=2.dp)
+                        if(pending && index==0) CircularProgressIndicator(Modifier.size(18.dp),color=Color.Black,strokeWidth=2.dp)
                         else Icon(if(playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,null,Modifier.size(20.dp),tint=Color(0xFF0E0E12))
                         Label(label,13,Color(0xFF0E0E12),FontWeight.Bold,modifier=Modifier.padding(start=4.dp))
                     }

@@ -12,6 +12,7 @@ import app.regalia.data.AndroidYoutubeWebResolver
 import app.regalia.data.MusicDb
 import app.regalia.data.PrefsSpotifyAuth
 import app.regalia.data.PrefsYoutubeAuth
+import app.regalia.data.PLAY_EVENTS_V4_MIGRATION
 import app.regalia.data.STREAM_IDENTITY_MIGRATION
 import app.regalia.data.WAVE_V3_MIGRATION
 import app.regalia.data.SpotifyAuth
@@ -39,7 +40,7 @@ class RegaliaApp : Application()
 object AppModule {
     @Provides @Singleton fun database(@ApplicationContext context: Context): MusicDb =
         Room.databaseBuilder(context,MusicDb::class.java,"regalia.db")
-            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION).build()
 
     @Provides @Singleton fun excerptDecoder(): ExcerptDecoder = AndroidExcerptDecoder
 

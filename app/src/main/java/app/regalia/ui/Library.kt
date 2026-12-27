@@ -43,6 +43,9 @@ import app.regalia.domain.*
     val model = vm
     val lib by model.library.collectAsStateWithLifecycle()
     val localTracks by model.localTracks.collectAsStateWithLifecycle()
+    val smartPlaylists by model.allSmartPlaylists.collectAsStateWithLifecycle()
+    val playEvents by model.playEvents.collectAsStateWithLifecycle()
+    val features by model.trackFeatures.collectAsStateWithLifecycle()
     val importing by model.importing.collectAsStateWithLifecycle()
     val spotifyState by model.spotifyState.collectAsStateWithLifecycle()
     val style = look
@@ -119,6 +122,54 @@ import app.regalia.domain.*
         }
         groups.forEach { group ->
             if (group.first() == "playlists") {
+                item("smart-playlists-block") {
+                    Column(Modifier.fillMaxWidth().padding(top = 18.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (style.mode == "bento") BentoHeading(stringResource(R.string.smart_playlists), 19, FontWeight.ExtraBold, lines = 1, modifier = Modifier.weight(1f))
+                            else Label(stringResource(R.string.smart_playlists), 18, White, FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                            Pill(stringResource(R.string.smart_new_rule), false, Icons.Rounded.Add) {
+                                nav.overlay(Overlay.SmartRuleEditor)
+                            }
+                        }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            items(smartPlaylists, key = { it.id }) { sp ->
+                                val matches = remember(sp, lib, localTracks, playEvents, features) {
+                                    evaluateSmartPlaylist(sp.rule, lib, localTracks, playEvents, features)
+                                }
+                                val title = if (sp.builtIn && sp.nameRes != 0) stringResource(sp.nameRes) else sp.name
+                                Column(
+                                    Modifier.width(148.dp)
+                                        .frost(16.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
+                                        .clickable { nav.go("list/smart:${sp.id}") }
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp), tint = Lilac)
+                                        Text(
+                                            matches.size.toString(),
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Quiet
+                                        )
+                                    }
+                                    Label(title, 14, White, FontWeight.Bold, lines = 1)
+                                }
+                            }
+                        }
+                    }
+                }
                 item("playlists-header") {
                     Row(
                         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 10.dp),
@@ -377,33 +428,57 @@ import app.regalia.domain.*
                 }
             }
         }
-        item("on-device-card") {
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 10.dp)
-                    .frost(16.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
-                    .pressClick(0.98f) { nav.go("list/local") }
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
+        item("stats-and-device") {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Box(
-                    Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
-                        .background(Lilac.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                Row(
+                    Modifier.fillMaxWidth()
+                        .frost(16.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
+                        .border(1.dp, Lilac.copy(0.28f), RoundedCornerShape(16.dp))
+                        .pressClick(0.98f) { nav.go("stats") }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.FolderOpen, null, Modifier.size(20.dp), tint = Lilac)
+                    Box(
+                        Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                            .background(Lilac.copy(alpha = 0.20f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.BarChart, null, Modifier.size(20.dp), tint = Lilac)
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Label(stringResource(R.string.stats_title), 15, White, FontWeight.Bold)
+                        Label(stringResource(R.string.stats_wrapped_sub), 12, Quiet, modifier = Modifier.padding(top = 1.dp))
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
                 }
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Label(stringResource(R.string.local_music), 15, White, FontWeight.SemiBold)
-                    Label(
-                        stringResource(R.string.count, localTracks.size),
-                        12,
-                        Quiet,
-                        modifier = Modifier.padding(top = 1.dp)
-                    )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .frost(16.dp, base = if (style.mode == "bento") Panel else lerp(Ink, Panel, .55f))
+                        .pressClick(0.98f) { nav.go("list/local") }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.size(38.dp).clip(RoundedCornerShape(11.dp))
+                            .background(Lilac.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.FolderOpen, null, Modifier.size(20.dp), tint = Lilac)
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Label(stringResource(R.string.local_music), 15, White, FontWeight.SemiBold)
+                        Label(
+                            stringResource(R.string.count, localTracks.size),
+                            12,
+                            Quiet,
+                            modifier = Modifier.padding(top = 1.dp)
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
                 }
-                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, Modifier.size(19.dp), tint = Quiet)
             }
         }
     }
@@ -431,6 +506,10 @@ private enum class LikesSort(val labelRes: Int) {
     val progress by model.audio.progress.collectAsStateWithLifecycle()
     val localTracks by model.localTracks.collectAsStateWithLifecycle()
     val localScanning by model.localScanning.collectAsStateWithLifecycle()
+    val personalMixes by model.personalMixes.collectAsStateWithLifecycle()
+    val radar by model.discoveryRadar.collectAsStateWithLifecycle()
+    val smartPlaylists by model.allSmartPlaylists.collectAsStateWithLifecycle()
+    val playEvents by model.playEvents.collectAsStateWithLifecycle()
     val trackFeatures by model.trackFeatures.collectAsStateWithLifecycle()
     val analyzingLikes by model.analyzingLikes.collectAsStateWithLifecycle()
     val style = look
@@ -447,18 +526,30 @@ private enum class LikesSort(val labelRes: Int) {
         }
     }
     val mix = lib.mixes.find { it.id == key }
+    val personalMix = personalMixes.find { it.id == key }
+    val isSmart = key.startsWith("smart:")
+    val smartId = if (isSmart) key.removePrefix("smart:") else ""
+    val smartPlaylist = if (isSmart) smartPlaylists.find { it.id == smartId } else null
+    val isSavableVirtual = personalMix != null || key == "radar" || smartPlaylist != null
     val collection = remote.takeIf { key == "remote" }
-    val (title, rawSongs) = when (key) {
-        "daily" -> stringResource(R.string.daily) to daily
-        "chart" -> stringResource(R.string.popular_now) to feed.items
-        "likes" -> stringResource(R.string.likes) to lib.likes
-        "local" -> stringResource(R.string.local_music) to localTracks
-        "offline" -> stringResource(R.string.downloads) to
+    val (title, rawSongs) = when {
+        personalMix != null -> stringResource(personalMix.titleRes) to personalMix.tracks
+        smartPlaylist != null -> {
+            val sTitle = if (smartPlaylist.builtIn && smartPlaylist.nameRes != 0) stringResource(smartPlaylist.nameRes) else smartPlaylist.name
+            val sTracks = evaluateSmartPlaylist(smartPlaylist.rule, lib, localTracks, playEvents, trackFeatures)
+            sTitle to sTracks
+        }
+        key == "radar" -> stringResource(R.string.discovery_radar) to radar
+        key == "daily" -> stringResource(R.string.daily) to daily
+        key == "chart" -> stringResource(R.string.popular_now) to feed.items
+        key == "likes" -> stringResource(R.string.likes) to lib.likes
+        key == "local" -> stringResource(R.string.local_music) to localTracks
+        key == "offline" -> stringResource(R.string.downloads) to
             (lib.downloads + progress.keys).mapNotNull(lib.byId::get)
-        "history" -> stringResource(R.string.history) to lib.recent
-        "frequent" -> stringResource(R.string.frequent) to lib.frequent
-        "similar" -> stringResource(R.string.similar) to similar
-        "remote" -> collection?.title.orEmpty() to collection?.items.orEmpty()
+        key == "history" -> stringResource(R.string.history) to lib.recent
+        key == "frequent" -> stringResource(R.string.frequent) to lib.frequent
+        key == "similar" -> stringResource(R.string.similar) to similar
+        key == "remote" -> collection?.title.orEmpty() to collection?.items.orEmpty()
         else -> mix?.name.orEmpty() to lib.entries(key)
     }
 
@@ -572,9 +663,35 @@ private enum class LikesSort(val labelRes: Int) {
                 DeckButton(Icons.Rounded.DeleteOutline, R.string.delete, size = 38.dp, shape = 13.dp) {
                     nav.overlay(Overlay.Delete(mix, fromDetail = true))
                 }
-            } else if (key == "daily") {
+            } else if (key == "daily" || key == "mix_daily") {
                 DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
                     model.refreshDaily()
+                }
+                if (rawSongs.isNotEmpty()) {
+                    DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, active = true, size = 38.dp, shape = 13.dp) {
+                        model.playlist(title, rawSongs)
+                    }
+                }
+            } else if (key == "radar") {
+                DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
+                    model.refreshRadar(force = true)
+                }
+                if (rawSongs.isNotEmpty()) {
+                    DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, active = true, size = 38.dp, shape = 13.dp) {
+                        model.playlist(title, rawSongs)
+                    }
+                }
+            } else if (isSavableVirtual) {
+                if (rawSongs.isNotEmpty()) {
+                    DeckButton(Icons.Rounded.LibraryAdd, R.string.save_playlist, active = true, size = 38.dp, shape = 13.dp) {
+                        model.playlist(title, rawSongs)
+                    }
+                }
+                if (smartPlaylist != null && !smartPlaylist.builtIn) {
+                    DeckButton(Icons.Rounded.DeleteOutline, R.string.delete, size = 38.dp, shape = 13.dp) {
+                        model.deleteSmartPlaylist(smartPlaylist.id)
+                        nav.back()
+                    }
                 }
             } else if (isLocal && localPermGranted) {
                 DeckButton(Icons.Rounded.Refresh, R.string.wave_reload, size = 38.dp, shape = 13.dp) {
@@ -620,8 +737,9 @@ private enum class LikesSort(val labelRes: Int) {
                     "local" -> R.string.local_empty
                     "offline" -> R.string.no_downloads
                     "history", "frequent" -> R.string.no_history
+                    "radar" -> R.string.radar_empty
                     "remote" -> R.string.no_results
-                    else -> R.string.no_tracks
+                    else -> if (isSmart) R.string.smart_empty else R.string.no_tracks
                 })
             }
         }
