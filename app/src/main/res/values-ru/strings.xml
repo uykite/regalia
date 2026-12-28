@@ -632,4 +632,23 @@
     <string name="theme_preview_home">Главная</string>
     <string name="theme_preview_player">Плеер</string>
     <string name="theme_preview_library">Медиатека</string>
+    <string name="wave_start_from_track">Запустить Ауру по треку</string>
+    <string name="wave_shift_vibe">Сменить вайб</string>
+    <string name="wave_vibe_shifted">Переключаем вайб…</string>
+    <string name="wave_resteering">Подстраиваем очередь под вайб…</string>
+    <string name="wave_focus">Фокус вайба</string>
+    <string name="wave_focus_vibe">Текущий вайб</string>
+    <string name="wave_focus_balanced">Баланс</string>
+    <string name="wave_focus_all_time">Всё время</string>
+    <string name="wave_reason_anchor">Аура по «%1$s»</string>
+    <string name="wave_reason_current_vibe">Под твой текущий вайб</string>
+    <string name="wave_reason_time_vibe">Вайб · %1$s</string>
+    <string name="daypart_morning">Утро</string>
+    <string name="daypart_day">День</string>
+    <string name="daypart_evening">Вечер</string>
+    <string name="daypart_night">Ночь</string>
+    <string name="stats_current_vibe">Текущий вайб</string>
+    <string name="vibe_energy_high">Бодрый звук</string>
+    <string name="vibe_energy_calm">Спокойный звук</string>
+    <string name="vibe_bass_heavy">Плотный бас</string>
 </resources>

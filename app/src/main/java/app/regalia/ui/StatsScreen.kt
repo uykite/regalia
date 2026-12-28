@@ -50,6 +50,7 @@ import kotlinx.coroutines.withContext
     val lib by model.library.collectAsStateWithLifecycle()
     val events by model.playEvents.collectAsStateWithLifecycle()
     val features by model.trackFeatures.collectAsStateWithLifecycle()
+    val currentVibe by model.currentVibe.collectAsStateWithLifecycle()
 
     var periodIndex by remember { mutableIntStateOf(1) }
     val periods = listOf(StatsPeriod.DAYS_7, StatsPeriod.DAYS_30, StatsPeriod.ALL_TIME)
@@ -86,6 +87,64 @@ import kotlinx.coroutines.withContext
         ) {
             item("period") {
                 SegmentedControl(periodLabels, periodIndex) { periodIndex = it }
+            }
+            if (currentVibe.confidence >= 0.15f) {
+                item("current-vibe") {
+                    val moodColor = currentVibe.dominantMood?.let(::moodAccent) ?: Lilac
+                    val moodText = currentVibe.dominantMood?.let { stringResource(moodLabelRes(it)) }
+                        ?: stringResource(R.string.wave_mood_any)
+                    val timeLabel = stringResource(dayPartLabelRes(currentVibe.dayPart))
+                    val soundBits = buildList {
+                        if (currentVibe.targetEnergy >= 0.68f) add(stringResource(R.string.vibe_energy_high))
+                        else if (currentVibe.targetEnergy in 0f..0.44f) add(stringResource(R.string.vibe_energy_calm))
+                        if (currentVibe.targetBass >= 0.64f) add(stringResource(R.string.vibe_bass_heavy))
+                        if (currentVibe.targetBpm in 45..220) add("${currentVibe.targetBpm} BPM")
+                    }.joinToString(" · ")
+                    Column(
+                        Modifier.fillMaxWidth().frost(18.dp, base = Panel)
+                            .clickable { model.startMyWave(); nav.go("wave") }
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp), tint = moodColor)
+                            Spacer(Modifier.width(8.dp))
+                            Label(stringResource(R.string.stats_current_vibe), 15, White, FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(
+                                timeLabel,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = moodColor
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                Modifier.clip(CircleShape)
+                                    .background(moodColor.copy(0.20f))
+                                    .border(1.dp, moodColor.copy(0.45f), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Label(moodText, 12, White, FontWeight.SemiBold)
+                            }
+                            if (soundBits.isNotBlank()) {
+                                Label(soundBits, 12, Quiet, FontWeight.Medium, lines = 1)
+                            }
+                        }
+                        if (currentVibe.topDisplayArtistsNow.isNotEmpty()) {
+                            Label(
+                                currentVibe.topDisplayArtistsNow.take(3).joinToString(" · "),
+                                12,
+                                White.copy(0.80f),
+                                FontWeight.Medium,
+                                lines = 1
+                            )
+                        }
+                    }
+                }
             }
             if (summary.totalPlays == 0) {
                 item("empty") {

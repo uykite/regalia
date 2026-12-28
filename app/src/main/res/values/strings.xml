@@ -632,4 +632,23 @@
     <string name="theme_preview_home">Home</string>
     <string name="theme_preview_player">Player</string>
     <string name="theme_preview_library">Library</string>
+    <string name="wave_start_from_track">Start Aura from this track</string>
+    <string name="wave_shift_vibe">Shift vibe</string>
+    <string name="wave_vibe_shifted">Shifting your vibe…</string>
+    <string name="wave_resteering">Tuning queue to your vibe…</string>
+    <string name="wave_focus">Vibe focus</string>
+    <string name="wave_focus_vibe">Current vibe</string>
+    <string name="wave_focus_balanced">Balanced</string>
+    <string name="wave_focus_all_time">All time</string>
+    <string name="wave_reason_anchor">Aura from “%1$s”</string>
+    <string name="wave_reason_current_vibe">Matched to your current vibe</string>
+    <string name="wave_reason_time_vibe">%1$s vibe for you</string>
+    <string name="daypart_morning">Morning</string>
+    <string name="daypart_day">Daytime</string>
+    <string name="daypart_evening">Evening</string>
+    <string name="daypart_night">Late night</string>
+    <string name="stats_current_vibe">Current vibe</string>
+    <string name="vibe_energy_high">High energy</string>
+    <string name="vibe_energy_calm">Calm sound</string>
+    <string name="vibe_bass_heavy">Heavy bass</string>
 </resources>

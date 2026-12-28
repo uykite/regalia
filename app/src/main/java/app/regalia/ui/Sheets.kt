@@ -244,6 +244,14 @@ import kotlin.math.*
             ) { nav.overlay(Overlay.Versions(song)) }
         }
         Column(Modifier.fillMaxWidth().frost(16.dp, base = cardFill)) {
+            if (!song.local) {
+                MenuLine(Icons.Rounded.AutoAwesome, stringResource(R.string.wave_start_from_track)) {
+                    model.startAuraFromTrack(song)
+                    close()
+                    nav.go("wave")
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divColor)
+            }
             MenuLine(Icons.Rounded.Person, stringResource(R.string.open_artist)) {
                 nav.openArtist(song, null)
             }

@@ -60,6 +60,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LocalFireDepartment
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightsStay
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Spa
@@ -129,10 +131,12 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.palette.graphics.Palette
 import app.regalia.R
+import app.regalia.domain.DayPart
 import app.regalia.domain.Track
 import app.regalia.domain.TrackMood
 import app.regalia.domain.WaveCharacter
 import app.regalia.domain.WaveConfig
+import app.regalia.domain.WaveFocus
 import app.regalia.domain.WaveReason
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -180,10 +184,26 @@ internal fun characterLabelRes(char: WaveCharacter): Int = when (char) {
     WaveCharacter.POPULAR -> R.string.wave_char_popular
 }
 
+internal fun focusLabelRes(focus: WaveFocus): Int = when (focus) {
+    WaveFocus.CURRENT_VIBE -> R.string.wave_focus_vibe
+    WaveFocus.BALANCED -> R.string.wave_focus_balanced
+    WaveFocus.ALL_TIME -> R.string.wave_focus_all_time
+}
+
+internal fun dayPartLabelRes(dayPart: DayPart): Int = when (dayPart) {
+    DayPart.MORNING -> R.string.daypart_morning
+    DayPart.DAY -> R.string.daypart_day
+    DayPart.EVENING -> R.string.daypart_evening
+    DayPart.NIGHT -> R.string.daypart_night
+}
+
 @Composable
 internal fun waveReasonText(reason: WaveReason?): String = when (reason) {
+    is WaveReason.AnchorTrack -> stringResource(R.string.wave_reason_anchor, reason.title)
     is WaveReason.SimilarTo -> stringResource(R.string.wave_reason_similar, reason.title)
     is WaveReason.LikedNow -> stringResource(R.string.wave_reason_liked_now, reason.title)
+    WaveReason.CurrentVibe -> stringResource(R.string.wave_reason_current_vibe)
+    is WaveReason.TimeVibe -> stringResource(R.string.wave_reason_time_vibe, stringResource(dayPartLabelRes(reason.dayPart)))
     is WaveReason.FavoriteArtist -> stringResource(R.string.wave_reason_artist, reason.artist)
     is WaveReason.MoodMatch -> stringResource(R.string.wave_reason_mood, stringResource(moodLabelRes(reason.mood)))
     WaveReason.Discovery -> stringResource(R.string.wave_reason_discovery)
@@ -815,7 +835,8 @@ internal fun MyWaveScreen() {
     val disliked = song != null && feedback.any { it.trackId == song.id && it.disliked }
     val currentReason = song?.let { waveState.reasons[it.id] }
     val hasActiveFilter = waveState.config.character != WaveCharacter.DEFAULT ||
-        waveState.config.mood != null || waveState.config.hideLiked
+        waveState.config.mood != null || waveState.config.hideLiked ||
+        waveState.config.focus != WaveFocus.CURRENT_VIBE
     val auraVisuals = rememberAuraVisuals(song, waveState.config.mood)
     val auraPalette = auraVisuals.palette
     val auraAnim = tween<Color>(if (style.motion) 920 else 0, easing = FastOutSlowInEasing)
@@ -946,6 +967,33 @@ internal fun MyWaveScreen() {
                         size = 40.dp,
                         shape = 14.dp
                     ) { nav.overlay(Overlay.Queue) }
+                }
+            }
+
+            AnimatedVisibility(visible = waveState.anchorTrack != null) {
+                waveState.anchorTrack?.let { anchor ->
+                    Row(
+                        Modifier
+                            .padding(top = 6.dp)
+                            .clip(CircleShape)
+                            .background(Lilac.copy(if (bento && light) 0.14f else 0.22f))
+                            .border(1.dp, Lilac.copy(0.45f), CircleShape)
+                            .clickable { model.clearAuraAnchor() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(13.dp), tint = Lilac)
+                        Label(
+                            stringResource(R.string.wave_reason_anchor, anchor.title),
+                            11,
+                            White,
+                            FontWeight.SemiBold,
+                            lines = 1,
+                            modifier = Modifier.widthIn(max = 220.dp)
+                        )
+                        Icon(Icons.Rounded.Close, stringResource(R.string.close), Modifier.size(14.dp), tint = White.copy(0.75f))
+                    }
                 }
             }
 
@@ -1316,6 +1364,9 @@ internal fun MyWaveScreen() {
                             selected = hasActiveFilter,
                             icon = Icons.Rounded.Tune
                         ) { showTune = true }
+                        DeckButton(Icons.Rounded.Refresh, R.string.wave_shift_vibe, size = 38.dp) {
+                            model.shiftWaveVibe()
+                        }
                         DeckButton(Icons.Rounded.Lyrics, R.string.lyrics, size = 38.dp) {
                             nav.overlay(Overlay.Lyrics)
                         }
@@ -1366,6 +1417,21 @@ private fun WaveTuneSheet(config: WaveConfig, onChange: (WaveConfig) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Label(stringResource(R.string.wave_tune), 22, White, FontWeight.Bold)
+
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Label(stringResource(R.string.wave_focus), 13, Quiet, FontWeight.SemiBold)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                WaveFocus.entries.forEach { focus ->
+                    Pill(
+                        text = stringResource(focusLabelRes(focus)),
+                        selected = config.focus == focus
+                    ) { onChange(config.copy(focus = focus)) }
+                }
+            }
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Label(stringResource(R.string.wave_character), 13, Quiet, FontWeight.SemiBold)

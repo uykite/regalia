@@ -1,6 +1,7 @@
 package app.regalia.domain
 
 import kotlinx.serialization.Serializable
+import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
@@ -30,11 +31,22 @@ enum class WaveCharacter(val id: String) {
     }
 }
 
+enum class WaveFocus(val id: String) {
+    CURRENT_VIBE("vibe"),
+    BALANCED("balanced"),
+    ALL_TIME("all_time");
+
+    companion object {
+        fun fromId(id: String): WaveFocus = entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: CURRENT_VIBE
+    }
+}
+
 @Serializable
 data class WaveConfig(
     val character: WaveCharacter = WaveCharacter.DEFAULT,
     val mood: TrackMood? = null,
-    val hideLiked: Boolean = false
+    val hideLiked: Boolean = false,
+    val focus: WaveFocus = WaveFocus.CURRENT_VIBE
 )
 
 @Serializable
@@ -45,7 +57,11 @@ data class TrackFeatures(
     val tags: List<String> = emptyList(),
     val bpm: Int = 0,
     val energy: Float = -1f,
-    val analyzedAt: Long = 0L
+    val analyzedAt: Long = 0L,
+    val bass: Float = -1f,
+    val brightness: Float = -1f,
+    val punch: Float = -1f,
+    val acousticSamples: Int = 0
 ) {
     fun moodSet(): Set<TrackMood> = moods.mapNotNull(TrackMood::fromId).toSet()
 }
@@ -62,6 +78,9 @@ data class WaveFeedback(
 sealed class WaveReason {
     data class SimilarTo(val title: String, val artist: String) : WaveReason()
     data class LikedNow(val title: String) : WaveReason()
+    data class AnchorTrack(val title: String) : WaveReason()
+    data object CurrentVibe : WaveReason()
+    data class TimeVibe(val dayPart: DayPart) : WaveReason()
     data class FavoriteArtist(val artist: String) : WaveReason()
     data class MoodMatch(val mood: TrackMood) : WaveReason()
     data object Discovery : WaveReason()
@@ -97,7 +116,11 @@ data class TasteProfile(
     val topArtists: Set<String>,
     val recentPlayedAt: Map<String, Long> = emptyMap(),
     val sessionSkippedArtists: Map<String, Int> = emptyMap(),
-    val sessionSkippedSeeds: Set<String> = emptySet()
+    val sessionSkippedSeeds: Set<String> = emptySet(),
+    val vibe: CurrentVibeVector? = null,
+    val systemicSkippedIds: Map<String, Int> = emptyMap(),
+    val systemicSkippedArtists: Map<String, Int> = emptyMap(),
+    val sessionSkippedMoods: Map<TrackMood, Double> = emptyMap()
 )
 
 fun canonicalTrackKey(track: Track): String {
@@ -109,6 +132,8 @@ fun canonicalTrackKey(track: Track): String {
 }
 
 private val waveJunkEditions = setOf("karaoke", "commentary", "demo", "extended")
+private val adaptiveEditions = setOf("slow", "speed", "remix", "stage", "cover")
+private val nicheEditions = setOf("beat", "vocal")
 
 fun isEligibleWaveTrack(track: Track): Boolean {
     if (track.preview || track.title.isBlank() || track.url.isBlank()) return false
@@ -123,51 +148,55 @@ fun isEligibleWaveTrack(track: Track): Boolean {
 
 private val moodLexicons: Map<TrackMood, List<String>> = mapOf(
     TrackMood.AGGRESSIVE to listOf(
-        "phonk", "drift phonk", "metal", "heavy metal", "death metal", "metalcore", "nu metal",
-        "hardstyle", "hardcore", "drill", "uk drill", "rage", "trap metal", "punk", "industrial",
-        "dark trap", "screamo", "dubstep", "riddim", "breakcore", "gabber", "aggressive", "angry",
-        "violent", "brutal", "riot", "mosh", "distortion", "bass boosted", "shadowraze",
-        "фонк", "метал", "агрессив", "хардкор", "дрилл", "брейккор", "хардстайл", "панк",
-        "жестк", "жёстк", "рейв", "мясо", "зло", "гнев"
+        "phonk", "drift phonk", "brazilian phonk", "memphis", "metal", "heavy metal", "death metal",
+        "metalcore", "nu metal", "hardstyle", "hardcore", "drill", "uk drill", "rage", "opium",
+        "trap metal", "punk", "industrial", "dark trap", "screamo", "dubstep", "riddim", "breakcore",
+        "gabber", "sigilkore", "jersey club", "detroit", "aggressive", "angry", "violent", "brutal",
+        "riot", "mosh", "distortion", "bass boosted", "shadowraze",
+        "фонк", "мемфис", "метал", "агрессив", "хардкор", "дрилл", "брейккор", "хардстайл", "панк",
+        "рейдж", "детройт", "жестк", "жёстк", "рейв", "мясо", "зло", "гнев", "басс"
     ),
     TrackMood.ENERGETIC to listOf(
         "edm", "dance", "house", "tech house", "electro house", "techno", "dnb", "drum and bass",
-        "club", "workout", "gym", "hype", "party", "upbeat", "trap", "hip hop", "hiphop", "rap",
-        "rock", "alt rock", "electro", "electronic", "big room", "bass house", "future bass",
-        "energy", "energetic", "pump", "banger", "fast", "running", "cardio", "uk garage",
+        "breakbeat", "club", "workout", "gym", "hype", "party", "upbeat", "trap", "hip hop", "hiphop",
+        "rap", "rock", "alt rock", "indie rock", "hyperpop", "glitchcore", "digicore", "plugg",
+        "electro", "electronic", "big room", "bass house", "future bass", "energy", "energetic",
+        "pump", "banger", "fast", "running", "cardio", "uk garage", "new jazz",
         "энергич", "бодр", "кач", "драйв", "клуб", "танцев", "хип хоп", "рэп", "рок", "трениров",
-        "электроник", "быстр", "заряд", "тусов"
+        "электроник", "быстр", "заряд", "тусов", "гиперпоп", "нью джаз", "брейкбит", "альтернатива"
     ),
     TrackMood.HAPPY to listOf(
         "pop", "disco", "nu disco", "funk", "summer", "sunny", "tropical", "dance pop", "indie pop",
         "cheerful", "happy", "feel good", "bright", "joy", "smile", "sunshine", "good vibes",
         "groovy", "sweet", "fresh", "uplifting", "bossa", "reggae", "afrobeat", "synth pop",
+        "pluggnb", "melodic rap",
         "летн", "позитив", "весел", "радост", "поп", "счаст", "солнц", "улыбк", "добр", "легк",
-        "лето", "праздник"
+        "лето", "праздник", "плагнб", "мелодичный рэп"
     ),
     TrackMood.CALM to listOf(
-        "ambient", "lofi", "lo fi", "chill", "chillout", "chillwave", "acoustic", "piano",
-        "classical", "jazz", "study", "sleep", "soft", "instrumental", "downtempo", "folk",
+        "ambient", "ambient trap", "lofi", "lo fi", "chill", "chillout", "chillwave", "acoustic",
+        "piano", "classical", "jazz", "study", "sleep", "soft", "instrumental", "downtempo", "folk",
         "meditation", "relax", "calm", "peaceful", "gentle", "quiet", "minimal", "soul",
         "calm down", "breezy", "serene", "cozy", "reading", "focus", "nature",
         "спокойн", "чилл", "эмбиент", "акустик", "лоуфай", "релакс", "сон", "тиш", "мягк",
-        "инструментал", "пианин", "джаз", "уют", "медитац", "фолк"
+        "инструментал", "пианин", "джаз", "уют", "медитац", "фолк", "инди"
     ),
     TrackMood.SAD to listOf(
         "sad", "melancholy", "melancholic", "emo", "heartbreak", "lonely", "loneliness",
-        "depressive", "depression", "ballad", "post punk", "shoegaze", "darkwave", "slowed",
-        "reverb", "grunge", "cry", "tears", "broken", "pain", "miss you", "hurt", "sorrow",
-        "doomer", "blues", "gloomy", "goth", "tragic", "goodbye", "alone", "numb",
-        "груст", "тоск", "печал", "лирик", "постпанк", "пост панк", "эмо", "одиноч", "слез",
-        "слёз", "депресс", "боль", "расставан", "скучаю", "холод", "устал", "пустот"
+        "depressive", "depression", "ballad", "post punk", "russian post punk", "shoegaze",
+        "darkwave", "slowed", "reverb", "grunge", "cry", "tears", "broken", "pain", "miss you",
+        "hurt", "sorrow", "doomer", "blues", "gloomy", "goth", "tragic", "goodbye", "alone", "numb",
+        "груст", "тоск", "печал", "лирик", "постпанк", "пост панк", "русский постпанк", "эмо",
+        "одиноч", "слез", "слёз", "депресс", "боль", "расставан", "скучаю", "холод", "устал",
+        "пустот", "думер", "шугейз"
     ),
     TrackMood.NIGHT to listOf(
         "synthwave", "retrowave", "darksynth", "vaporwave", "midnight", "night", "night drive",
-        "drive", "atmospheric", "wave", "witch house", "cloud rap", "dark r&b", "dark rnb",
-        "r&b", "rnb", "deep house", "trance", "progressive", "space", "cosmic", "neon",
+        "drive", "atmospheric", "wave", "witch house", "cloud rap", "cloud", "dark r&b", "dark rnb",
+        "dark pop", "r&b", "rnb", "deep house", "trance", "progressive", "space", "cosmic", "neon",
         "late night", "after hours", "nocturnal", "cyberpunk", "dreamy", "dream pop", "trip hop",
         "ноч", "неон", "синтвейв", "ночной", "космос", "вечер", "луна", "дорог", "город",
-        "атмосфер", "мистич", "туман", "киберпанк", "полноч"
+        "атмосфер", "мистич", "туман", "киберпанк", "полноч", "клауд", "дарк поп", "витч хаус"
     )
 )
 
@@ -203,7 +232,10 @@ fun classifyTrackMoods(
     tags: List<String> = emptyList(),
     bpm: Int = 0,
     energy: Float = -1f,
-    durationMs: Long = 0L
+    durationMs: Long = 0L,
+    bass: Float = -1f,
+    brightness: Float = -1f,
+    punch: Float = -1f
 ): List<TrackMood> {
     val cleanGenre = normalized(genre)
     val cleanTags = normalized(tags.joinToString(" "))
@@ -265,6 +297,24 @@ fun classifyTrackMoods(
         }
     }
 
+    if (bass >= 0f || brightness >= 0f || punch >= 0f) {
+        if (bass >= 0.72f && punch >= 0.55f) {
+            scores[TrackMood.AGGRESSIVE] = scores.getValue(TrackMood.AGGRESSIVE) + 1.05
+            scores[TrackMood.ENERGETIC] = scores.getValue(TrackMood.ENERGETIC) + 0.85
+        }
+        if (brightness in 0f..0.38f && (energy in 0f..0.66f) && punch in 0f..0.48f) {
+            scores[TrackMood.NIGHT] = scores.getValue(TrackMood.NIGHT) + 0.9
+            scores[TrackMood.CALM] = scores.getValue(TrackMood.CALM) + 0.55
+        }
+        if (brightness >= 0.58f && energy >= 0.52f) {
+            scores[TrackMood.HAPPY] = scores.getValue(TrackMood.HAPPY) + 0.75
+            scores[TrackMood.ENERGETIC] = scores.getValue(TrackMood.ENERGETIC) + 0.6
+        }
+        if (bass in 0f..0.42f && punch in 0f..0.35f) {
+            scores[TrackMood.CALM] = scores.getValue(TrackMood.CALM) + 0.75
+        }
+    }
+
     val rawTitleNorm = normalized(title)
     val trackVersions = versions(rawTitleNorm)
     if ("slow" in trackVersions) {
@@ -316,7 +366,12 @@ object SmartWaveEngine {
         nowMs: Long = System.currentTimeMillis(),
         recentPlayedAt: Map<String, Long> = emptyMap(),
         sessionSkippedArtists: Map<String, Int> = emptyMap(),
-        sessionSkippedSeeds: Set<String> = emptySet()
+        sessionSkippedSeeds: Set<String> = emptySet(),
+        signals: List<ListeningSignal> = emptyList(),
+        coListen: List<CoListenEdge> = emptyList(),
+        trackLookup: Map<String, Track> = emptyMap(),
+        zone: ZoneId = ZoneId.systemDefault(),
+        sessionSkippedMoods: Map<TrackMood, Double> = emptyMap()
     ): TasteProfile {
         val artistAffinity = mutableMapOf<String, Double>()
         val moodAffinity = mutableMapOf<TrackMood, Double>()
@@ -326,6 +381,23 @@ object SmartWaveEngine {
         val likedIds = likes.mapTo(mutableSetOf()) { it.id }
         val likedKeys = likes.mapTo(mutableSetOf()) { canonicalTrackKey(it) }
         val recentIds = recent.mapTo(mutableSetOf()) { it.id }
+
+        val vibe = if (signals.isNotEmpty() || coListen.isNotEmpty() || recent.isNotEmpty()) {
+            VibeProfiler.buildCurrentVibe(
+                likes = likes,
+                recent = recent,
+                frequent = frequent,
+                feedback = feedback,
+                signals = signals,
+                coListen = coListen,
+                features = features,
+                trackLookup = trackLookup,
+                nowMs = nowMs,
+                zone = zone,
+                sessionSkippedArtists = sessionSkippedArtists,
+                sessionSkippedMoods = sessionSkippedMoods
+            )
+        } else null
 
         fun addWeight(artistKey: String, feat: TrackFeatures?, delta: Double) {
             if (artistKey.isNotBlank()) {
@@ -345,12 +417,24 @@ object SmartWaveEngine {
         likes.forEachIndexed { index, track ->
             val decay = (0.55 + 0.45 * exp(-index / 18.0)).coerceIn(0.55, 1.0)
             val feat = features[track.id] ?: quickFeatureOf(track)
-            addWeight(mainArtist(track.artist), feat, 1.65 * decay)
+            addWeight(mainArtist(track.artist), feat, (if (vibe != null && signals.isNotEmpty()) 0.75 else 1.65) * decay)
         }
 
         frequent.take(30).forEach { track ->
             val feat = features[track.id] ?: quickFeatureOf(track)
-            addWeight(mainArtist(track.artist), feat, 0.7)
+            addWeight(mainArtist(track.artist), feat, if (vibe != null && signals.isNotEmpty()) 0.35 else 0.7)
+        }
+
+        if (vibe != null) {
+            vibe.artistAffinity.forEach { (ak, w) ->
+                artistAffinity[ak] = (artistAffinity[ak] ?: 0.0) + w * 0.85
+            }
+            vibe.moodAffinity.forEach { (m, w) ->
+                moodAffinity[m] = (moodAffinity[m] ?: 0.0) + w * 0.85
+            }
+            vibe.genreAffinity.forEach { (g, w) ->
+                genreAffinity[g] = (genreAffinity[g] ?: 0.0) + w * 0.85
+            }
         }
 
         for (fb in feedback) {
@@ -366,10 +450,10 @@ object SmartWaveEngine {
                     fb.rating >= 2 -> {
                         likedIds.add(fb.trackId)
                         fb.track?.let { likedKeys.add(canonicalTrackKey(it)) }
-                        addWeight(artistKey, feat, 2.2 * decay)
+                        addWeight(artistKey, feat, (if (vibe != null && signals.isNotEmpty()) 1.1 else 2.2) * decay)
                     }
                     fb.rating == 1 -> addWeight(artistKey, feat, 0.7 * decay)
-                    fb.rating == -1 -> addWeight(artistKey, feat, -0.8 * decay)
+                    fb.rating == -1 -> addWeight(artistKey, feat, -0.45 * decay) // contextual skip mild nudge
                 }
             }
         }
@@ -392,7 +476,11 @@ object SmartWaveEngine {
             topArtists = topArtists,
             recentPlayedAt = recentPlayedAt,
             sessionSkippedArtists = sessionSkippedArtists,
-            sessionSkippedSeeds = sessionSkippedSeeds
+            sessionSkippedSeeds = sessionSkippedSeeds,
+            vibe = vibe,
+            systemicSkippedIds = vibe?.systemicSkippedIds.orEmpty(),
+            systemicSkippedArtists = vibe?.systemicSkippedArtists.orEmpty(),
+            sessionSkippedMoods = sessionSkippedMoods
         )
     }
 
@@ -406,7 +494,10 @@ object SmartWaveEngine {
         count: Int = 5,
         usedSeedIds: Set<String> = emptySet(),
         sessionSeeds: List<Track> = emptyList(),
-        rng: Random = Random.Default
+        rng: Random = Random.Default,
+        signals: List<ListeningSignal> = emptyList(),
+        anchorTrack: Track? = null,
+        vibe: CurrentVibeVector? = null
     ): List<Pair<Track, Double>> {
         val blocked = feedback.filter { it.disliked }
         val dislikedIds = blocked.mapTo(mutableSetOf()) { it.trackId }
@@ -415,14 +506,47 @@ object SmartWaveEngine {
             .filter { !it.disliked && it.rating >= 2 }
             .associate { it.trackId to it.updatedAt }
 
+        val trackById = LinkedHashMap<String, Track>()
+        (sessionSeeds + likes + frequent + recent).forEach { trackById.putIfAbsent(it.id, it) }
+        anchorTrack?.let { trackById[it.id] = it }
+
+        val focusVibe = when (config.focus) {
+            WaveFocus.CURRENT_VIBE -> 1.35
+            WaveFocus.BALANCED -> 1.0
+            WaveFocus.ALL_TIME -> 0.55
+        }
+        val focusLikes = when (config.focus) {
+            WaveFocus.CURRENT_VIBE -> 0.72
+            WaveFocus.BALANCED -> 1.0
+            WaveFocus.ALL_TIME -> 1.45
+        }
+
         val weighted = linkedMapOf<String, Pair<Track, Double>>()
-        fun consider(track: Track, baseWeight: Double, fromSession: Boolean = false) {
-            if (track.id in dislikedIds || track.preview || track.title.isBlank()) return
-            if (dislikedKeys.isNotEmpty() && canonicalTrackKey(track) in dislikedKeys) return
+        fun consider(track: Track, baseWeight: Double, fromSession: Boolean = false, forcePin: Boolean = false) {
+            if (!forcePin && (track.id in dislikedIds || track.preview || track.title.isBlank())) return
+            if (!forcePin && dislikedKeys.isNotEmpty() && canonicalTrackKey(track) in dislikedKeys) return
+            if (track.local) return
             var w = baseWeight
-            if (track.id in explicitLikeBoost) w += 0.55
-            if (!fromSession && track.id in usedSeedIds) w *= 0.15
-            if (config.mood != null) {
+            if (track.id in explicitLikeBoost) w += 0.45 * focusLikes
+            if (!fromSession && !forcePin && track.id in usedSeedIds) w *= 0.15
+            if (!forcePin && vibe != null) {
+                val key = canonicalTrackKey(track)
+                if (key in vibe.sessionPositiveKeys || track.id in vibe.sessionPositiveIds) {
+                    w += 1.3 * focusVibe
+                }
+                if (key in vibe.coListenTrackBoosts) {
+                    w += (vibe.coListenTrackBoosts[key] ?: 0.0) * 0.45 * focusVibe
+                }
+                val skipDays = vibe.systemicSkippedIds[track.id] ?: 0
+                if (skipDays >= 2) w *= 0.25
+                if (vibe.dominantMood != null && config.mood == null) {
+                    val feat = features[track.id] ?: quickFeatureOf(track)
+                    val moods = feat.moodSet()
+                    if (vibe.dominantMood in moods) w += 0.75 * focusVibe
+                    else if (moods.any { it in opposingMoods[vibe.dominantMood].orEmpty() }) w *= 0.65
+                }
+            }
+            if (config.mood != null && !forcePin) {
                 val feat = features[track.id] ?: quickFeatureOf(track)
                 val moods = feat.moodSet()
                 when {
@@ -434,43 +558,85 @@ object SmartWaveEngine {
             if (prev == null || w > prev.second) weighted[track.id] = track to w
         }
 
+        if (anchorTrack != null && !anchorTrack.local && anchorTrack.title.isNotBlank()) {
+            consider(anchorTrack, 4.4, fromSession = true, forcePin = true)
+        }
+
+        // Instant session positive signals across the WHOLE app (last 2 hours)
+        val nowMs = System.currentTimeMillis()
+        signals.asSequence()
+            .filter { sig ->
+                val type = sig.signalType()
+                type != null && (type == SignalType.REPLAY || type == SignalType.COMPLETE ||
+                    type == SignalType.MANUAL_PICK || type == SignalType.ADD_PLAYLIST ||
+                    type == SignalType.LIKE) && (nowMs - sig.createdAt) <= 3 * 3_600_000L
+            }
+            .take(12)
+            .forEachIndexed { i, sig ->
+                val track = trackById[sig.trackId] ?: return@forEachIndexed
+                val bonus = when (sig.signalType()) {
+                    SignalType.REPLAY -> 3.1
+                    SignalType.ADD_PLAYLIST, SignalType.LIKE -> 2.9
+                    SignalType.COMPLETE -> 2.6
+                    SignalType.MANUAL_PICK -> 2.4
+                    else -> 1.8
+                }
+                val ageMin = (nowMs - sig.createdAt).coerceAtLeast(0L) / 60_000.0
+                val decay = (0.60 + 0.40 * exp(-ageMin / 60.0))
+                consider(track, bonus * decay * focusVibe, fromSession = true)
+            }
+
         sessionSeeds.forEachIndexed { i, track ->
-            val recency = 2.3 * (0.75 + 0.25 * exp(-i / 3.0))
+            val recency = 2.6 * (0.75 + 0.25 * exp(-i / 3.0)) * focusVibe
             consider(track, recency, fromSession = true)
         }
         likes.forEachIndexed { i, track ->
-            val recency = 1.0 + 1.1 * exp(-i / 14.0)
+            val recency = (0.95 + 1.05 * exp(-i / 14.0)) * focusLikes
             consider(track, recency)
         }
         frequent.take(20).forEachIndexed { i, track ->
-            consider(track, 0.85 + 0.4 * exp(-i / 10.0))
+            consider(track, (0.85 + 0.4 * exp(-i / 10.0)) * focusLikes)
         }
         recent.take(20).forEachIndexed { i, track ->
-            consider(track, 0.65 + 0.3 * exp(-i / 8.0))
+            consider(track, (0.90 + 0.75 * exp(-i / 6.0)) * focusVibe)
         }
 
         if (weighted.isEmpty()) return emptyList()
 
         // Weighted sampling without replacement (Gumbel-top-k style) for organic seed rotation
         val jittered = weighted.values.map { pair ->
-            val u = rng.nextDouble(0.001, 0.999)
-            val jitter = -ln(-ln(u)) * 0.35
-            pair to (pair.second + jitter)
+            if (anchorTrack != null && pair.first.id == anchorTrack.id) {
+                pair to 100.0
+            } else {
+                val u = rng.nextDouble(0.001, 0.999)
+                val jitter = -ln(-ln(u)) * 0.35
+                pair to (pair.second + jitter)
+            }
         }.sortedByDescending { it.second }.map { it.first }
 
         val chosen = mutableListOf<Pair<Track, Double>>()
         val usedArtists = mutableSetOf<String>()
 
+        if (anchorTrack != null) {
+            jittered.firstOrNull { it.first.id == anchorTrack.id }?.let { pinned ->
+                chosen.add(pinned)
+                mainArtist(pinned.first.artist).takeIf(String::isNotBlank)?.let(usedArtists::add)
+            }
+        }
+
         // Ensure balanced representation across YouTube and SoundCloud if both exist
-        val ytFirst = jittered.firstOrNull { !it.first.sc }
-        val scFirst = jittered.firstOrNull { it.first.sc }
-        if (ytFirst != null && scFirst != null && count >= 2) {
-            chosen.add(ytFirst)
-            usedArtists.add(mainArtist(ytFirst.first.artist))
+        val ytFirst = jittered.firstOrNull { !it.first.sc && chosen.none { c -> c.first.id == it.first.id } }
+        val scFirst = jittered.firstOrNull { it.first.sc && chosen.none { c -> c.first.id == it.first.id } }
+        if (ytFirst != null && scFirst != null && count - chosen.size >= 2) {
+            val ytArtist = mainArtist(ytFirst.first.artist)
+            if (ytArtist !in usedArtists) {
+                chosen.add(ytFirst)
+                if (ytArtist.isNotBlank()) usedArtists.add(ytArtist)
+            }
             val scArtist = mainArtist(scFirst.first.artist)
-            if (scArtist !in usedArtists) {
+            if (chosen.size < count && scArtist !in usedArtists) {
                 chosen.add(scFirst)
-                usedArtists.add(scArtist)
+                if (scArtist.isNotBlank()) usedArtists.add(scArtist)
             }
         }
 
@@ -502,7 +668,8 @@ object SmartWaveEngine {
         recentQueueArtists: List<String> = emptyList(),
         count: Int = 15,
         rng: Random = Random.Default,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        anchorTrack: Track? = null
     ): List<WavePick> {
         if (candidates.isEmpty() || count <= 0) return emptyList()
 
@@ -568,8 +735,25 @@ object SmartWaveEngine {
             val pick: WavePick,
             val seedId: String,
             val explorationEligible: Boolean,
-            val explorationScore: Double
+            val explorationScore: Double,
+            val isFamiliarCandidate: Boolean,
+            val opposesActiveMood: Boolean
         )
+
+        val vibe = profile.vibe
+        val hasFamiliarPool = config.character == WaveCharacter.DEFAULT && !config.hideLiked &&
+            grouped.values.any { g ->
+                val isLiked = g.track.id in profile.likedIds || g.key in profile.likedKeys
+                val lastPlayed = profile.recentPlayedAt[g.key] ?: 0L
+                isLiked && (lastPlayed <= 0L || (nowMs - lastPlayed) >= 6 * 3_600_000L)
+            }
+        val topScript = vibe?.scriptAffinity?.entries?.maxByOrNull { it.value }
+        val dominantScript = if (topScript != null && topScript.value >= 0.68) topScript.key else ""
+        val focusMult = when (config.focus) {
+            WaveFocus.CURRENT_VIBE -> 1.25
+            WaveFocus.BALANCED -> 1.0
+            WaveFocus.ALL_TIME -> 0.65
+        }
 
         val scored = grouped.values.map { g ->
             val t = g.track
@@ -582,17 +766,19 @@ object SmartWaveEngine {
 
             var score = g.bestSeed.seedWeight * 3.0
             score += (g.coOccurCount - 1) * 2.2
-            if (g.fromSessionLike) score += 1.4
+            if (g.fromSessionLike) score += 1.6
+            if (anchorTrack != null && g.bestSeed.seedTrack?.id == anchorTrack.id) score += 2.2
             if (g.fromMoodQuery && config.mood != null) score += 2.2
 
             val rawArtistAff = profile.artistAffinity[artistKey] ?: 0.0
             score += when {
-                rawArtistAff > 0 -> rawArtistAff.coerceAtMost(4.0) * 0.55
-                else -> rawArtistAff * 1.4 // stronger penalty for disliked/skipped artists
+                rawArtistAff > 0 -> rawArtistAff.coerceAtMost(4.5) * 0.58
+                else -> rawArtistAff * 1.35 // stronger penalty for disliked/systemically skipped artists
             }
 
             // Cross-session recency cooldown
             val lastPlayed = profile.recentPlayedAt[g.key] ?: 0L
+            val offFamiliarCooldown = lastPlayed <= 0L || nowMs <= lastPlayed || (nowMs - lastPlayed) >= 6 * 3_600_000L
             if (lastPlayed > 0L && nowMs > lastPlayed) {
                 val ageHours = (nowMs - lastPlayed) / 3_600_000.0
                 val familiar = config.character == WaveCharacter.FAMILIAR
@@ -604,13 +790,65 @@ object SmartWaveEngine {
                 }
             }
 
-            // Real-time session skip steering
+            // Systemic multi-day skip penalty
+            val sysTrackSkips = profile.systemicSkippedIds[t.id] ?: 0
+            if (sysTrackSkips >= 2) score -= (sysTrackSkips * 1.65).coerceAtMost(6.0)
+            val sysArtistSkips = profile.systemicSkippedArtists[artistKey] ?: 0
+            if (sysArtistSkips >= 2) score -= ((sysArtistSkips - 1) * 1.1).coerceAtMost(3.5)
+
+            // Real-time session skip steering (artist + mood + seed)
             val sessionSkips = profile.sessionSkippedArtists[artistKey] ?: 0
             if (sessionSkips > 0) score -= sessionSkips * 3.8
+            if (profile.sessionSkippedMoods.isNotEmpty() && moods.isNotEmpty()) {
+                val moodSkipPen = moods.sumOf { profile.sessionSkippedMoods[it] ?: 0.0 } / moods.size
+                score -= moodSkipPen.coerceAtMost(4.5)
+            }
             val primarySeedId = g.bestSeed.seedTrack?.id.orEmpty()
             if (primarySeedId.isNotEmpty() && primarySeedId in profile.sessionSkippedSeeds) {
                 score -= 2.4
             }
+
+            // Adaptive edition filtering (slowed, sped-up, remix, live, cover, beat, vocal)
+            val trackEditions = versions(normalized(t.title))
+            if (trackEditions.isNotEmpty() && vibe != null) {
+                for (ed in trackEditions) {
+                    if (ed in adaptiveEditions) {
+                        val aff = vibe.editionAffinity[ed] ?: 0.0
+                        score += when {
+                            aff >= 0.12 -> (aff * 1.8).coerceAtMost(1.6)
+                            aff <= -0.15 -> -6.0
+                            else -> -4.8 // suppress unrequested slowed/sped-up/cover/live/remix by default
+                        }
+                    } else if (ed in nicheEditions) {
+                        val aff = vibe.editionAffinity[ed] ?: 0.0
+                        if (aff < 0.15) score -= 5.8
+                    }
+                }
+            }
+
+            // Script / scene alignment
+            if (dominantScript.isNotEmpty() && vibe != null) {
+                val tScript = detectTrackScript(t.title, t.artist)
+                if (tScript == "cyr" || tScript == "lat") {
+                    score += if (tScript == dominantScript) 1.05 * focusMult else -1.85 * focusMult
+                }
+            }
+
+            // Co-listening graph boost
+            var coBoost = 0.0
+            if (vibe != null) {
+                coBoost += vibe.coListenTrackBoosts[g.key] ?: 0.0
+                coBoost += (vibe.coListenArtistBoosts[artistKey] ?: 0.0) * 0.7
+                score += coBoost.coerceAtMost(3.4) * focusMult
+            }
+
+            // Acoustic vibe match (energy, bass, brightness, punch, BPM centroid)
+            val acScore = if (vibe != null && config.mood == null && config.focus != WaveFocus.ALL_TIME) {
+                val s = VibeProfiler.acousticMatchScore(vibe, features[t.id], artistKey)
+                score += s * focusMult
+                s
+            } else 0.0
+
             // Keep exploration tracks mainly for surprise slots in DEFAULT and suppressed in FAMILIAR mode
             if (g.fromExploration && g.bestSeed.seedTrack == null) {
                 when (config.character) {
@@ -629,18 +867,19 @@ object SmartWaveEngine {
                 }
             } else if (moods.isNotEmpty()) {
                 val moodVec = moods.sumOf { (profile.moodAffinity[it] ?: 0.0) / maxMoodAff } / moods.size
-                score += moodVec * 1.8
+                score += moodVec * 1.9 * focusMult
             }
 
             if (genreNorm.isNotBlank()) {
                 val genreVec = (profile.genreAffinity[genreNorm] ?: 0.0) / maxGenreAff
-                score += genreVec * 1.2
+                score += genreVec * 1.25
             }
 
             when (config.character) {
                 WaveCharacter.DEFAULT -> {
                     if (isRecent) score -= 1.2
-                    if (isLiked) score -= 0.5
+                    // When familiar slots exist for the ~25-30% golden ratio, keep normal slots focused on fresh picks
+                    if (isLiked) score -= if (hasFamiliarPool) 1.4 else 0.5
                 }
                 WaveCharacter.UNFAMILIAR -> {
                     if (isRecent) score -= 2.8
@@ -663,6 +902,8 @@ object SmartWaveEngine {
             }
 
             val reason = when {
+                anchorTrack != null && g.bestSeed.seedTrack?.id == anchorTrack.id ->
+                    WaveReason.AnchorTrack(anchorTrack.title)
                 g.fromSessionLike && g.bestSeed.seedTrack != null ->
                     WaveReason.LikedNow(g.bestSeed.seedTrack.title)
                 config.mood != null && config.mood in moods ->
@@ -673,6 +914,10 @@ object SmartWaveEngine {
                     WaveReason.Surprise
                 artistKey in profile.topArtists ->
                     WaveReason.FavoriteArtist(t.artist)
+                vibe != null && vibe.confidence >= 0.30f && acScore >= 1.1 ->
+                    WaveReason.CurrentVibe
+                vibe != null && vibe.dominantMood != null && vibe.dominantMood in moods ->
+                    WaveReason.TimeVibe(vibe.dayPart)
                 profile.likedIds.isEmpty() ->
                     WaveReason.ColdStart
                 else ->
@@ -692,8 +937,10 @@ object SmartWaveEngine {
                 (if (t.verified) 0.6 else 0.0) +
                 ln(1.0 + t.plays.coerceAtLeast(0L)).coerceAtMost(20.0) * 0.18
 
+            val isFamiliarCandidate = isLiked && offFamiliarCooldown && !opposesActiveMood && sysTrackSkips < 2
+
             val seedId = g.bestSeed.seedTrack?.id ?: "query:${when { g.fromMoodQuery -> "mood"; g.fromExploration -> "exp"; else -> "gen" }}"
-            ScoredEntry(WavePick(t, score, reason), seedId, explorationEligible, expScore)
+            ScoredEntry(WavePick(t, score, reason), seedId, explorationEligible, expScore, isFamiliarCandidate, opposesActiveMood)
         }.toMutableList()
 
         val selected = mutableListOf<WavePick>()
@@ -706,7 +953,7 @@ object SmartWaveEngine {
             WaveCharacter.DEFAULT, WaveCharacter.POPULAR -> 2
         }
         val poolLimit = if (config.character == WaveCharacter.FAMILIAR) 6 else 12
-        val sampleTemp = if (config.character == WaveCharacter.FAMILIAR) 1.25 else 1.85
+        val sampleTemp = if (config.character == WaveCharacter.FAMILIAR) 1.25 else 1.75
 
         fun artistPenalty(artistKey: String): Double {
             if (artistKey.isBlank()) return 0.0
@@ -740,8 +987,14 @@ object SmartWaveEngine {
             WaveCharacter.FAMILIAR -> false
         }
 
+        // Golden ratio ~25-30% familiar favorites woven into DEFAULT Aura when available
+        fun isFamiliarSlot(slotIndex: Int): Boolean =
+            config.character == WaveCharacter.DEFAULT && !config.hideLiked && hasFamiliarPool &&
+                slotIndex in setOf(2, 6, 10, 13, 17, 21)
+
         for (slotIndex in 0 until minOf(count, scored.size)) {
             val useSurprise = isSurpriseSlot(slotIndex)
+            val useFamiliar = !useSurprise && isFamiliarSlot(slotIndex)
             val underCap = scored.filter { entry ->
                 val a = mainArtist(entry.pick.track.artist)
                 a.isBlank() || (chosenArtistCounts[a] ?: 0) < maxArtistPerBatch
@@ -752,6 +1005,13 @@ object SmartWaveEngine {
                 a.isBlank() || a !in recentArtistsWindow.takeLast(3)
             }.ifEmpty { basePool }
 
+            val familiarPool = if (useFamiliar) {
+                spacedPool.filter { it.isFamiliarCandidate }
+                    .map { it to (it.pick.score + 2.0 - artistPenalty(mainArtist(it.pick.track.artist))) }
+                    .sortedByDescending { it.second }
+                    .take(5)
+            } else emptyList()
+
             val surprisePool = if (useSurprise) {
                 spacedPool.filter { it.explorationEligible }
                     .map { it to (it.explorationScore - artistPenalty(mainArtist(it.pick.track.artist))) }
@@ -761,7 +1021,19 @@ object SmartWaveEngine {
 
             val chosenEntry: ScoredEntry
             val finalPick: WavePick
-            if (surprisePool.isNotEmpty()) {
+            if (familiarPool.isNotEmpty()) {
+                val bestS = familiarPool.first().second
+                val weights = familiarPool.map { exp(((it.second - bestS) / 1.5).coerceIn(-6.0, 0.0)) }
+                val sumW = weights.sum()
+                var target = rng.nextDouble() * sumW
+                var chosenIdx = 0
+                for (i in weights.indices) {
+                    target -= weights[i]
+                    if (target <= 0.0) { chosenIdx = i; break }
+                }
+                chosenEntry = familiarPool[chosenIdx].first
+                finalPick = chosenEntry.pick
+            } else if (surprisePool.isNotEmpty()) {
                 val bestS = surprisePool.first().second
                 val weights = surprisePool.map { exp(((it.second - bestS) / 1.6).coerceIn(-6.0, 0.0)) }
                 val sumW = weights.sum()
@@ -779,7 +1051,6 @@ object SmartWaveEngine {
                     entry to (entry.pick.score - artistPenalty(artistKey) - seedPenalty(entry.seedId))
                 }.sortedByDescending { it.second }
 
-                // Wider soft temperature sampling among close-scoring candidates to keep sessions fresh without picking penalized/skipped tracks
                 val bestScore = ranked.first().second
                 val closePool = ranked.filter { it.second >= bestScore - 3.5 }
                 val topPool = closePool.take(minOf(poolLimit, closePool.size))

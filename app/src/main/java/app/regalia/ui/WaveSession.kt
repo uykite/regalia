@@ -14,7 +14,8 @@ data class WaveUiState(
     val reasons: Map<String, WaveReason> = emptyMap(),
     val feedbackNotice: Int? = null,
     val pulseTime: Long = 0L,
-    val pulsePositive: Boolean = true
+    val pulsePositive: Boolean = true,
+    val anchorTrack: Track? = null
 )
 
 internal fun TrackFeatures.displayMoods(): List<TrackMood> = moodSet().toList()

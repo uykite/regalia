@@ -3,6 +3,7 @@ package app.regalia.data
 import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
+import app.regalia.domain.WaveConfig
 import app.regalia.domain.json
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.*
@@ -93,6 +94,13 @@ internal fun storedThemes(raw: String?): List<Look> {
     private val tone = stringPreferencesKey("audiofx")
     private val autoUpdateKey = booleanPreferencesKey("auto_update")
     private val crossfadeKey = intPreferencesKey("crossfade_sec")
+    private val waveConfigKey = stringPreferencesKey("wave_config.v1")
+    val waveConfig: Flow<WaveConfig> = store.data.map { p ->
+        p[waveConfigKey]?.let { runCatching { json.decodeFromString<WaveConfig>(it) }.getOrNull() } ?: WaveConfig()
+    }.distinctUntilChanged()
+    suspend fun waveConfig(value: WaveConfig) {
+        store.edit { it[waveConfigKey] = json.encodeToString(value) }
+    }
     val prefs = store.data.map { p ->
         Prefs(
             p[gb]?.takeIf { it in listOf(1, 2, 5) } ?: 2,

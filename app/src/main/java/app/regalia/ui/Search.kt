@@ -134,6 +134,7 @@ import app.regalia.domain.*
                                     TrackRow(track, quickLike = true) {
                                         focus.clearFocus()
                                         model.rememberSearch()
+                                        model.recordManualPick(track)
                                         model.player.play(localMatches, idx)
                                     }
                                 }
@@ -152,6 +153,7 @@ import app.regalia.domain.*
                                         TrackRow(track,quickLike=true) {
                                             focus.clearFocus()
                                             model.rememberSearch()
+                                            model.recordManualPick(track)
                                             model.player.play(songs,i+1)
                                         }
                                     }

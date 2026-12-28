@@ -37,7 +37,7 @@ class DatabaseUpgradeTest {
             db.version=1
         }
         val fresh=Room.databaseBuilder(context,MusicDb::class.java,name)
-            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION, TASTE_ENGINE_V5_MIGRATION).build()
         try {
             val dao=fresh.dao()
             val row=dao.row("sc:1")!!
@@ -48,14 +48,21 @@ class DatabaseUpgradeTest {
             assertEquals(listOf("sc:1"),dao.mix("mix")!!.read().tracks)
             assertFalse(dao.stream("sc:1")!!.validFor(row.read(),false))
             assertEquals(listOf("Singer"),dao.queries().first())
-            dao.saveFeature(TrackFeaturesRow("sc:1","[\"calm\"]","Ambient","[]",82,0.3f,100L))
-            assertEquals("Ambient",dao.feature("sc:1")!!.toModel().genre)
+            dao.saveFeature(TrackFeaturesRow("sc:1","[\"calm\"]","Ambient","[]",82,0.3f,100L,bass=0.4f,brightness=0.35f,punch=0.25f,acousticSamples=2))
+            val feat = dao.feature("sc:1")!!.toModel()
+            assertEquals("Ambient",feat.genre)
+            assertEquals(0.4f,feat.bass,0.001f)
+            assertEquals(2,feat.acousticSamples)
             dao.saveFeedback(WaveFeedbackRow("sc:1","singer",2,false,200L,row.content))
             assertEquals(1,dao.feedbackSnapshot().size)
             dao.insertPlayEvent(PlayEventRow(trackId="sc:1",artist="Singer",genre="Ambient",durationMs=180_000L,playedAt=300L))
             assertEquals(1,dao.playEventsSnapshot().size)
             dao.saveSmartPlaylist(SmartPlaylistRow("custom:1","Night","{\"mood\":\"night\"}",400L))
             assertEquals(1,dao.observeSmartPlaylists().first().size)
+            dao.insertSignal(ListeningSignalRow(trackId="sc:1",canonicalKey="singer|test",artistKey="singer",type="complete",listenRatio=0.95f,listenedMs=170_000L,dayPart="night",fromAura=true,editions="",script="lat",createdAt=500L))
+            assertEquals(1,dao.signalsSnapshot().size)
+            dao.saveCoListen(CoListenEdgeRow(fromKey="a|1",toKey="b|2",fromArtist="a",toArtist="b",weight=2.0f,updatedAt=600L))
+            assertEquals(1,dao.coListenSnapshot().size)
         } finally { fresh.close() }
     }
 }

@@ -438,7 +438,20 @@ class Catalog @Inject constructor(
         emptyList()
     }
 
-    suspend fun relatedHybrid(track: Track): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun relatedHybrid(track: Track, dualSource: Boolean = false): List<Track> = withContext(Dispatchers.IO) {
+        if (dualSource) {
+            return@withContext supervisorScope {
+                val scDef = async {
+                    if (track.sc) {
+                        try { related(track) } catch (_: Exception) { ensureActive(); emptyList() }
+                    } else relatedSoundCloudFallback(track)
+                }
+                val ytDef = async { runCatching { youtubeRelated(track) }.getOrDefault(emptyList()) }
+                val primary = if (track.sc) scDef.await() else ytDef.await()
+                val secondary = if (track.sc) ytDef.await() else scDef.await()
+                (primary + secondary).distinctBy(Track::id).filterNot { it.id == track.id }
+            }
+        }
         if (track.sc) {
             val sc = try { related(track) } catch (_: Exception) { ensureActive(); emptyList() }
             if (sc.size >= 6) return@withContext sc
@@ -452,7 +465,7 @@ class Catalog @Inject constructor(
         }
     }
 
-    suspend fun moodTracks(mood: TrackMood, topGenre: String = ""): List<Track> = withContext(Dispatchers.IO) {
+    suspend fun moodTracks(mood: TrackMood, topGenre: String = "", artistHints: List<String> = emptyList()): List<Track> = withContext(Dispatchers.IO) {
         val baseQueries = when (mood) {
             TrackMood.AGGRESSIVE -> listOf("phonk aggressive", "dark trap rage")
             TrackMood.ENERGETIC -> listOf("energetic electronic dance", "upbeat hip hop workout")
@@ -461,8 +474,21 @@ class Catalog @Inject constructor(
             TrackMood.SAD -> listOf("sad melancholy indie", "post punk emotional")
             TrackMood.NIGHT -> listOf("synthwave night drive", "late night atmospheric")
         }
-        val q1 = if (topGenre.isNotBlank()) "${baseQueries.first()} $topGenre" else baseQueries.first()
-        val q2 = baseQueries.last()
+        val cleanHint = artistHints.map(::youtubeArtistName).firstOrNull(String::isNotBlank).orEmpty()
+        val moodWord = when (mood) {
+            TrackMood.AGGRESSIVE -> "aggressive"
+            TrackMood.ENERGETIC -> "energetic"
+            TrackMood.HAPPY -> "upbeat"
+            TrackMood.CALM -> "chill"
+            TrackMood.SAD -> "sad"
+            TrackMood.NIGHT -> "night"
+        }
+        val q1 = when {
+            cleanHint.isNotBlank() -> "$cleanHint $moodWord"
+            topGenre.isNotBlank() -> "${baseQueries.first()} $topGenre"
+            else -> baseQueries.first()
+        }
+        val q2 = if (cleanHint.isNotBlank()) "${baseQueries.first()} ${topGenre.ifBlank { "" }}".trim() else baseQueries.last()
         supervisorScope {
             val ytDeferred = async { runCatching { search(q1, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }.getOrDefault(emptyList()) }
             val scDeferred = async { runCatching { search(q2, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }.getOrDefault(emptyList()) }

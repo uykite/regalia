@@ -59,15 +59,35 @@ data class Lyrics(val lines: List<Line> = emptyList(), val plain: String = "")
     val track: Track, val liked: Long = 0, val lastPlay: Long = 0, val plays: Int = 0
 )
 @Serializable data class Mix(val id: String, val name: String, val tracks: List<String>)
-@Serializable data class Backup(val version: Int = 1, val tracks: List<LibraryTrack>, val playlists: List<Mix>) {
+@Serializable data class WaveFeedbackBackup(
+    val trackId: String,
+    val artistKey: String,
+    val rating: Int,
+    val disliked: Boolean,
+    val updatedAt: Long,
+    val track: Track? = null
+)
+@Serializable data class Backup(
+    val version: Int = 1,
+    val tracks: List<LibraryTrack>,
+    val playlists: List<Mix>,
+    val feedback: List<WaveFeedbackBackup> = emptyList(),
+    val signals: List<ListeningSignal> = emptyList(),
+    val coListen: List<CoListenEdge> = emptyList()
+) {
     fun checked(): Backup {
-        require(version == 1 && tracks.size <= 100_000 && playlists.size <= 10_000)
+        require(version in 1..2 && tracks.size <= 100_000 && playlists.size <= 10_000)
+        require(feedback.size <= 50_000 && signals.size <= 10_000 && coListen.size <= 5_000)
         val keys = tracks.map { it.track.id }.toSet()
         require(keys.size == tracks.size && playlists.distinctBy { it.id }.size == playlists.size)
         tracks.forEach { it.track.validate(); require(it.plays >= 0 && it.liked >= 0 && it.lastPlay >= 0) }
         playlists.forEach {
             require(it.id.matches(Regex("[a-zA-Z0-9-]{1,80}")) && it.name.isNotBlank())
             require(it.tracks.all(keys::contains))
+        }
+        feedback.forEach { fb ->
+            require(fb.trackId.isNotBlank())
+            fb.track?.validate()
         }
         return this
     }

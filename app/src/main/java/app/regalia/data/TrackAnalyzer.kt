@@ -132,19 +132,28 @@ class TrackAnalyzer @Inject constructor(
             }
         }
 
+        var wavePunch = -1f
         if (energy < 0f && track.wave.isNotBlank()) {
-            val waveEnergy = runCatching {
+            val waveMetrics = runCatching {
                 val samples = catalog.measuredWave(track)
-                if (samples.isEmpty()) -1f
+                if (samples.isEmpty()) null
                 else {
                     val rms = sqrt(samples.map { it * it }.average()).toFloat()
                     val highRatio = samples.count { it >= 0.72f }.toFloat() / samples.size
-                    (rms * 0.72f + highRatio * 0.55f).coerceIn(0f, 1f)
+                    val e = (rms * 0.72f + highRatio * 0.55f).coerceIn(0f, 1f)
+                    var diffSum = 0f
+                    for (i in 1 until samples.size) {
+                        val d = samples[i] - samples[i - 1]
+                        if (d > 0f) diffSum += d
+                    }
+                    val p = if (samples.size > 1) ((diffSum / (samples.size - 1)) * 2.8f).coerceIn(0f, 1f) else -1f
+                    e to p
                 }
-            }.getOrDefault(-1f)
+            }.getOrNull()
             currentCoroutineContext().ensureActive()
-            if (waveEnergy >= 0f) {
-                energy = waveEnergy
+            if (waveMetrics != null) {
+                energy = waveMetrics.first
+                wavePunch = waveMetrics.second
                 networkSucceeded = true
             }
         }
@@ -156,7 +165,8 @@ class TrackAnalyzer @Inject constructor(
             tags = tags,
             bpm = bpm,
             energy = energy,
-            durationMs = track.duration
+            durationMs = track.duration,
+            punch = wavePunch
         )
 
         val shouldPersist = networkSucceeded || moods.isNotEmpty() || genre.isNotBlank()
@@ -167,7 +177,8 @@ class TrackAnalyzer @Inject constructor(
             tags = tags.distinct().take(12),
             bpm = bpm,
             energy = energy,
-            analyzedAt = if (shouldPersist) System.currentTimeMillis() else 0L
+            analyzedAt = if (shouldPersist) System.currentTimeMillis() else 0L,
+            punch = wavePunch
         )
     }
 

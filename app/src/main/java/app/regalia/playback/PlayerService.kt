@@ -219,6 +219,18 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     internal lateinit var player: ExoPlayer
     internal lateinit var session: MediaLibrarySession
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val acousticAccumulator = AcousticAccumulator()
+    private var trackedSong: Track? = null
+    private var activePlayMs = 0L
+    private var lastTickRealtimeMs = 0L
+    private var lastElapsedMs = 0L
+    private var maxElapsedMs = 0L
+    private var trackedDurMs = 0L
+    private var rewindCount = 0
+    private var trackedFromAura = false
+    private var finalizedCurrent = false
+    private var lastPositiveTrack: Pair<Track, Long>? = null
     private var prefs = Prefs()
     private var latestLib = Library()
     private val autoSearchCache = linkedMapOf<String, List<MediaItem>>()
@@ -341,26 +353,77 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         RegaliaWidgetUpdater.updateAll(this, cur, liked, playback.waveActive.value)
     }
 
-    private suspend fun buildAutoAuraQueue(mood: TrackMood?): List<Track> {
+    private suspend fun buildAutoAuraQueue(mood: TrackMood?): List<Track> = supervisorScope {
         val lib = library.library.first()
+        val fb = library.waveFeedback.first()
+        val sigs = library.listeningSignals.first()
+        val edges = library.coListenEdges.first()
+        val feats = library.features.first()
         val local = localAudio.tracks.value
         if (!audio.online()) {
             val saved = lib.downloads.mapNotNull(lib.byId::get) + local
-            return saved.distinctBy(Track::id).shuffled().take(25)
+            return@supervisorScope saved.distinctBy(Track::id).shuffled().take(25)
         }
-        val candidates = mutableListOf<Track>()
-        if (mood != null) {
-            runCatching { catalog.moodTracks(mood, "") }.getOrNull()?.let { candidates += it }
+        val config = WaveConfig(mood = mood)
+        val recentPlayedAt = lib.rows.asSequence()
+            .filter { it.lastPlay > 0L }
+            .associate { canonicalTrackKey(it.track) to it.lastPlay }
+        val profile = SmartWaveEngine.buildTasteProfile(
+            likes = lib.likes,
+            recent = lib.recent,
+            frequent = lib.frequent,
+            feedback = fb,
+            features = feats,
+            recentPlayedAt = recentPlayedAt,
+            signals = sigs,
+            coListen = edges,
+            trackLookup = lib.byId
+        )
+        val seeds = SmartWaveEngine.selectSeeds(
+            likes = lib.likes,
+            recent = lib.recent,
+            frequent = lib.frequent,
+            feedback = fb,
+            config = config,
+            features = feats,
+            count = 4,
+            signals = sigs,
+            vibe = profile.vibe
+        )
+        val candidates = mutableListOf<WaveCandidate>()
+        val seedJobs = seeds.mapIndexed { idx, (seed, weight) ->
+            async {
+                runCatching { catalog.relatedHybrid(seed, dualSource = idx == 0) }.getOrDefault(emptyList())
+                    .map { WaveCandidate(track = it, seedTrack = seed, seedWeight = weight) }
+            }
         }
-        val seed = lib.likes.firstOrNull() ?: lib.recent.firstOrNull()
-        if (seed != null && !seed.local) {
-            runCatching { catalog.relatedHybrid(seed) }.getOrNull()?.let { candidates += it }
+        val moodJob = mood?.let { m ->
+            val topGenre = profile.genreAffinity.entries.maxByOrNull { it.value }?.key.orEmpty()
+            async {
+                runCatching { catalog.moodTracks(m, topGenre, profile.vibe?.topDisplayArtistsNow.orEmpty()) }
+                    .getOrDefault(emptyList())
+                    .map { WaveCandidate(track = it, seedWeight = 1.6, fromMoodQuery = true) }
+            }
+        }
+        seedJobs.forEach { candidates += it.await() }
+        moodJob?.let { candidates += it.await() }
+        if (lib.likes.isNotEmpty()) {
+            candidates += lib.likes.take(20).map { WaveCandidate(track = it, seedWeight = 1.1) }
         }
         if (candidates.size < 8) {
-            runCatching { catalog.charts("all-music") }.getOrNull()?.let { candidates += it }
+            runCatching { catalog.charts("all-music") }.getOrNull()?.let { charts ->
+                candidates += charts.map { WaveCandidate(track = it, seedWeight = 0.8) }
+            }
         }
-        if (candidates.isEmpty()) candidates += lib.likes + local
-        return candidates.distinctBy(Track::id).take(30)
+        val picks = SmartWaveEngine.rankAndSample(
+            candidates = candidates,
+            profile = profile,
+            config = config,
+            features = feats,
+            alreadyPlayedKeys = emptySet(),
+            count = 25
+        ).map { it.track }
+        picks.ifEmpty { (lib.likes + local).distinctBy(Track::id).take(25) }
     }
 
     private val libraryCallback = object : MediaLibrarySession.Callback {
@@ -538,7 +601,19 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         setMediaNotificationProvider(DefaultMediaNotificationProvider.Builder(this).build().apply {
             setSmallIcon(R.drawable.ic_regalia_small)
         })
-        primaryDsp = RegaliaAudioProcessor { levels -> playback.audioLevels.value = levels }
+        primaryDsp = RegaliaAudioProcessor { levels ->
+            playback.audioLevels.value = levels
+            if (trackedSong != null && levels.rms > 0.01f) {
+                acousticAccumulator.push(
+                    rms = levels.rms,
+                    bass = levels.bass,
+                    mid = levels.mid,
+                    treble = levels.treble,
+                    bands = levels.bands,
+                    frameMs = SystemClock.elapsedRealtime()
+                )
+            }
+        }
         player = ExoPlayer.Builder(this, buildDspRenderersFactory(primaryDsp), ResolvingFactory(this, audio))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
@@ -592,13 +667,80 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
     override fun onAudioSessionIdChanged(audioSessionId: Int) { applyFx() }
     private fun applyFx() { playback.fxLimited.value = !effects.apply(player.audioSessionId,prefs.tone) }
+    private fun finalizeTrackedSong(naturalEnd: Boolean) {
+        val song = trackedSong ?: return
+        if (finalizedCurrent) return
+        finalizedCurrent = true
+        val listened = activePlayMs
+        val dur = trackedDurMs.takeIf { it > 0L } ?: song.duration
+        val maxPos = maxElapsedMs
+        val rewinds = rewindCount
+        val fromAura = trackedFromAura
+        val acoustic = acousticAccumulator.snapshot()
+        acousticAccumulator.reset()
+        val nowMs = System.currentTimeMillis()
+        val ratio = when {
+            dur > 0L -> (maxOf(listened, maxPos).toFloat() / dur.toFloat()).coerceIn(0f, 3f)
+            else -> 0f
+        }
+        val signalType = when {
+            rewinds > 0 && listened >= 18_000L -> SignalType.REPLAY
+            naturalEnd || (dur > 0L && listened >= dur * 0.72) || ratio >= 0.72f || listened >= 95_000L -> SignalType.COMPLETE
+            listened >= 42_000L || (dur > 0L && ratio >= 0.38f) -> SignalType.PARTIAL_LISTEN
+            listened in 1_200L..14_999L && dur > 40_000L && !naturalEnd -> SignalType.QUICK_SKIP
+            listened >= 15_000L && ratio < 0.38f && !naturalEnd -> SignalType.MID_SKIP
+            else -> null
+        }
+        val prevPositive = lastPositiveTrack
+        if (signalType == SignalType.COMPLETE || signalType == SignalType.REPLAY) {
+            lastPositiveTrack = song to nowMs
+        }
+        if (acoustic != null || signalType != null) {
+            telemetryScope.launch {
+                if (acoustic != null) {
+                    runCatching { library.mergeAcousticFeatures(song, acoustic) }
+                }
+                if (signalType != null) {
+                    runCatching {
+                        library.recordSignal(
+                            track = song,
+                            type = signalType,
+                            listenRatio = ratio,
+                            listenedMs = listened,
+                            fromAura = fromAura,
+                            nowMs = nowMs
+                        )
+                    }
+                    if ((signalType == SignalType.COMPLETE || signalType == SignalType.REPLAY) &&
+                        prevPositive != null && (nowMs - prevPositive.second) <= 30 * 60_000L
+                    ) {
+                        val delta = if (signalType == SignalType.REPLAY) 1.5f else 1.0f
+                        runCatching { library.recordCoListen(prevPositive.first, song, delta, nowMs) }
+                    }
+                }
+            }
+        }
+    }
+
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        val naturalEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO
+        finalizeTrackedSong(naturalEnd = naturalEnd)
         played = false
         val newId = mediaItem?.mediaId
         if (newId != lastTrackId) {
             playback.loop.value = LoopRange()
             lastTrackId = newId
         }
+        trackedSong = mediaItem?.song
+        activePlayMs = 0L
+        lastTickRealtimeMs = 0L
+        lastElapsedMs = 0L
+        maxElapsedMs = 0L
+        trackedDurMs = mediaItem?.song?.duration ?: 0L
+        rewindCount = 0
+        trackedFromAura = playback.waveActive.value
+        finalizedCurrent = false
+        acousticAccumulator.reset()
         applyRecordingRate(mediaItem)
         error = null
         radioJob?.cancel()
@@ -638,7 +780,10 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     }
     override fun onPlaybackStateChanged(state: Int) {
         if (state == Player.STATE_BUFFERING) error = null
-        if (state == Player.STATE_ENDED && atEnd) { player.pause(); timer(0) }
+        if (state == Player.STATE_ENDED) {
+            finalizeTrackedSong(naturalEnd = true)
+            if (atEnd) { player.pause(); timer(0) }
+        }
         val song = current ?: return
         if (state != Player.STATE_READY) return
         consecutiveWaveSkips = 0
@@ -764,7 +909,37 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             playback.seek(activeLoop.startMs!!)
             return
         }
-        if (player.isPlaying && !played && elapsed >= minOf(2500L,duration / 2)) {
+        if (trackedSong?.id != song.id) {
+            trackedSong = song
+            activePlayMs = 0L
+            lastTickRealtimeMs = 0L
+            lastElapsedMs = elapsed
+            maxElapsedMs = elapsed
+            trackedDurMs = duration
+            rewindCount = 0
+            trackedFromAura = playback.waveActive.value
+            finalizedCurrent = false
+            acousticAccumulator.reset()
+        }
+        val nowRt = SystemClock.elapsedRealtime()
+        if (player.isPlaying) {
+            if (lastTickRealtimeMs > 0L) {
+                val delta = nowRt - lastTickRealtimeMs
+                if (delta in 1L..2500L) activePlayMs += delta
+            }
+            if (!activeLoop.active && lastElapsedMs - elapsed >= 12_000L && lastElapsedMs > 18_000L) {
+                rewindCount++
+            }
+            if (elapsed > maxElapsedMs) maxElapsedMs = elapsed
+            if (duration > 0L) trackedDurMs = duration
+            lastElapsedMs = elapsed
+            lastTickRealtimeMs = nowRt
+        } else {
+            lastTickRealtimeMs = 0L
+        }
+        // Only count as a real play after meaningful listening (not a 2.5s skip!)
+        val minPlayMs = if (duration > 0L) minOf(25_000L, (duration * 0.45).toLong().coerceAtLeast(8_000L)) else 20_000L
+        if (player.isPlaying && !played && activePlayMs >= minPlayMs) {
             played = true
             scope.launch { library.played(song) }
         }
@@ -841,6 +1016,7 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         }
     }
     override fun onDestroy() {
+        finalizeTrackedSong(naturalEnd = false)
         playback.service = null
         rampJob?.cancel()
         cancelCrossfade()

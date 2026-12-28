@@ -68,7 +68,11 @@ data class TrackFeaturesRow(
     val tags: String,
     val bpm: Int,
     val energy: Float,
-    val analyzedAt: Long
+    val analyzedAt: Long,
+    @ColumnInfo(defaultValue = "-1.0") val bass: Float = -1f,
+    @ColumnInfo(defaultValue = "-1.0") val brightness: Float = -1f,
+    @ColumnInfo(defaultValue = "-1.0") val punch: Float = -1f,
+    @ColumnInfo(defaultValue = "0") val acousticSamples: Int = 0
 ) {
     fun toModel(): TrackFeatures = TrackFeatures(
         trackId = id,
@@ -77,7 +81,11 @@ data class TrackFeaturesRow(
         tags = runCatching { json.decodeFromString<List<String>>(tags) }.getOrDefault(emptyList()),
         bpm = bpm,
         energy = energy,
-        analyzedAt = analyzedAt
+        analyzedAt = analyzedAt,
+        bass = bass,
+        brightness = brightness,
+        punch = punch,
+        acousticSamples = acousticSamples
     )
 }
 
@@ -154,6 +162,92 @@ val PLAY_EVENTS_V4_MIGRATION = object : Migration(3, 4) {
     }
 }
 
+@Entity(
+    tableName = "listening_signals",
+    indices = [
+        Index(value = ["createdAt"]),
+        Index(value = ["trackId"]),
+        Index(value = ["artistKey"])
+    ]
+)
+data class ListeningSignalRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackId: String,
+    val canonicalKey: String,
+    val artistKey: String,
+    val type: String,
+    val listenRatio: Float,
+    val listenedMs: Long,
+    val dayPart: String,
+    val fromAura: Boolean,
+    val editions: String,
+    val script: String,
+    val createdAt: Long
+) {
+    fun toModel(): ListeningSignal = ListeningSignal(
+        id = id,
+        trackId = trackId,
+        canonicalKey = canonicalKey,
+        artistKey = artistKey,
+        type = type,
+        listenRatio = listenRatio,
+        listenedMs = listenedMs,
+        dayPart = dayPart,
+        fromAura = fromAura,
+        editions = editions,
+        script = script,
+        createdAt = createdAt
+    )
+}
+
+@Entity(
+    tableName = "colisten_edges",
+    primaryKeys = ["fromKey", "toKey"],
+    indices = [
+        Index(value = ["fromKey"]),
+        Index(value = ["fromArtist"]),
+        Index(value = ["updatedAt"])
+    ]
+)
+data class CoListenEdgeRow(
+    val fromKey: String,
+    val toKey: String,
+    val fromArtist: String,
+    val toArtist: String,
+    val weight: Float,
+    val updatedAt: Long
+) {
+    fun toModel(): CoListenEdge = CoListenEdge(
+        fromKey = fromKey,
+        toKey = toKey,
+        fromArtist = fromArtist,
+        toArtist = toArtist,
+        weight = weight,
+        updatedAt = updatedAt
+    )
+}
+
+val TASTE_ENGINE_V5_MIGRATION = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `track_features` ADD COLUMN `bass` REAL NOT NULL DEFAULT -1.0")
+        db.execSQL("ALTER TABLE `track_features` ADD COLUMN `brightness` REAL NOT NULL DEFAULT -1.0")
+        db.execSQL("ALTER TABLE `track_features` ADD COLUMN `punch` REAL NOT NULL DEFAULT -1.0")
+        db.execSQL("ALTER TABLE `track_features` ADD COLUMN `acousticSamples` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `listening_signals` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `trackId` TEXT NOT NULL, `canonicalKey` TEXT NOT NULL, `artistKey` TEXT NOT NULL, `type` TEXT NOT NULL, `listenRatio` REAL NOT NULL, `listenedMs` INTEGER NOT NULL, `dayPart` TEXT NOT NULL, `fromAura` INTEGER NOT NULL, `editions` TEXT NOT NULL, `script` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_signals_createdAt` ON `listening_signals` (`createdAt`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_signals_trackId` ON `listening_signals` (`trackId`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_listening_signals_artistKey` ON `listening_signals` (`artistKey`)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `colisten_edges` (`fromKey` TEXT NOT NULL, `toKey` TEXT NOT NULL, `fromArtist` TEXT NOT NULL, `toArtist` TEXT NOT NULL, `weight` REAL NOT NULL, `updatedAt` INTEGER NOT NULL, PRIMARY KEY(`fromKey`, `toKey`))"""
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_colisten_edges_fromKey` ON `colisten_edges` (`fromKey`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_colisten_edges_fromArtist` ON `colisten_edges` (`fromArtist`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_colisten_edges_updatedAt` ON `colisten_edges` (`updatedAt`)")
+    }
+}
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM tracks") fun observe(): Flow<List<Row>>
@@ -188,15 +282,27 @@ interface LibraryDao {
     @Query("SELECT * FROM smart_playlists ORDER BY createdAt DESC") fun observeSmartPlaylists(): Flow<List<SmartPlaylistRow>>
     @Upsert suspend fun saveSmartPlaylist(row: SmartPlaylistRow)
     @Query("DELETE FROM smart_playlists WHERE id=:id") suspend fun deleteSmartPlaylist(id: String)
+    @Query("SELECT * FROM listening_signals ORDER BY createdAt DESC LIMIT 2500") fun observeSignals(): Flow<List<ListeningSignalRow>>
+    @Query("SELECT * FROM listening_signals ORDER BY createdAt DESC LIMIT 2500") suspend fun signalsSnapshot(): List<ListeningSignalRow>
+    @Insert suspend fun insertSignal(row: ListeningSignalRow)
+    @Query("DELETE FROM listening_signals WHERE id NOT IN (SELECT id FROM listening_signals ORDER BY createdAt DESC LIMIT 2500)") suspend fun trimSignals()
+    @Query("DELETE FROM listening_signals") suspend fun clearSignals()
+    @Query("SELECT * FROM colisten_edges ORDER BY updatedAt DESC LIMIT 1500") fun observeCoListen(): Flow<List<CoListenEdgeRow>>
+    @Query("SELECT * FROM colisten_edges ORDER BY updatedAt DESC LIMIT 1500") suspend fun coListenSnapshot(): List<CoListenEdgeRow>
+    @Query("SELECT * FROM colisten_edges WHERE fromKey=:fromKey AND toKey=:toKey") suspend fun coListenEdge(fromKey: String, toKey: String): CoListenEdgeRow?
+    @Upsert suspend fun saveCoListen(row: CoListenEdgeRow)
+    @Query("DELETE FROM colisten_edges WHERE (fromKey || '||' || toKey) NOT IN (SELECT (fromKey || '||' || toKey) FROM colisten_edges ORDER BY updatedAt DESC LIMIT 1500)") suspend fun trimCoListen()
+    @Query("DELETE FROM colisten_edges") suspend fun clearCoListen()
 }
 
 @Database(
     entities = [
         Row::class, MixRow::class, Address::class, QueryRow::class,
         TrackFeaturesRow::class, WaveFeedbackRow::class,
-        PlayEventRow::class, SmartPlaylistRow::class
+        PlayEventRow::class, SmartPlaylistRow::class,
+        ListeningSignalRow::class, CoListenEdgeRow::class
     ],
-    version = 4
+    version = 5
 )
 abstract class MusicDb : RoomDatabase() { abstract fun dao(): LibraryDao }
 
@@ -227,15 +333,128 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     val customSmartPlaylists: Flow<List<SmartPlaylist>> = dao.observeSmartPlaylists()
         .map { rows -> rows.map { it.toModel() } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val listeningSignals: Flow<List<ListeningSignal>> = dao.observeSignals()
+        .map { rows -> rows.map { it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val coListenEdges: Flow<List<CoListenEdge>> = dao.observeCoListen()
+        .map { rows -> rows.map { it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+
+    private fun editionsTag(track: Track): String {
+        val tracked = setOf("slow", "speed", "remix", "stage", "cover", "acoustic", "instrumental", "beat", "vocal")
+        return versions(normalized(track.title)).intersect(tracked).sorted().joinToString(",")
+    }
+
+    suspend fun recordSignal(
+        track: Track,
+        type: SignalType,
+        listenRatio: Float = 0f,
+        listenedMs: Long = 0L,
+        fromAura: Boolean = false,
+        nowMs: Long = System.currentTimeMillis()
+    ) = db.withTransaction {
+        dao.save(row(track))
+        dao.insertSignal(
+            ListeningSignalRow(
+                trackId = track.id,
+                canonicalKey = canonicalTrackKey(track),
+                artistKey = mainArtist(track.artist),
+                type = type.id,
+                listenRatio = listenRatio.coerceIn(0f, 5f),
+                listenedMs = listenedMs.coerceAtLeast(0L),
+                dayPart = dayPartOf(nowMs).id,
+                fromAura = fromAura,
+                editions = editionsTag(track),
+                script = detectTrackScript(track.title, track.artist),
+                createdAt = nowMs
+            )
+        )
+        dao.trimSignals()
+    }
+
+    suspend fun recordCoListen(
+        from: Track,
+        to: Track,
+        weightDelta: Float = 1f,
+        nowMs: Long = System.currentTimeMillis()
+    ) = db.withTransaction {
+        val fk = canonicalTrackKey(from)
+        val tk = canonicalTrackKey(to)
+        if (fk.isBlank() || tk.isBlank() || fk == tk) return@withTransaction
+        val existing = dao.coListenEdge(fk, tk)
+        val nextWeight = ((existing?.weight ?: 0f) + weightDelta).coerceIn(0.1f, 20f)
+        dao.saveCoListen(
+            CoListenEdgeRow(
+                fromKey = fk,
+                toKey = tk,
+                fromArtist = mainArtist(from.artist),
+                toArtist = mainArtist(to.artist),
+                weight = nextWeight,
+                updatedAt = nowMs
+            )
+        )
+        dao.trimCoListen()
+    }
+
+    suspend fun mergeAcousticFeatures(track: Track, incoming: AcousticSignature) = db.withTransaction {
+        if (!incoming.valid) return@withTransaction
+        val existing = dao.feature(track.id)?.toModel()
+        val oldSig = existing?.let {
+            AcousticSignature(
+                energy = it.energy,
+                bass = it.bass,
+                brightness = it.brightness,
+                punch = it.punch,
+                tempoHint = it.bpm,
+                sampleCount = it.acousticSamples
+            )
+        }
+        val merged = mergeAcoustic(oldSig, incoming)
+        val genre = existing?.genre?.ifBlank { track.genre } ?: track.genre
+        val tags = (existing?.tags.orEmpty() + track.tags).distinct().take(12)
+        val bpm = when {
+            existing != null && existing.bpm in 45..240 -> existing.bpm
+            merged.tempoHint in 45..240 -> merged.tempoHint
+            else -> 0
+        }
+        val moods = classifyTrackMoods(
+            title = track.title,
+            artist = track.artist,
+            genre = genre,
+            tags = tags,
+            bpm = bpm,
+            energy = merged.energy,
+            durationMs = track.duration,
+            bass = merged.bass,
+            brightness = merged.brightness,
+            punch = merged.punch
+        )
+        dao.saveFeature(
+            TrackFeaturesRow(
+                id = track.id,
+                moods = json.encodeToString(moods.map(TrackMood::id)),
+                genre = genre,
+                tags = json.encodeToString(tags),
+                bpm = bpm,
+                energy = merged.energy,
+                analyzedAt = maxOf(existing?.analyzedAt ?: 0L, System.currentTimeMillis()),
+                bass = merged.bass,
+                brightness = merged.brightness,
+                punch = merged.punch,
+                acousticSamples = merged.sampleCount
+            )
+        )
+    }
 
     private suspend fun row(track: Track): Row {
         val content = json.encodeToString(track)
         return dao.row(track.id)?.copy(content = content) ?: Row(track.id, content)
     }
     suspend fun like(track: Track) = db.withTransaction {
+        val now = System.currentTimeMillis()
         val item = row(track)
         val nowLiked = item.liked == 0L
-        dao.save(item.copy(liked = if (nowLiked) System.currentTimeMillis() else 0))
+        dao.save(item.copy(liked = if (nowLiked) now else 0))
         if (nowLiked) {
             dao.saveFeedback(
                 WaveFeedbackRow(
@@ -243,10 +462,26 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
                     artistKey = mainArtist(track.artist),
                     rating = 2,
                     disliked = false,
-                    updatedAt = System.currentTimeMillis(),
+                    updatedAt = now,
                     trackJson = json.encodeToString(track)
                 )
             )
+            dao.insertSignal(
+                ListeningSignalRow(
+                    trackId = track.id,
+                    canonicalKey = canonicalTrackKey(track),
+                    artistKey = mainArtist(track.artist),
+                    type = SignalType.LIKE.id,
+                    listenRatio = 1f,
+                    listenedMs = 0L,
+                    dayPart = dayPartOf(now).id,
+                    fromAura = false,
+                    editions = editionsTag(track),
+                    script = detectTrackScript(track.title, track.artist),
+                    createdAt = now
+                )
+            )
+            dao.trimSignals()
         } else {
             dao.removeFeedback(track.id)
         }
@@ -256,6 +491,12 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
         dao.save(item.copy(liked = if (liked) item.liked.takeIf { it > 0L } ?: System.currentTimeMillis() else 0L))
     }
     suspend fun saveFeatures(features: TrackFeatures) = db.withTransaction {
+        val existing = dao.feature(features.trackId)
+        val bass = if (features.bass >= 0f) features.bass else existing?.bass ?: -1f
+        val brightness = if (features.brightness >= 0f) features.brightness else existing?.brightness ?: -1f
+        val punch = if (features.punch >= 0f) features.punch else existing?.punch ?: -1f
+        val samples = if (features.acousticSamples > 0) features.acousticSamples else existing?.acousticSamples ?: 0
+        val energy = if (features.energy >= 0f) features.energy else existing?.energy ?: -1f
         dao.saveFeature(
             TrackFeaturesRow(
                 id = features.trackId,
@@ -263,8 +504,12 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
                 genre = features.genre,
                 tags = json.encodeToString(features.tags),
                 bpm = features.bpm,
-                energy = features.energy,
-                analyzedAt = features.analyzedAt
+                energy = energy,
+                analyzedAt = features.analyzedAt,
+                bass = bass,
+                brightness = brightness,
+                punch = punch,
+                acousticSamples = samples
             )
         )
     }
@@ -290,14 +535,50 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
             if (existing != null && existing.liked > 0L) {
                 dao.save(existing.copy(liked = 0L))
             }
+            dao.insertSignal(
+                ListeningSignalRow(
+                    trackId = track.id,
+                    canonicalKey = canonicalTrackKey(track),
+                    artistKey = mainArtist(track.artist),
+                    type = SignalType.DISLIKE.id,
+                    listenRatio = 0f,
+                    listenedMs = 0L,
+                    dayPart = dayPartOf(now).id,
+                    fromAura = true,
+                    editions = editionsTag(track),
+                    script = detectTrackScript(track.title, track.artist),
+                    createdAt = now
+                )
+            )
+            dao.trimSignals()
         } else if (rating >= 2) {
             val item = row(track)
             dao.save(item.copy(liked = item.liked.takeIf { it > 0L } ?: now))
+            dao.insertSignal(
+                ListeningSignalRow(
+                    trackId = track.id,
+                    canonicalKey = canonicalTrackKey(track),
+                    artistKey = mainArtist(track.artist),
+                    type = SignalType.LIKE.id,
+                    listenRatio = 1f,
+                    listenedMs = 0L,
+                    dayPart = dayPartOf(now).id,
+                    fromAura = true,
+                    editions = editionsTag(track),
+                    script = detectTrackScript(track.title, track.artist),
+                    createdAt = now
+                )
+            )
+            dao.trimSignals()
         }
     }
     suspend fun unDislike(trackId: String) = db.withTransaction { dao.removeFeedback(trackId) }
     suspend fun clearDislikes() = db.withTransaction { dao.clearDislikes() }
-    suspend fun resetWaveTaste() = db.withTransaction { dao.clearAllFeedback() }
+    suspend fun resetWaveTaste() = db.withTransaction {
+        dao.clearAllFeedback()
+        dao.clearSignals()
+        dao.clearCoListen()
+    }
     suspend fun played(track: Track) = db.withTransaction {
         val now = System.currentTimeMillis()
         val item = row(track)
@@ -377,7 +658,22 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
         val lists = dao.mixes().map { it.read() }
         val used = lists.flatMap { it.tracks }.toSet()
         val items = dao.snapshot().filter { it.liked > 0 || it.lastPlay > 0 || it.id in used }
-        json.encodeToString(Backup(tracks = items.map { it.item() }, playlists = lists))
+        val fb = dao.feedbackSnapshot().map { row ->
+            val m = row.toModel()
+            WaveFeedbackBackup(m.trackId, m.artistKey, m.rating, m.disliked, m.updatedAt, m.track)
+        }
+        val sigs = dao.signalsSnapshot().take(1500).map { it.toModel() }
+        val edges = dao.coListenSnapshot().take(800).map { it.toModel() }
+        json.encodeToString(
+            Backup(
+                version = 2,
+                tracks = items.map { it.item() },
+                playlists = lists,
+                feedback = fb,
+                signals = sigs,
+                coListen = edges
+            )
+        )
     }
     suspend fun restore(raw: String) {
         val backup = json.decodeFromString<Backup>(raw).checked()
@@ -388,6 +684,52 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
                     plays = maxOf(it.plays,row.plays)))
             }
             backup.playlists.forEach { dao.save(MixRow(it.id,it.name,json.encodeToString(it.tracks))) }
+            backup.feedback.forEach { fb ->
+                val existing = dao.feedback(fb.trackId)
+                if (existing == null || fb.updatedAt >= existing.updatedAt) {
+                    dao.saveFeedback(
+                        WaveFeedbackRow(
+                            trackId = fb.trackId,
+                            artistKey = fb.artistKey,
+                            rating = fb.rating,
+                            disliked = fb.disliked,
+                            updatedAt = fb.updatedAt,
+                            trackJson = fb.track?.let { json.encodeToString(it) }.orEmpty()
+                        )
+                    )
+                }
+            }
+            val existingSigKeys = dao.signalsSnapshot().mapTo(mutableSetOf()) { "${it.trackId}|${it.type}|${it.createdAt}" }
+            backup.signals.forEach { sig ->
+                val dedup = "${sig.trackId}|${sig.type}|${sig.createdAt}"
+                if (existingSigKeys.add(dedup)) {
+                    dao.insertSignal(
+                        ListeningSignalRow(
+                            trackId = sig.trackId,
+                            canonicalKey = sig.canonicalKey,
+                            artistKey = sig.artistKey,
+                            type = sig.type,
+                            listenRatio = sig.listenRatio,
+                            listenedMs = sig.listenedMs,
+                            dayPart = sig.dayPart,
+                            fromAura = sig.fromAura,
+                            editions = sig.editions,
+                            script = sig.script,
+                            createdAt = sig.createdAt
+                        )
+                    )
+                }
+            }
+            if (backup.signals.isNotEmpty()) dao.trimSignals()
+            backup.coListen.forEach { edge ->
+                val existing = dao.coListenEdge(edge.fromKey, edge.toKey)
+                val mergedWeight = maxOf(existing?.weight ?: 0f, edge.weight).coerceIn(0.1f, 20f)
+                val mergedStamp = maxOf(existing?.updatedAt ?: 0L, edge.updatedAt)
+                dao.saveCoListen(
+                    CoListenEdgeRow(edge.fromKey, edge.toKey, edge.fromArtist, edge.toArtist, mergedWeight, mergedStamp)
+                )
+            }
+            if (backup.coListen.isNotEmpty()) dao.trimCoListen()
         }
     }
 }
