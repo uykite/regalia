@@ -248,6 +248,72 @@ val TASTE_ENGINE_V5_MIGRATION = object : Migration(4, 5) {
     }
 }
 
+@Entity(tableName = "track_mix_profiles")
+data class TrackMixProfileRow(
+    @PrimaryKey val trackId: String,
+    val bpm: Float,
+    val bpmConfidence: Float,
+    val beatPhaseMs: Long,
+    val camelot: String,
+    val keyConfidence: Float,
+    val cueInMs: Long,
+    val cueOutMs: Long,
+    val loudnessRmsDb: Float,
+    val introVocalRatio: Float,
+    val outroVocalRatio: Float,
+    val introEnergy: Float,
+    val outroEnergy: Float,
+    val outroEnvelopeJson: String,
+    val introEnvelopeJson: String,
+    val analyzedAt: Long
+) {
+    fun toModel(): TrackMixProfile = TrackMixProfile(
+        trackId = trackId,
+        bpm = bpm,
+        bpmConfidence = bpmConfidence,
+        beatPhaseMs = beatPhaseMs,
+        camelot = camelot,
+        keyConfidence = keyConfidence,
+        cueInMs = cueInMs,
+        cueOutMs = cueOutMs,
+        loudnessRmsDb = loudnessRmsDb,
+        introVocalRatio = introVocalRatio,
+        outroVocalRatio = outroVocalRatio,
+        introEnergy = introEnergy,
+        outroEnergy = outroEnergy,
+        outroEnvelope = runCatching { json.decodeFromString<List<Float>>(outroEnvelopeJson) }.getOrDefault(emptyList()),
+        introEnvelope = runCatching { json.decodeFromString<List<Float>>(introEnvelopeJson) }.getOrDefault(emptyList()),
+        analyzedAt = analyzedAt
+    )
+}
+
+fun TrackMixProfile.toRow(): TrackMixProfileRow = TrackMixProfileRow(
+    trackId = trackId,
+    bpm = bpm,
+    bpmConfidence = bpmConfidence,
+    beatPhaseMs = beatPhaseMs,
+    camelot = camelot,
+    keyConfidence = keyConfidence,
+    cueInMs = cueInMs,
+    cueOutMs = cueOutMs,
+    loudnessRmsDb = loudnessRmsDb,
+    introVocalRatio = introVocalRatio,
+    outroVocalRatio = outroVocalRatio,
+    introEnergy = introEnergy,
+    outroEnergy = outroEnergy,
+    outroEnvelopeJson = json.encodeToString(outroEnvelope),
+    introEnvelopeJson = json.encodeToString(introEnvelope),
+    analyzedAt = analyzedAt
+)
+
+val MIX_PROFILES_V6_MIGRATION = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS `track_mix_profiles` (`trackId` TEXT NOT NULL, `bpm` REAL NOT NULL, `bpmConfidence` REAL NOT NULL, `beatPhaseMs` INTEGER NOT NULL, `camelot` TEXT NOT NULL, `keyConfidence` REAL NOT NULL, `cueInMs` INTEGER NOT NULL, `cueOutMs` INTEGER NOT NULL, `loudnessRmsDb` REAL NOT NULL, `introVocalRatio` REAL NOT NULL, `outroVocalRatio` REAL NOT NULL, `introEnergy` REAL NOT NULL, `outroEnergy` REAL NOT NULL, `outroEnvelopeJson` TEXT NOT NULL, `introEnvelopeJson` TEXT NOT NULL, `analyzedAt` INTEGER NOT NULL, PRIMARY KEY(`trackId`))"""
+        )
+    }
+}
+
 @Dao
 interface LibraryDao {
     @Query("SELECT * FROM tracks") fun observe(): Flow<List<Row>>
@@ -293,6 +359,9 @@ interface LibraryDao {
     @Upsert suspend fun saveCoListen(row: CoListenEdgeRow)
     @Query("DELETE FROM colisten_edges WHERE (fromKey || '||' || toKey) NOT IN (SELECT (fromKey || '||' || toKey) FROM colisten_edges ORDER BY updatedAt DESC LIMIT 1500)") suspend fun trimCoListen()
     @Query("DELETE FROM colisten_edges") suspend fun clearCoListen()
+    @Query("SELECT * FROM track_mix_profiles") fun observeMixProfiles(): Flow<List<TrackMixProfileRow>>
+    @Query("SELECT * FROM track_mix_profiles WHERE trackId=:id") suspend fun mixProfile(id: String): TrackMixProfileRow?
+    @Upsert suspend fun saveMixProfile(row: TrackMixProfileRow)
 }
 
 @Database(
@@ -300,15 +369,17 @@ interface LibraryDao {
         Row::class, MixRow::class, Address::class, QueryRow::class,
         TrackFeaturesRow::class, WaveFeedbackRow::class,
         PlayEventRow::class, SmartPlaylistRow::class,
-        ListeningSignalRow::class, CoListenEdgeRow::class
+        ListeningSignalRow::class, CoListenEdgeRow::class,
+        TrackMixProfileRow::class
     ],
-    version = 5
+    version = 6
 )
 abstract class MusicDb : RoomDatabase() { abstract fun dao(): LibraryDao }
 
 data class Library(val rows: List<LibraryTrack> = emptyList(), val mixes: List<Mix> = emptyList(),
                    val downloads: Set<String> = emptySet()) {
     val byId = rows.associate { it.track.id to it.track }
+    val likedIds: Set<String> = rows.asSequence().filter { it.liked > 0 }.mapTo(HashSet()) { it.track.id }
     val likes = rows.filter { it.liked > 0 }.sortedByDescending { it.liked }.map { it.track }
     val recent = rows.filter { it.lastPlay > 0 }.sortedByDescending { it.lastPlay }.map { it.track }
     val frequent = rows.filter { it.plays >= 2 }.sortedByDescending { it.plays }.map { it.track }
@@ -339,6 +410,13 @@ class LibraryStore @Inject constructor(val db: MusicDb) {
     val coListenEdges: Flow<List<CoListenEdge>> = dao.observeCoListen()
         .map { rows -> rows.map { it.toModel() } }
         .flowOn(kotlinx.coroutines.Dispatchers.Default)
+    val mixProfiles: Flow<Map<String, TrackMixProfile>> = dao.observeMixProfiles()
+        .map { rows -> rows.associate { it.trackId to it.toModel() } }
+        .flowOn(kotlinx.coroutines.Dispatchers.Default)
+
+    suspend fun saveMixProfile(profile: TrackMixProfile) = db.withTransaction {
+        dao.saveMixProfile(profile.toRow())
+    }
 
     private fun editionsTag(track: Track): String {
         val tracked = setOf("slow", "speed", "remix", "stage", "cover", "acoustic", "instrumental", "beat", "vocal")

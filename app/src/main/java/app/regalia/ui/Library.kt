@@ -778,6 +778,23 @@ private enum class LikesSort(val labelRes: Int) {
                     rightActions = rightButtons
                 )
             }
+            if (songs.size >= 3) {
+                item("dj-mix-order") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Pill(
+                            text = stringResource(R.string.dj_order_action),
+                            selected = false,
+                            icon = Icons.Rounded.GraphicEq
+                        ) {
+                            model.playWithDjOrder(songs)
+                        }
+                    }
+                }
+            }
             if (isLocal && localFolders.isNotEmpty()) {
                 item("local-folders") {
                     Row(

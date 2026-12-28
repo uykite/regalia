@@ -58,6 +58,7 @@ internal sealed interface Overlay {
     data object WaveDislikes : Overlay
     data class SpotifyManualMatch(val entry: UnmatchedTrack) : Overlay
     data object SmartRuleEditor : Overlay
+    data object DjRequest : Overlay
 }
 
 internal class Actions(val go: (String) -> Unit, val back: () -> Unit, val expand: (Boolean) -> Unit,
@@ -161,6 +162,10 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                     full = false
                     nav.navigate("wave") { launchSingleTop = true }
                 }
+                MusicViewModel.NavCommand.OpenDj -> {
+                    full = false
+                    nav.navigate("dj") { launchSingleTop = true }
+                }
                 MusicViewModel.NavCommand.OpenStats -> {
                     full = false
                     nav.navigate("stats") { launchSingleTop = true }
@@ -189,7 +194,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                 val navRoute = screen?.destination?.route ?: "tabs"
                 val route = if (navRoute == "tabs") activeTab else navRoute
                 val keyboard=route=="search" && WindowInsets.ime.getBottom(LocalDensity.current)>0
-                val editing = route=="appearance" || route=="wave"
+                val editing = route=="appearance" || route=="wave" || route=="dj"
                 if (!full && !editing && stored.mode != "bento" && (route=="search" || stored.mode=="wave"))
                     EdgeLighting(route=="search" || route=="library")
                 val mainPage=navRoute=="tabs"
@@ -206,28 +211,28 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                         NavHost(nav,"tabs",Modifier.fillMaxSize().padding(start=inset),
                             enterTransition={
                                 if(!stored.motion) EnterTransition.None
-                                else if(targetState.destination.route == "wave")
+                                else if(targetState.destination.route == "wave" || targetState.destination.route == "dj")
                                     slideInVertically(tween(380, easing = fluid)) { it } + fadeIn(tween(240))
                                 else
                                     slideInHorizontally(tween(360, easing = fluid)) { it } + fadeIn(tween(200))
                             },
                             exitTransition={
                                 if(!stored.motion) ExitTransition.None
-                                else if(targetState.destination.route == "wave")
+                                else if(targetState.destination.route == "wave" || targetState.destination.route == "dj")
                                     scaleOut(tween(380, easing = fluid), 0.94f) + fadeOut(tween(320))
                                 else
                                     slideOutHorizontally(tween(360, easing = fluid)) { -it / 4 } + fadeOut(tween(320))
                             },
                             popEnterTransition={
                                 if(!stored.motion) EnterTransition.None
-                                else if(initialState.destination.route == "wave")
+                                else if(initialState.destination.route == "wave" || initialState.destination.route == "dj")
                                     scaleIn(tween(360, easing = fluid), 0.94f) + fadeIn(tween(300))
                                 else
                                     slideInHorizontally(tween(340, easing = fluid)) { -it / 4 } + fadeIn(tween(280))
                             },
                             popExitTransition={
                                 if(!stored.motion) ExitTransition.None
-                                else if(initialState.destination.route == "wave")
+                                else if(initialState.destination.route == "wave" || initialState.destination.route == "dj")
                                     slideOutVertically(tween(340, easing = fluid)) { it } + fadeOut(tween(260))
                                 else
                                     slideOutHorizontally(tween(340, easing = fluid)) { it } + fadeOut(tween(220))
@@ -271,6 +276,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                                 }
                             }
                             composable("wave") { MyWaveScreen() }
+                            composable("dj") { DjScreen() }
                             composable("appearance") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { AppearanceScreen() } }
                             composable("widgets") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { WidgetStudioScreen() } }
                             composable("settings") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { SettingsScreen() } }

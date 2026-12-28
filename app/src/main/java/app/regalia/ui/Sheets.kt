@@ -154,6 +154,7 @@ import kotlin.math.*
                         Overlay.WaveDislikes -> WaveDislikesSheet()
                         is Overlay.SpotifyManualMatch -> SpotifyManualMatchSheet(layer.entry)
                         Overlay.SmartRuleEditor -> SmartRuleEditorSheet()
+                        Overlay.DjRequest -> DjRequestSheet(close)
                     }
                 }
             }

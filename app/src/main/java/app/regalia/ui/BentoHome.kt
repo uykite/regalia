@@ -530,6 +530,55 @@ private data class BentoCompactTile(
             }
         }
 
+        // Dedicated DJ launch card directly below the hero pair
+        val djRunning by model.djActive.collectAsStateWithLifecycle()
+        val djSt by model.djState.collectAsStateWithLifecycle()
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .staggerReveal(2)
+                .bentoSurface(cardRadius.coerceAtMost(18.dp), selected = djRunning, fill = Panel)
+                .pressClick(0.97f) { nav.go("dj") }
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            Lilac.copy(alpha = if (light) 0.12f else if (djRunning) 0.24f else 0.14f),
+                            Color.Transparent
+                        )
+                    )
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Lilac.copy(alpha = if (light) 0.16f else 0.22f))
+                    .border(1.dp, Lilac.copy(0.32f), RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.GraphicEq, null, Modifier.size(20.dp), tint = Lilac)
+            }
+            Column(Modifier.weight(1f)) {
+                BentoHeading(stringResource(R.string.dj_title), 15, FontWeight.ExtraBold, lines = 1)
+                Label(
+                    djSt.currentSet?.title ?: stringResource(R.string.dj_subtitle),
+                    11,
+                    Quiet,
+                    FontWeight.Medium,
+                    lines = 1
+                )
+            }
+            BentoBadge(
+                text = stringResource(if (djRunning) R.string.dj_live else R.string.dj_ready),
+                accent = djRunning || tactile,
+                dot = djRunning,
+                pulsingDot = djRunning
+            )
+        }
+
         // Compact secondary row(s) respecting style.rows
         val extraCount = ((style.rows - 1).coerceAtLeast(0)) * 2
         if (extraCount > 0) {

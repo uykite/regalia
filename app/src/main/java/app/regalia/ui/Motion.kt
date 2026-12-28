@@ -25,7 +25,7 @@ internal fun <T> snappySpring() = spring<T>(dampingRatio = 0.78f, stiffness = 52
     if (!look.motion) return this
     val down by source.collectIsPressedAsState()
     val scale = animateFloatAsState(if(down) amount else 1f,
-        if(down) tween(72, easing = EmphasizedEasing) else spring(dampingRatio=.55f,stiffness=500f),label="press")
+        if(down) tween(45, easing = EmphasizedEasing) else spring(dampingRatio=.65f,stiffness=700f),label="press")
     return graphicsLayer { scaleX=scale.value; scaleY=scale.value }
 }
 

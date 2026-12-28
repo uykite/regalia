@@ -50,6 +50,7 @@ import androidx.compose.ui.semantics.*
                 Spacer(Modifier.weight(1f))
                 DeckButton(Icons.Rounded.MoreHoriz,R.string.more,size=38.dp,shape=13.dp) { nav.overlay(Overlay.Menu(song)) }
             }
+            FloatingDjPill(Modifier.padding(top = 6.dp))
             Spacer(Modifier.height(gap))
             DeckHeading(song.artist,R.string.now_playing,true,onArtistClick={ nav.openArtist(song, null) })
             Spacer(Modifier.height(gap))
@@ -136,7 +137,6 @@ import androidx.compose.ui.semantics.*
     val d=look
     val player=vm.player
     val nav=actions
-    val pos=player.position.collectAsStateWithLifecycle()
     val samples by vm.wave.collectAsStateWithLifecycle()
     val fallback=remember(song.id) { waveform(emptyList(),song.id) }
     val bars=samples.ifEmpty { fallback }
@@ -171,17 +171,22 @@ import androidx.compose.ui.semantics.*
                 }
             }
         }
-        Canvas(Modifier.padding(top=4.dp).fillMaxWidth().height(9.dp)) {
-            val state=pos.value
-            val progress=state.elapsed.toFloat()/state.duration.coerceAtLeast(1)
-            val n=maxOf(bars.size,(size.width/4.1.dp.toPx()).toInt())
-            val spacing=size.width/n
-            repeat(n) { index ->
-                val v=bars[index*bars.size/n]
-                val x=(index+.5f)*spacing
-                drawLine(if (x<=progress*size.width) fg else bg,Offset(x,(1-v)*size.height),Offset(x,size.height),
-                    spacing*.64f,StrokeCap.Round)
-            }
+        DesktopMiniWaveBar(bars, fg, bg)
+    }
+}
+
+@Composable private fun DesktopMiniWaveBar(bars: List<Float>, fg: Color, bg: Color) {
+    val pos = vm.player.position.collectAsStateWithLifecycle()
+    Canvas(Modifier.padding(top=4.dp).fillMaxWidth().height(9.dp)) {
+        val state=pos.value
+        val progress=state.elapsed.toFloat()/state.duration.coerceAtLeast(1)
+        val n=maxOf(bars.size,(size.width/4.1.dp.toPx()).toInt())
+        val spacing=size.width/n
+        repeat(n) { index ->
+            val v=bars[index*bars.size/n]
+            val x=(index+.5f)*spacing
+            drawLine(if (x<=progress*size.width) fg else bg,Offset(x,(1-v)*size.height),Offset(x,size.height),
+                spacing*.64f,StrokeCap.Round)
         }
     }
 }

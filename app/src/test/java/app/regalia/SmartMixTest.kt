@@ -3,8 +3,10 @@ package app.regalia
 import app.regalia.data.CrossfadeMode
 import app.regalia.domain.Track
 import app.regalia.domain.TrackFeatures
+import app.regalia.domain.TrackMixProfile
 import app.regalia.playback.MixCurve
 import app.regalia.playback.SmartMixEngine
+import app.regalia.playback.TransitionStyle
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -133,5 +135,72 @@ class SmartMixTest {
         val djLate = SmartMixEngine.sampleEnvelope(0.85f, MixCurve.DJ_CURVE, bassSwap = true)
         assertEquals("Expected incoming HPF bypassed after handover", 0f, djLate.inHighPassHz, 0.001f)
         assertTrue("Expected outgoing LPF rolling off tail", djLate.outLowPassHz in 5_000f..18_000f)
+    }
+
+    @Test fun proAutoMixSelectsBeatmatchEchoAndVocalCarveProperly() {
+        val a = track("sc:a", artist = "One", album = "A1")
+        val b = track("sc:b", artist = "Two", album = "B2")
+        val bars = emptyList<Float>()
+
+        // Compatible BPM (124 vs 128) + compatible Camelot (8A -> 9A) + vocal overlap
+        val profA = TrackMixProfile(
+            trackId = "sc:a", bpm = 124f, bpmConfidence = 0.85f, beatPhaseMs = 100L,
+            camelot = "8A", keyConfidence = 0.7f, cueInMs = 500L, cueOutMs = 191_000L,
+            loudnessRmsDb = -10f, introVocalRatio = 0.2f, outroVocalRatio = 0.65f,
+            introEnergy = 0.6f, outroEnergy = 0.75f, analyzedAt = 1L
+        )
+        val profB = TrackMixProfile(
+            trackId = "sc:b", bpm = 128f, bpmConfidence = 0.85f, beatPhaseMs = 50L,
+            camelot = "9A", keyConfidence = 0.7f, cueInMs = 1_200L, cueOutMs = 195_000L,
+            loudnessRmsDb = -14f, introVocalRatio = 0.62f, outroVocalRatio = 0.2f,
+            introEnergy = 0.7f, outroEnergy = 0.7f, analyzedAt = 1L
+        )
+
+        val beatmatchPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            bars, bars, false, 0, 1, currentProfile = profA, nextProfile = profB
+        )
+        assertTrue(beatmatchPlan.shouldMix)
+        assertTrue(beatmatchPlan.beatMatched)
+        assertEquals(TransitionStyle.BEATMATCH_BASS_SWAP, beatmatchPlan.style)
+        assertEquals(124f / 128f, beatmatchPlan.tempoRatioIn, 0.005f)
+        assertEquals(1_200L, beatmatchPlan.introSkipMs)
+        assertTrue("Expected vocal mid-scoop active", beatmatchPlan.vocalCarveDb < -3f)
+        assertTrue("Expected positive gain trim for quieter track B", beatmatchPlan.inGainTrim > 1.2f)
+
+        val midEnv = SmartMixEngine.sampleProEnvelope(0.5f, beatmatchPlan)
+        assertTrue("Expected mid scoop applied at mid-transition", midEnv.outMidScoopDb < -2f)
+
+        // Half/double-time beatmatch (70 vs 140 BPM)
+        val profHalf = profA.copy(bpm = 70f)
+        val profDouble = profB.copy(bpm = 140f)
+        val halfPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            bars, bars, false, 0, 1, currentProfile = profHalf, nextProfile = profDouble
+        )
+        assertTrue(halfPlan.beatMatched)
+        assertEquals(1.0f, halfPlan.tempoRatioIn, 0.01f)
+
+        // Incompatible BPM clash -> ECHO_WASHOUT
+        val profClash = profB.copy(bpm = 96f, camelot = "2A")
+        val echoPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            bars, bars, false, 0, 1, currentProfile = profA, nextProfile = profClash
+        )
+        assertFalse(echoPlan.beatMatched)
+        assertEquals(TransitionStyle.ECHO_WASHOUT, echoPlan.style)
+        val echoMid = SmartMixEngine.sampleProEnvelope(0.4f, echoPlan)
+        assertTrue("Expected echo washout wet active", echoMid.outEchoWet > 0.2f)
+        assertTrue("Expected outgoing HPF sweeping during echo washout", echoMid.outHighPassHz > 100f)
+
+        // Calm beatless ambient -> SMOOTH_AMBIENT
+        val profCalmA = profA.copy(bpm = 0f, bpmConfidence = 0.05f, outroEnergy = 0.25f)
+        val profCalmB = profB.copy(bpm = 0f, bpmConfidence = 0.05f, introEnergy = 0.28f)
+        val calmPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            bars, bars, false, 0, 1, currentProfile = profCalmA, nextProfile = profCalmB
+        )
+        assertEquals(TransitionStyle.SMOOTH_AMBIENT, calmPlan.style)
+        assertFalse(calmPlan.bassSwap)
     }
 }

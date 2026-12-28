@@ -92,6 +92,41 @@ import coil.compose.AsyncImage
         LazyColumn(Modifier.fillMaxSize(),state=listState,contentPadding=PaddingValues(bottom=bottom+16.dp)) {
             if (art) item("hero") { DailyHero() }
             if (wave && style.showDeck) item("deck") { WaveDeck(daily) }
+            if (tab != 2) item("aura-dj-strip") {
+                val djRunning by model.djActive.collectAsStateWithLifecycle()
+                val waveRunning by model.waveActive.collectAsStateWithLifecycle()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        Modifier.weight(1f).frost(15.dp, selected = waveRunning)
+                            .pressClick(0.96f) { nav.go("wave") }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(19.dp), tint = Lilac)
+                        Column(Modifier.weight(1f)) {
+                            Label(stringResource(R.string.my_wave), 13, White, FontWeight.Bold, lines = 1)
+                            Label(stringResource(if (waveRunning) R.string.bento_live else R.string.bento_ready), 10, Quiet, lines = 1)
+                        }
+                    }
+                    Row(
+                        Modifier.weight(1f).frost(15.dp, selected = djRunning)
+                            .pressClick(0.96f) { nav.go("dj") }
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(19.dp), tint = Lilac)
+                        Column(Modifier.weight(1f)) {
+                            Label(stringResource(R.string.dj_title), 13, White, FontWeight.Bold, lines = 1)
+                            Label(stringResource(if (djRunning) R.string.dj_live else R.string.dj_subtitle), 10, Quiet, lines = 1)
+                        }
+                    }
+                }
+            }
             val visible = style.home.filter { it != "popular" && style.visible("home",it) && when {
                 wave || art -> true
                 tab==2 -> it in listOf("shortcuts","daily","likes")

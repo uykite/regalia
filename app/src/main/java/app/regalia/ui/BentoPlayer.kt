@@ -48,12 +48,6 @@ import app.regalia.playback.Now
     val tactile = style.isTactileBento
     val buttons = style.player.filter { style.visible("player", it) }
     val shape = cardRadius.coerceAtMost(24.dp)
-    val audioLevels by p.audioLevels.collectAsStateWithLifecycle()
-    val bassPulse by animateFloatAsState(
-        targetValue = if (now.playing && style.visualizer && style.motion) audioLevels.bass else 0f,
-        animationSpec = if (style.motion) tween(90) else snap(),
-        label = "bentoBassPulse"
-    )
 
     @Composable fun artworkBlock(artSize: Dp) {
         val artScale by animateFloatAsState(
@@ -62,22 +56,17 @@ import app.regalia.playback.Now
             label = "bentoArtScale"
         )
         val artAccent = if (tactile || style.visualizer) rememberArtAccentColor(song) else Lilac
-        val pulseBoost = if (now.playing && style.visualizer) bassPulse * 0.028f else 0f
-        Box(
-            Modifier
-                .size(artSize)
-                .graphicsLayer { scaleX = artScale + pulseBoost; scaleY = artScale + pulseBoost }
+        ReactiveArtworkFrame(
+            playing = now.playing,
+            artSize = artSize,
+            artScale = artScale,
+            artAccent = artAccent,
+            shape = shape,
+            modifier = Modifier
                 .alpha(style.coverOpacity / 100f)
                 .then(
-                    when {
-                        tactile -> Modifier.bentoArtGlow(
-                            artAccent,
-                            shape,
-                            intensity = if (now.playing) 1.35f + bassPulse * 0.95f else 0.65f
-                        )
-                        style.visualizer && now.playing -> Modifier.visualizerArtHalo(artAccent, bassPulse, shape)
-                        else -> Modifier
-                    }
+                    if (tactile) Modifier.bentoArtGlow(artAccent, shape, intensity = if (now.playing) 1.35f else 0.65f)
+                    else Modifier
                 )
                 .bentoSurface(
                     corner = shape,
@@ -134,11 +123,11 @@ import app.regalia.playback.Now
                     buttons.filter { style.zone(it) == 0 }.forEach { PlayerAction(it, song, now, allowDislike = true) }
                 }
             }
+            FloatingDjPill(Modifier.padding(bottom = 8.dp))
             RecordingStatus(song, now)
             if (style.visualizer && style.spectrum) {
                 Spacer(Modifier.height(10.dp))
-                LiveSpectrumBar(
-                    levels = audioLevels,
+                LiveSpectrumSection(
                     playing = now.playing,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(20.dp)
                 )

@@ -63,6 +63,7 @@ internal val LocalRail = compositionLocalOf { false }
                     "home" -> {
                         navRow(id,R.string.home,Icons.Outlined.Home)
                         navRow("wave",R.string.my_wave,Icons.Rounded.AutoAwesome)
+                        navRow("dj",R.string.dj_title,Icons.Rounded.GraphicEq)
                     }
                     "library" -> navRow(id,R.string.library,Icons.Outlined.LibraryMusic)
                     else -> navRow(id,R.string.search,Icons.Outlined.Search)

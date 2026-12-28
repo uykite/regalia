@@ -16,6 +16,7 @@ import app.regalia.data.AndroidYoutubeWebResolver
 import app.regalia.data.MusicDb
 import app.regalia.data.PrefsSpotifyAuth
 import app.regalia.data.PrefsYoutubeAuth
+import app.regalia.data.MIX_PROFILES_V6_MIGRATION
 import app.regalia.data.PLAY_EVENTS_V4_MIGRATION
 import app.regalia.data.STREAM_IDENTITY_MIGRATION
 import app.regalia.data.TASTE_ENGINE_V5_MIGRATION
@@ -61,7 +62,7 @@ class RegaliaApp : Application(), ImageLoaderFactory {
 object AppModule {
     @Provides @Singleton fun database(@ApplicationContext context: Context): MusicDb =
         Room.databaseBuilder(context,MusicDb::class.java,"regalia.db")
-            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION, TASTE_ENGINE_V5_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION, TASTE_ENGINE_V5_MIGRATION, MIX_PROFILES_V6_MIGRATION).build()
 
     @Provides @Singleton fun excerptDecoder(): ExcerptDecoder = AndroidExcerptDecoder
 

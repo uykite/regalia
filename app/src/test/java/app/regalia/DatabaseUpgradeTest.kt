@@ -37,7 +37,7 @@ class DatabaseUpgradeTest {
             db.version=1
         }
         val fresh=Room.databaseBuilder(context,MusicDb::class.java,name)
-            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION, TASTE_ENGINE_V5_MIGRATION).build()
+            .addMigrations(STREAM_IDENTITY_MIGRATION, WAVE_V3_MIGRATION, PLAY_EVENTS_V4_MIGRATION, TASTE_ENGINE_V5_MIGRATION, MIX_PROFILES_V6_MIGRATION).build()
         try {
             val dao=fresh.dao()
             val row=dao.row("sc:1")!!
@@ -63,6 +63,20 @@ class DatabaseUpgradeTest {
             assertEquals(1,dao.signalsSnapshot().size)
             dao.saveCoListen(CoListenEdgeRow(fromKey="a|1",toKey="b|2",fromArtist="a",toArtist="b",weight=2.0f,updatedAt=600L))
             assertEquals(1,dao.coListenSnapshot().size)
+            val mixProf = app.regalia.domain.TrackMixProfile(
+                trackId = "sc:1", bpm = 124.5f, bpmConfidence = 0.85f, beatPhaseMs = 120L,
+                camelot = "8A", keyConfidence = 0.62f, cueInMs = 800L, cueOutMs = 192_000L,
+                loudnessRmsDb = -11.2f, introVocalRatio = 0.25f, outroVocalRatio = 0.40f,
+                introEnergy = 0.55f, outroEnergy = 0.48f,
+                outroEnvelope = listOf(0.5f, 0.4f), introEnvelope = listOf(0.2f, 0.6f), analyzedAt = 700L
+            )
+            dao.saveMixProfile(mixProf.toRow())
+            val loadedProf = dao.mixProfile("sc:1")!!.toModel()
+            assertEquals(124.5f, loadedProf.bpm, 0.01f)
+            assertEquals("8A", loadedProf.camelot)
+            assertEquals(192_000L, loadedProf.cueOutMs)
+            assertEquals(listOf(0.5f, 0.4f), loadedProf.outroEnvelope)
+            assertTrue(loadedProf.hasRealAudio)
         } finally { fresh.close() }
     }
 }

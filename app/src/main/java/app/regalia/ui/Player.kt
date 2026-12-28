@@ -41,12 +41,6 @@ import app.regalia.playback.Now
     val buttons = style.player.filter { style.visible("player",it) }
     val shape = radius
     val spotify = style.mode=="spotify"
-    val audioLevels by p.audioLevels.collectAsStateWithLifecycle()
-    val bassPulse by animateFloatAsState(
-        targetValue = if (now.playing && style.visualizer && style.motion) audioLevels.bass else 0f,
-        animationSpec = if (style.motion) tween(90) else snap(),
-        label = "playerBassPulse"
-    )
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val height = maxHeight - inset
         val width = maxWidth.coerceAtMost(540.dp)
@@ -61,6 +55,7 @@ import app.regalia.playback.Now
                 }
                 Action(Icons.Rounded.MoreHoriz,R.string.more) { nav.overlay(Overlay.Menu(song)) }
             }
+            FloatingDjPill(Modifier.padding(bottom = 4.dp))
             val breathing = ((height - artSize - 420.dp)*.41f).coerceIn(8.dp,56.dp)
             Spacer(Modifier.height(breathing))
             val artScale by animateFloatAsState(
@@ -69,10 +64,16 @@ import app.regalia.playback.Now
                 label = "playerArtScale"
             )
             val artAccent = if (style.visualizer) rememberArtAccentColor(song) else Lilac
-            val pulseBoost = if (now.playing && style.visualizer) bassPulse * 0.028f else 0f
-            Box(Modifier.size(artSize).graphicsLayer { scaleX = artScale + pulseBoost; scaleY = artScale + pulseBoost }.alpha(style.coverOpacity/100f)
-                .then(if (now.playing && style.visualizer) Modifier.visualizerArtHalo(artAccent, bassPulse, shape) else Modifier)
-                .shadow(if(now.playing) 24.dp else 10.dp,androidx.compose.foundation.shape.RoundedCornerShape(shape)).playerDrag(song.id,scroll)) {
+            ReactiveArtworkFrame(
+                playing = now.playing,
+                artSize = artSize,
+                artScale = artScale,
+                artAccent = artAccent,
+                shape = shape,
+                modifier = Modifier.alpha(style.coverOpacity / 100f)
+                    .shadow(if (now.playing) 24.dp else 10.dp, RoundedCornerShape(shape))
+                    .playerDrag(song.id, scroll)
+            ) {
                 if(style.motion) androidx.compose.animation.AnimatedContent(
                     targetState = song,
                     transitionSpec = {
@@ -111,8 +112,7 @@ import app.regalia.playback.Now
             RecordingStatus(song,now)
             if (style.visualizer && style.spectrum) {
                 Spacer(Modifier.height(10.dp))
-                LiveSpectrumBar(
-                    levels = audioLevels,
+                LiveSpectrumSection(
                     playing = now.playing,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(20.dp)
                 )
@@ -147,21 +147,62 @@ import app.regalia.playback.Now
     }
 }
 
+@Composable internal fun ReactiveArtworkFrame(
+    playing: Boolean,
+    artSize: Dp,
+    artScale: Float,
+    artAccent: Color,
+    shape: Dp,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val style = look
+    val audioLevels by vm.player.audioLevels.collectAsStateWithLifecycle()
+    val bassPulse by animateFloatAsState(
+        targetValue = if (playing && style.visualizer && style.motion) audioLevels.bass else 0f,
+        animationSpec = if (style.motion) tween(90) else snap(),
+        label = "reactiveBassPulse"
+    )
+    val pulseBoost = if (playing && style.visualizer) bassPulse * 0.028f else 0f
+    Box(
+        Modifier
+            .size(artSize)
+            .graphicsLayer { scaleX = artScale + pulseBoost; scaleY = artScale + pulseBoost }
+            .then(if (playing && style.visualizer) Modifier.visualizerArtHalo(artAccent, bassPulse, shape) else Modifier)
+            .then(modifier),
+        content = content
+    )
+}
+
+@Composable internal fun LiveSpectrumSection(
+    playing: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val audioLevels by vm.player.audioLevels.collectAsStateWithLifecycle()
+    LiveSpectrumBar(
+        levels = audioLevels,
+        playing = playing,
+        modifier = modifier
+    )
+}
+
 @Composable internal fun PlayerAction(id: String, song: Track, now: Now, allowDislike: Boolean = false) {
     val model = vm
     val nav = actions
     val p = model.player
-    val lib by model.library.collectAsStateWithLifecycle()
-    val waveOn by model.waveActive.collectAsStateWithLifecycle()
-    val liked = lib.likes.any { it.id==song.id }
     when(id) {
-        "like" -> Row(verticalAlignment = Alignment.CenterVertically) {
-            if (allowDislike && waveOn) Action(Icons.Rounded.ThumbDownOffAlt, R.string.wave_dislike, White.copy(.85f), 22.dp) {
-                model.waveDislike(song)
-            }
-            Action(if(liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                if(liked) R.string.unlike else R.string.like,if(liked) Lilac else White,25.dp) {
-                if (waveOn && !liked) model.waveLike(song) else model.like(song)
+        "like" -> {
+            val lib by model.library.collectAsStateWithLifecycle()
+            val waveOn by model.waveActive.collectAsStateWithLifecycle()
+            val liked = song.id in lib.likedIds
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (allowDislike && waveOn) Action(Icons.Rounded.ThumbDownOffAlt, R.string.wave_dislike, White.copy(.85f), 22.dp) {
+                    model.waveDislike(song)
+                }
+                Action(if(liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    if(liked) R.string.unlike else R.string.like,if(liked) Lilac else White,25.dp) {
+                    if (waveOn && !liked) model.waveLike(song) else model.like(song)
+                }
             }
         }
         "play" -> Action(if(now.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -191,12 +232,11 @@ import app.regalia.playback.Now
 
 @Composable private fun TimerIndicator() {
     val nav = actions
-    val pos by vm.player.position.collectAsStateWithLifecycle()
-    val remaining = pos.remaining
+    val remaining by vm.player.sleepRemaining.collectAsStateWithLifecycle()
     if (remaining != null) Column(Modifier.clip(CircleShape).clickable { nav.overlay(Overlay.Timer) }
         .padding(4.dp),horizontalAlignment=Alignment.CenterHorizontally) {
         Glyph(Icons.Rounded.Bedtime,R.string.sleep,Lilac,17.dp)
-        Label(clock(remaining),10,Lilac)
+        Label(clock(remaining!!),10,Lilac)
     } else Action(Icons.Rounded.Bedtime,R.string.sleep) { nav.overlay(Overlay.Timer) }
 }
 

@@ -553,25 +553,6 @@ internal fun WaveAuraBackdrop(
     val bgBottom by animateColorAsState(resolved.bgBottom, animSpec, label = "waveBgBottom")
 
     val samples by vm.wave.collectAsStateWithLifecycle()
-    val position = vm.player.position.collectAsStateWithLifecycle()
-    val audioLevels by vm.player.audioLevels.collectAsStateWithLifecycle()
-    val posVal = position.value
-    val sampleIdx = (posVal.elapsed.toDouble() / posVal.duration.coerceAtLeast(1L) * samples.size).toInt()
-    val visualizerOn = style.visualizer && style.motion
-    val hasLiveAudio = visualizerOn && (audioLevels.rms > 0.005f || audioLevels.bass > 0.005f)
-    val rawEnergy = liveAuraEnergy(
-        playing = playing,
-        visualizerOn = visualizerOn,
-        levels = audioLevels,
-        fallbackSample = samples.getOrNull(sampleIdx) ?: 0.28f
-    )
-    val smoothEnergy by animateFloatAsState(
-        targetValue = rawEnergy,
-        animationSpec = if (style.motion) {
-            tween(if (hasLiveAudio) 85 else 220, easing = if (hasLiveAudio) LinearEasing else EmphasizedEasing)
-        } else snap(),
-        label = "auraEnergy"
-    )
     val smoothPlayback by animateFloatAsState(
         targetValue = if (playing) 1f else 0f,
         animationSpec = if (style.motion) tween(620, easing = EmphasizedEasing) else snap(),
@@ -653,51 +634,102 @@ internal fun WaveAuraBackdrop(
                 )
             )
         }
-        // Reactive aurora rings overlay
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width
-            val h = size.height
-            val origin = Offset(w * 0.5f, h * centerYFraction)
-            val scale = minOf(w, h) * 0.44f
-            val native = drawContext.canvas.nativeCanvas
+        // Reactive aurora rings overlay isolated so 30fps audio levels never recompose backdrop/controls
+        AuraReactiveCanvas(
+            samples = samples,
+            playing = playing,
+            smoothPlayback = smoothPlayback,
+            centerYFraction = centerYFraction,
+            shader = shader,
+            primary = primary,
+            secondary = secondary,
+            accent = accent,
+            phase = phase,
+            pulse = pulse,
+            pulsePositive = pulsePositive,
+            modifier = Modifier.matchParentSize()
+        )
+    }
+}
 
-            drawRect(
-                brush = Brush.radialGradient(
-                    listOf(primary.copy(0.20f), secondary.copy(0.11f), Color.Transparent),
-                    center = origin,
-                    radius = maxOf(w, h) * 0.78f
-                )
+@Composable
+private fun AuraReactiveCanvas(
+    samples: List<Float>,
+    playing: Boolean,
+    smoothPlayback: Float,
+    centerYFraction: Float,
+    shader: WaveAuraShader?,
+    primary: Color,
+    secondary: Color,
+    accent: Color,
+    phase: androidx.compose.runtime.State<Float>,
+    pulse: Animatable<Float, *>,
+    pulsePositive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val style = look
+    val position = vm.player.position.collectAsStateWithLifecycle()
+    val audioLevels by vm.player.audioLevels.collectAsStateWithLifecycle()
+    val posVal = position.value
+    val sampleIdx = (posVal.elapsed.toDouble() / posVal.duration.coerceAtLeast(1L) * samples.size).toInt()
+    val visualizerOn = style.visualizer && style.motion
+    val hasLiveAudio = visualizerOn && (audioLevels.rms > 0.005f || audioLevels.bass > 0.005f)
+    val rawEnergy = liveAuraEnergy(
+        playing = playing,
+        visualizerOn = visualizerOn,
+        levels = audioLevels,
+        fallbackSample = samples.getOrNull(sampleIdx) ?: 0.28f
+    )
+    val smoothEnergy by animateFloatAsState(
+        targetValue = rawEnergy,
+        animationSpec = if (style.motion) {
+            tween(if (hasLiveAudio) 85 else 220, easing = if (hasLiveAudio) LinearEasing else EmphasizedEasing)
+        } else snap(),
+        label = "auraEnergy"
+    )
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val origin = Offset(w * 0.5f, h * centerYFraction)
+        val scale = minOf(w, h) * 0.44f
+        val native = drawContext.canvas.nativeCanvas
+
+        drawRect(
+            brush = Brush.radialGradient(
+                listOf(primary.copy(0.20f), secondary.copy(0.11f), Color.Transparent),
+                center = origin,
+                radius = maxOf(w, h) * 0.78f
             )
+        )
 
-            if (Build.VERSION.SDK_INT >= 33 && shader != null && native.isHardwareAccelerated) {
-                shader.draw(
-                    canvas = native,
-                    width = w,
-                    height = h,
-                    center = origin,
-                    scale = scale,
-                    primary = primary,
-                    secondary = secondary,
-                    accent = accent,
-                    phase = phase.value,
-                    energy = smoothEnergy,
-                    playing = smoothPlayback > 0.05f,
-                    pulseAmount = pulse.value,
-                    pulsePositive = pulsePositive
-                )
-            } else {
-                drawFallbackAura(
-                    origin = origin,
-                    baseRadius = scale,
-                    primary = primary,
-                    secondary = secondary,
-                    accent = accent,
-                    time = phase.value,
-                    energy = smoothEnergy,
-                    pulseAmount = pulse.value,
-                    pulsePositive = pulsePositive
-                )
-            }
+        if (Build.VERSION.SDK_INT >= 33 && shader != null && native.isHardwareAccelerated) {
+            shader.draw(
+                canvas = native,
+                width = w,
+                height = h,
+                center = origin,
+                scale = scale,
+                primary = primary,
+                secondary = secondary,
+                accent = accent,
+                phase = phase.value,
+                energy = smoothEnergy,
+                playing = smoothPlayback > 0.05f,
+                pulseAmount = pulse.value,
+                pulsePositive = pulsePositive
+            )
+        } else {
+            drawFallbackAura(
+                origin = origin,
+                baseRadius = scale,
+                primary = primary,
+                secondary = secondary,
+                accent = accent,
+                time = phase.value,
+                energy = smoothEnergy,
+                pulseAmount = pulse.value,
+                pulsePositive = pulsePositive
+            )
         }
     }
 }
