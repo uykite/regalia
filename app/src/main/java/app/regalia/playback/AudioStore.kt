@@ -303,10 +303,10 @@ class AudioStore @Inject constructor(
     private val library: LibraryStore, private val catalog: Catalog, settings: Settings
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val database = StandaloneDatabaseProvider(context)
+    private val database by lazy { StandaloneDatabaseProvider(context) }
     private val lru = SizedLru()
-    private val transient = SimpleCache(File(context.cacheDir,"listening"),lru,database)
-    private val pinned = SimpleCache(File(context.filesDir,"offline"),NoOpCacheEvictor(),database)
+    private val transient by lazy { SimpleCache(File(context.cacheDir, "listening"), lru, database) }
+    private val pinned by lazy { SimpleCache(File(context.filesDir, "offline"), NoOpCacheEvictor(), database) }
     private val upstream = OkHttpDataSource.Factory(
         http.newBuilder()
             .connectTimeout(4,java.util.concurrent.TimeUnit.SECONDS)
@@ -328,11 +328,19 @@ class AudioStore @Inject constructor(
             .build()
     ).setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/133.0.0.0 Mobile Safari/537.36")
     private val chunkedUpstream = ChunkedGoogleVideoDataSource.Factory(upstream)
-    private val streaming = CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(chunkedUpstream)
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    val data = CacheDataSource.Factory().setCache(pinned).setCacheWriteDataSinkFactory(null)
-        .setUpstreamDataSourceFactory(streaming).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    val manager = DownloadManager(context,database,pinned,chunkedUpstream,Executors.newFixedThreadPool(3))
+    private val streaming by lazy {
+        CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(chunkedUpstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+    val data: CacheDataSource.Factory by lazy {
+        CacheDataSource.Factory().setCache(pinned).setCacheWriteDataSinkFactory(null)
+            .setUpstreamDataSourceFactory(streaming).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+    val manager: DownloadManager by lazy {
+        DownloadManager(context, database, pinned, chunkedUpstream, Executors.newFixedThreadPool(3))
+    }
+    @Volatile private var managerInitialized = false
+    private val managerInitStarted = java.util.concurrent.atomic.AtomicBoolean(false)
     private val forced = ConcurrentHashMap.newKeySet<String>()
     private val retry = mutableSetOf<String>()
     private val pending = mutableMapOf<String,Job>()
@@ -354,19 +362,18 @@ class AudioStore @Inject constructor(
         awaitClose { if (registered) connectivity.unregisterNetworkCallback(observer) }
     }.stateIn(scope, SharingStarted.Eagerly, online())
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            settings.prefs.map { it.gb }.distinctUntilChanged().collect { lru.resize(transient,it) }
-        }
-        manager.addListener(object : DownloadManager.Listener {
+    private fun attachDownloadManager() {
+        if (!managerInitStarted.compareAndSet(false, true)) return
+        val dm = manager
+        dm.addListener(object : DownloadManager.Listener {
             override fun onInitialized(downloadManager: DownloadManager) {
                 scope.launch(Dispatchers.IO) {
                     val complete = mutableSetOf<String>()
-                    manager.downloadIndex.getDownloads(Download.STATE_COMPLETED).use { cursor ->
+                    downloadManager.downloadIndex.getDownloads(Download.STATE_COMPLETED).use { cursor ->
                         while (cursor.moveToNext()) complete += cursor.download.request.id
                     }
                     library.dao.snapshot().filter { it.downloaded != (it.id in complete) }.forEach {
-                        library.downloaded(it.id,it.id in complete)
+                        library.downloaded(it.id, it.id in complete)
                     }
                 }
             }
@@ -376,10 +383,10 @@ class AudioStore @Inject constructor(
                 when (d.state) {
                     Download.STATE_COMPLETED -> {
                         retry.remove(id)
-                        scope.launch { library.downloaded(id,true) }
+                        scope.launch { library.downloaded(id, true) }
                     }
                     Download.STATE_FAILED -> scope.launch {
-                        library.downloaded(id,false)
+                        library.downloaded(id, false)
                         val song = library.dao.row(id)?.read()
                         if (song != null && online() && retry.add(id)) {
                             library.dao.forget(id)
@@ -391,14 +398,27 @@ class AudioStore @Inject constructor(
             }
             override fun onDownloadRemoved(manager: DownloadManager, d: Download) {
                 if (d.request.id !in pending) _progress.update { it - d.request.id }
-                scope.launch { library.downloaded(d.request.id,false) }
+                scope.launch { library.downloaded(d.request.id, false) }
             }
         })
-        manager.resumeDownloads()
+        dm.resumeDownloads()
+        managerInitialized = true
+    }
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            runCatching { transient; pinned }
+            withContext(Dispatchers.Main.immediate) { attachDownloadManager() }
+            settings.prefs.map { it.gb }.distinctUntilChanged().collect { lru.resize(transient, it) }
+        }
         scope.launch {
             while (isActive) {
-                manager.currentDownloads.forEach(::update)
-                delay(800)
+                val active = if (managerInitialized) {
+                    val current = manager.currentDownloads
+                    current.forEach(::update)
+                    current.isNotEmpty()
+                } else false
+                delay(if (active) 1000L else 2500L)
             }
         }
     }
@@ -456,6 +476,7 @@ class AudioStore @Inject constructor(
         fresh
     }
     fun enqueue(track: Track, again: Boolean = false) {
+        attachDownloadManager()
         if (track.id in _progress.value) return
         if (!again) retry.remove(track.id)
         _progress.update { it + (track.id to -1) }
@@ -481,6 +502,7 @@ class AudioStore @Inject constructor(
         job.start()
     }
     fun remove(id: String) {
+        attachDownloadManager()
         pending.remove(id)?.cancel()
         _progress.update { it - id }
         DownloadService.sendRemoveDownload(context,OfflineService::class.java,id,true)

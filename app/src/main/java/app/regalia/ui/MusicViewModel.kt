@@ -14,6 +14,8 @@ import app.regalia.data.*
 import app.regalia.domain.*
 import app.regalia.playback.*
 import app.regalia.widget.EXTRA_EXPAND_PLAYER
+import app.regalia.widget.EXTRA_OPEN_STATS
+import app.regalia.widget.EXTRA_OPEN_WIDGET_STUDIO
 import app.regalia.widget.EXTRA_START_WAVE
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -47,6 +49,8 @@ data class SpotifyOverviewState(
 @kotlinx.serialization.Serializable
 private data class CachedDaily(val daySeed: Long, val fingerprint: String, val tracks: List<Track>)
 
+private data class Tuple5<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
+
 private fun Library.playableDownloads(feedback: List<WaveFeedback>, hideLiked: Boolean = false): List<Track> {
     val blocked = feedback.filter { it.disliked }
     val ids = blocked.mapTo(mutableSetOf()) { it.trackId }
@@ -73,6 +77,8 @@ class MusicViewModel @Inject constructor(
         data object OpenRemote : NavCommand
         data object OpenSpotifyImport : NavCommand
         data object OpenWave : NavCommand
+        data object OpenStats : NavCommand
+        data object OpenWidgets : NavCommand
     }
 
     val navCommands = MutableSharedFlow<NavCommand>(extraBufferCapacity = 8)
@@ -172,7 +178,7 @@ class MusicViewModel @Inject constructor(
             features = feats,
             trackLookup = lib.byId
         )
-    }.state(CurrentVibeVector())
+    }.conflate().flowOn(Dispatchers.Default).state(CurrentVibeVector())
 
     val similar = combine(
         library.map { it.likes.take(8).map(Track::id) to it.recent.take(4).map(Track::id) }.distinctUntilChanged(),
@@ -180,30 +186,34 @@ class MusicViewModel @Inject constructor(
         audio.connected
     ) { _, disliked, online -> disliked to online }.mapLatest { (disliked, online) ->
         if (!online) return@mapLatest emptyList()
+        delay(350L)
         val lib = library.value
         val fb = waveFeedback.value
         val sigs = listeningSignals.value
         val feats = trackFeatures.value
-        val profile = currentWaveProfile(lib, fb, feats)
-        val daySeed = LocalDate.now().toEpochDay() * 31L
-        val seedLikes = lib.likes.ifEmpty { lib.recent.take(6) }
-        val seeds = SmartWaveEngine.selectSeeds(
-            likes = seedLikes,
-            recent = lib.recent,
-            frequent = lib.frequent,
-            feedback = fb,
-            config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
-            features = feats,
-            count = 5,
-            signals = sigs,
-            vibe = profile.vibe,
-            rng = kotlin.random.Random(daySeed)
-        )
+        val (profile, seeds, excludedIds, excludedKeys, daySeed) = withContext(Dispatchers.Default) {
+            val prof = currentWaveProfile(lib, fb, feats)
+            val seedNum = LocalDate.now().toEpochDay() * 31L
+            val seedLikes = lib.likes.ifEmpty { lib.recent.take(6) }
+            val chosen = SmartWaveEngine.selectSeeds(
+                likes = seedLikes,
+                recent = lib.recent,
+                frequent = lib.frequent,
+                feedback = fb,
+                config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
+                features = feats,
+                count = 5,
+                signals = sigs,
+                vibe = prof.vibe,
+                rng = kotlin.random.Random(seedNum)
+            )
+            val exIds = disliked.mapTo(mutableSetOf()) { it.trackId }
+            val exKeys = disliked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
+            chosen.mapTo(exIds) { it.first.id }
+            chosen.mapTo(exKeys) { canonicalTrackKey(it.first) }
+            Tuple5(prof, chosen, exIds, exKeys, seedNum)
+        }
         if (seeds.isEmpty()) return@mapLatest emptyList()
-        val excludedIds = disliked.mapTo(mutableSetOf()) { it.trackId }
-        val excludedKeys = disliked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
-        seeds.mapTo(excludedIds) { it.first.id }
-        seeds.mapTo(excludedKeys) { canonicalTrackKey(it.first) }
         val raw = coroutineScope {
             seeds.mapIndexed { idx, (seed, w) ->
                 async {
@@ -215,15 +225,17 @@ class MusicViewModel @Inject constructor(
                 }
             }.awaitAll().flatten()
         }
-        SmartWaveEngine.rankAndSample(
-            candidates = raw,
-            profile = profile,
-            config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
-            features = feats,
-            alreadyPlayedKeys = excludedKeys,
-            count = 24,
-            rng = kotlin.random.Random(daySeed xor 0x41B2L)
-        ).map { it.track }.filterNot { it.id in excludedIds }
+        withContext(Dispatchers.Default) {
+            SmartWaveEngine.rankAndSample(
+                candidates = raw,
+                profile = profile,
+                config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
+                features = feats,
+                alreadyPlayedKeys = excludedKeys,
+                count = 24,
+                rng = kotlin.random.Random(daySeed xor 0x41B2L)
+            ).map { it.track }.filterNot { it.id in excludedIds }
+        }
     }.state(emptyList())
     val personalMixes: StateFlow<List<PersonalMix>> = combine(
         daily,
@@ -246,6 +258,7 @@ class MusicViewModel @Inject constructor(
         val fb = values[5] as List<WaveFeedback>
         val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
         val knownIds = lib.likes.mapTo(mutableSetOf()) { it.id } + lib.recent.map { it.id } + dislikedIds
+        val profile = currentWaveProfile(lib, fb, trackFeatures.value)
 
         val discoveryTracks = (discExtra + simList)
             .filter { it.id !in knownIds }
@@ -253,7 +266,7 @@ class MusicViewModel @Inject constructor(
             .ifEmpty { simList.filterNot { it.id in dislikedIds } }
             .take(30)
 
-        val topArtistKeys = buildFavoriteArtistsPool(lib, dislikedIds, profile = currentWaveProfile(lib, fb, trackFeatures.value)).mapTo(mutableSetOf(), ::mainArtist)
+        val topArtistKeys = buildFavoriteArtistsPool(lib, dislikedIds, profile = profile).mapTo(mutableSetOf(), ::mainArtist)
         val likedByTop = lib.likes.filter { mainArtist(it.artist) in topArtistKeys && it.id !in dislikedIds }
         val artistsTracks = mutableListOf<Track>()
         val maxA = maxOf(likedByTop.size, artistExtra.size)
@@ -263,7 +276,7 @@ class MusicViewModel @Inject constructor(
         }
         val finalArtists = artistsTracks.distinctBy(::canonicalTrackKey).take(30)
 
-        val replayTracks = (buildReplayMix(lib, dislikedIds, signals = listeningSignals.value, profile = currentWaveProfile(lib, fb, trackFeatures.value)) + simList.filterNot { it.id in dislikedIds })
+        val replayTracks = (buildReplayMix(lib, dislikedIds, signals = listeningSignals.value, profile = profile) + simList.filterNot { it.id in dislikedIds })
             .distinctBy(::canonicalTrackKey)
             .take(30)
 
@@ -273,7 +286,7 @@ class MusicViewModel @Inject constructor(
             PersonalMix("mix_artists", R.string.mix_artists, R.string.mix_artists_sub, R.string.badge_artists, finalArtists),
             PersonalMix("mix_replay", R.string.mix_replay, R.string.mix_replay_sub, R.string.badge_replay, replayTracks)
         )
-    }.state(
+    }.conflate().flowOn(Dispatchers.Default).state(
         listOf(
             PersonalMix("mix_daily", R.string.daily, R.string.mix_daily_sub, R.string.badge_personal),
             PersonalMix("mix_discovery", R.string.mix_discovery, R.string.mix_discovery_sub, R.string.badge_fresh),
@@ -305,6 +318,7 @@ class MusicViewModel @Inject constructor(
         if (radarJob?.isActive == true && !force) return
         radarJob?.cancel()
         radarJob = scope.launch {
+            if (!force) delay(700L)
             val lib = library.value
             val fb = waveFeedback.value
             val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
@@ -315,8 +329,11 @@ class MusicViewModel @Inject constructor(
                 radarLoading.value = false
                 return@launch
             }
-            val profile = currentWaveProfile(lib, fb, trackFeatures.value)
-            val topArtists = buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 4, profile = profile)
+            val feats = trackFeatures.value
+            val (profile, topArtists) = withContext(Dispatchers.Default) {
+                val p = currentWaveProfile(lib, fb, feats)
+                p to buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 4, profile = p)
+            }
             if (topArtists.isEmpty() && lib.likes.isEmpty()) {
                 discoveryRadar.value = similar.value.filterNot { it.id in dislikedIds }.take(20)
                 radarLoading.value = false
@@ -347,31 +364,34 @@ class MusicViewModel @Inject constructor(
                     artistDeferred.awaitAll().flatten() to hopDeferred.await()
                 }
                 ensureActive()
-                val rawArtistCands = artistTracks.map { WaveCandidate(track = it, seedWeight = 1.6) }
-                val cleanArtist = SmartWaveEngine.rankAndSample(
-                    candidates = rawArtistCands,
-                    profile = profile,
-                    config = WaveConfig(character = WaveCharacter.DEFAULT, hideLiked = false),
-                    features = trackFeatures.value,
-                    alreadyPlayedKeys = emptySet(),
-                    count = 24
-                ).map { it.track }
+                val (cleanArtist, cleanExplore, combinedRadar) = withContext(Dispatchers.Default) {
+                    val rawArtistCands = artistTracks.map { WaveCandidate(track = it, seedWeight = 1.6) }
+                    val cArtist = SmartWaveEngine.rankAndSample(
+                        candidates = rawArtistCands,
+                        profile = profile,
+                        config = WaveConfig(character = WaveCharacter.DEFAULT, hideLiked = false),
+                        features = feats,
+                        alreadyPlayedKeys = emptySet(),
+                        count = 24
+                    ).map { it.track }
+                    val rawExplore = (hopExplore + similar.value.filter { it.id !in knownIds })
+                        .distinctBy(::canonicalTrackKey)
+                        .map { WaveCandidate(track = it, seedWeight = 1.2) }
+                    val cExplore = SmartWaveEngine.rankAndSample(
+                        candidates = rawExplore,
+                        profile = profile,
+                        config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
+                        features = feats,
+                        alreadyPlayedKeys = knownIds.mapNotNullTo(mutableSetOf()) { id -> lib.byId[id]?.let(::canonicalTrackKey) },
+                        count = 24
+                    ).map { it.track }
+                    val combined = (cExplore + cArtist.filter { it.id !in knownIds })
+                        .distinctBy(::canonicalTrackKey)
+                        .take(24)
+                    Triple(cArtist, cExplore, combined)
+                }
                 artistMixTracks.value = cleanArtist
-                val rawExplore = (hopExplore + similar.value.filter { it.id !in knownIds })
-                    .distinctBy(::canonicalTrackKey)
-                    .map { WaveCandidate(track = it, seedWeight = 1.2) }
-                val cleanExplore = SmartWaveEngine.rankAndSample(
-                    candidates = rawExplore,
-                    profile = profile,
-                    config = WaveConfig(character = WaveCharacter.UNFAMILIAR, hideLiked = true),
-                    features = trackFeatures.value,
-                    alreadyPlayedKeys = knownIds.mapNotNullTo(mutableSetOf()) { id -> lib.byId[id]?.let(::canonicalTrackKey) },
-                    count = 24
-                ).map { it.track }
                 discoveryMixTracks.value = cleanExplore
-                val combinedRadar = (cleanExplore + cleanArtist.filter { it.id !in knownIds })
-                    .distinctBy(::canonicalTrackKey)
-                    .take(24)
                 discoveryRadar.value = combinedRadar.ifEmpty {
                     (cleanArtist + similar.value.filterNot { it.id in dislikedIds }).distinctBy(::canonicalTrackKey).take(20)
                 }
@@ -467,27 +487,30 @@ class MusicViewModel @Inject constructor(
 
                 val feats = trackFeatures.value
                 val sigs = listeningSignals.value
-                val profile = currentWaveProfile(lib, fb, feats)
-                val baseDailySeeds = SmartWaveEngine.selectSeeds(
-                    likes = lib.likes.ifEmpty { lib.recent.take(6) },
-                    recent = lib.recent,
-                    frequent = lib.frequent,
-                    feedback = fb,
-                    config = WaveConfig(character = WaveCharacter.DEFAULT, hideLiked = true),
-                    features = feats,
-                    count = 6,
-                    signals = sigs,
-                    vibe = profile.vibe,
-                    rng = kotlin.random.Random(daySeed)
-                )
-                val seeds = baseDailySeeds.ifEmpty {
-                    SmartWaveEngine.selectDailySeeds(
-                        likes = lib.likes,
+                val (profile, seeds) = withContext(Dispatchers.Default) {
+                    val prof = currentWaveProfile(lib, fb, feats)
+                    val baseDailySeeds = SmartWaveEngine.selectSeeds(
+                        likes = lib.likes.ifEmpty { lib.recent.take(6) },
+                        recent = lib.recent,
+                        frequent = lib.frequent,
                         feedback = fb,
+                        config = WaveConfig(character = WaveCharacter.DEFAULT, hideLiked = true),
                         features = feats,
-                        daySeed = daySeed,
-                        count = 6
+                        count = 6,
+                        signals = sigs,
+                        vibe = prof.vibe,
+                        rng = kotlin.random.Random(daySeed)
                     )
+                    val chosen = baseDailySeeds.ifEmpty {
+                        SmartWaveEngine.selectDailySeeds(
+                            likes = lib.likes,
+                            feedback = fb,
+                            features = feats,
+                            daySeed = daySeed,
+                            count = 6
+                        )
+                    }
+                    prof to chosen
                 }
 
                 val (simCandidates, expCandidates) = if (seeds.isEmpty()) {
@@ -525,16 +548,18 @@ class MusicViewModel @Inject constructor(
                     sims to exps
                 }
 
-                val built = SmartWaveEngine.buildDailyMix(
-                    similarCandidates = simCandidates,
-                    explorationCandidates = expCandidates,
-                    likes = lib.likes,
-                    profile = profile,
-                    features = feats,
-                    fallbackChart = allChart.value,
-                    daySeed = daySeed,
-                    count = 25
-                )
+                val built = withContext(Dispatchers.Default) {
+                    SmartWaveEngine.buildDailyMix(
+                        similarCandidates = simCandidates,
+                        explorationCandidates = expCandidates,
+                        likes = lib.likes,
+                        profile = profile,
+                        features = feats,
+                        fallbackChart = allChart.value,
+                        daySeed = daySeed,
+                        count = 25
+                    )
+                }
 
                 if (built.isNotEmpty()) {
                     daily.value = built
@@ -576,6 +601,7 @@ class MusicViewModel @Inject constructor(
         }
         // Background mood/genre analysis for liked, recent & frequent songs
         scope.launch {
+            delay(2500L)
             audio.connected.collectLatest { online ->
                 if (online) library.map { (it.likes + it.recent.take(25) + it.frequent.take(15)).distinctBy(Track::id) }
                     .distinctUntilChanged().conflate().collect { pool ->
@@ -951,7 +977,11 @@ class MusicViewModel @Inject constructor(
         lyricJob?.cancel()
         words.value = Words()
         lyricJob = scope.launch {
-            try { words.value = Words(catalog.lyrics(song)) }
+            try {
+                val loaded = catalog.lyrics(song)
+                words.value = Words(loaded)
+                player.activeLyrics.value = song.id to loaded
+            }
             catch (e: Exception) { ensureActive(); words.value = Words(error=true) }
         }
     }
@@ -1677,6 +1707,16 @@ class MusicViewModel @Inject constructor(
             intent.removeExtra(EXTRA_START_WAVE)
             startMyWave()
             navCommands.tryEmit(NavCommand.OpenWave)
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_STATS, false)) {
+            intent.removeExtra(EXTRA_OPEN_STATS)
+            navCommands.tryEmit(NavCommand.OpenStats)
+            return
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_WIDGET_STUDIO, false)) {
+            intent.removeExtra(EXTRA_OPEN_WIDGET_STUDIO)
+            navCommands.tryEmit(NavCommand.OpenWidgets)
             return
         }
         val action = intent.action ?: return

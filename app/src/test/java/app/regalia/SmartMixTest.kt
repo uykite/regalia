@@ -1,0 +1,137 @@
+package app.regalia
+
+import app.regalia.data.CrossfadeMode
+import app.regalia.domain.Track
+import app.regalia.domain.TrackFeatures
+import app.regalia.playback.MixCurve
+import app.regalia.playback.SmartMixEngine
+import org.junit.Assert.*
+import org.junit.Test
+
+class SmartMixTest {
+
+    private fun track(id: String, artist: String = "Kaito", album: String = ""): Track = Track(
+        id = id,
+        title = "Track $id",
+        artist = artist,
+        url = "https://soundcloud.com/kaito/$id",
+        duration = 210_000L,
+        album = album
+    )
+
+    @Test fun detectOutroSilenceFindsQuietTailAndCapsSafely() {
+        val loud = List(80) { 0.72f }
+        val quietTail = List(20) { 0.04f }
+        val silenceMs = SmartMixEngine.detectOutroSilenceMs(loud + quietTail, 200_000L)
+        assertTrue("Expected ~40s trimmed down near cap, got $silenceMs", silenceMs in 17_000L..18_000L)
+
+        val shortQuietTail = List(94) { 0.7f } + List(6) { 0.02f }
+        val shortMs = SmartMixEngine.detectOutroSilenceMs(shortQuietTail, 200_000L)
+        assertTrue("Expected ~12s quiet tail, got $shortMs", shortMs in 10_000L..14_000L)
+
+        val loudToEnd = List(100) { 0.65f }
+        assertEquals(0L, SmartMixEngine.detectOutroSilenceMs(loudToEnd, 200_000L))
+        assertEquals(0L, SmartMixEngine.detectOutroSilenceMs(emptyList(), 200_000L))
+    }
+
+    @Test fun detectIntroSkipFindsQuietLeadInAndLeavesBreathingRoom() {
+        val intro = List(4) { 0.01f } + List(96) { 0.65f }
+        val skipMs = SmartMixEngine.detectIntroSkipMs(intro, 100_000L)
+        assertTrue("Expected ~3850ms lead-in skip, got $skipMs", skipMs in 3_000L..4_500L)
+
+        val loudStart = List(100) { 0.6f }
+        assertEquals(0L, SmartMixEngine.detectIntroSkipMs(loudStart, 100_000L))
+    }
+
+    @Test fun gaplessAlbumConsecutiveRulesMatchExpectations() {
+        val t1 = track("sc:1", artist = "Daft Punk", album = "Discovery")
+        val t2 = track("sc:2", artist = "Daft Punk", album = "Discovery")
+        val t3 = track("sc:3", artist = "Other", album = "Discovery")
+        val t4 = track("sc:4", artist = "Daft Punk", album = "Homework")
+
+        assertTrue(SmartMixEngine.isSameAlbumConsecutive(t1, t2, shuffleEnabled = false, currentIndex = 0, nextIndex = 1))
+        assertFalse(SmartMixEngine.isSameAlbumConsecutive(t1, t2, shuffleEnabled = true, currentIndex = 0, nextIndex = 1))
+        assertFalse(SmartMixEngine.isSameAlbumConsecutive(t1, t2, shuffleEnabled = false, currentIndex = 0, nextIndex = 3))
+        assertFalse(SmartMixEngine.isSameAlbumConsecutive(t1, t3, shuffleEnabled = false, currentIndex = 0, nextIndex = 1))
+        assertFalse(SmartMixEngine.isSameAlbumConsecutive(t1, t4, shuffleEnabled = false, currentIndex = 0, nextIndex = 1))
+        assertFalse(SmartMixEngine.isSameAlbumConsecutive(track("sc:5"), track("sc:6"), false, 0, 1))
+    }
+
+    @Test fun planTransitionCoversAllFiveModesAndAlbumOverride() {
+        val a = track("sc:1", artist = "Kaito", album = "Nightfall")
+        val b = track("sc:2", artist = "Kaito", album = "Nightfall")
+        val c = track("sc:3", artist = "Mora", album = "Sunrise")
+        val bars = List(100) { 0.65f }
+
+        val off = SmartMixEngine.planTransition(
+            CrossfadeMode.OFF, 6, true, a, c, null, null, 200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertFalse(off.shouldMix)
+
+        val gapless = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertFalse(gapless.shouldMix)
+        assertEquals("gapless_album", gapless.reason)
+
+        val djOverride = SmartMixEngine.planTransition(
+            CrossfadeMode.CLUB_DJ, 6, true, a, b,
+            TrackFeatures("sc:1", bpm = 128, energy = 0.8f),
+            TrackFeatures("sc:2", bpm = 128, energy = 0.82f),
+            200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertTrue(djOverride.shouldMix)
+        assertTrue(djOverride.bassSwap)
+        assertEquals(MixCurve.DJ_CURVE, djOverride.curve)
+
+        val smooth = SmartMixEngine.planTransition(
+            CrossfadeMode.SMOOTH, 6, true, a, c, null, null, 200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertTrue(smooth.shouldMix)
+        assertFalse(smooth.bassSwap)
+        assertEquals(MixCurve.S_CURVE, smooth.curve)
+        assertEquals(8_000L, smooth.fadeMs)
+
+        val manual = SmartMixEngine.planTransition(
+            CrossfadeMode.MANUAL, 4, true, a, c, null, null, 200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertTrue(manual.shouldMix)
+        assertEquals(4_000L, manual.fadeMs)
+        assertEquals(MixCurve.EQUAL_POWER, manual.curve)
+        assertFalse(manual.bassSwap)
+
+        val smartEnergy = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, c,
+            TrackFeatures("sc:1", bpm = 130, energy = 0.85f),
+            TrackFeatures("sc:3", bpm = 126, energy = 0.78f),
+            200_000L, 200_000L, bars, bars, false, 0, 1
+        )
+        assertTrue(smartEnergy.shouldMix)
+        assertTrue(smartEnergy.bassSwap)
+        assertEquals("smart_energy", smartEnergy.reason)
+    }
+
+    @Test fun sampleEnvelopeStaysBoundedAndSwapsBassOnlyWhenEnabled() {
+        for (curve in MixCurve.entries) {
+            val start = SmartMixEngine.sampleEnvelope(0f, curve, bassSwap = false)
+            val mid = SmartMixEngine.sampleEnvelope(0.5f, curve, bassSwap = false)
+            val end = SmartMixEngine.sampleEnvelope(1f, curve, bassSwap = false)
+            assertEquals(1f, start.outGain, 0.01f)
+            assertEquals(0f, start.inGain, 0.01f)
+            assertEquals(0f, end.outGain, 0.01f)
+            assertEquals(1f, end.inGain, 0.01f)
+            assertTrue(mid.outGain in 0.4f..1f)
+            assertTrue(mid.inGain in 0.4f..1f)
+            assertEquals(0f, mid.outHighPassHz, 0.001f)
+            assertEquals(0f, mid.inHighPassHz, 0.001f)
+        }
+
+        val djMid = SmartMixEngine.sampleEnvelope(0.45f, MixCurve.DJ_CURVE, bassSwap = true)
+        assertTrue("Expected outgoing HPF active at mid-transition", djMid.outHighPassHz > 100f)
+        assertTrue("Expected incoming HPF active before handover", djMid.inHighPassHz > 20f)
+
+        val djLate = SmartMixEngine.sampleEnvelope(0.85f, MixCurve.DJ_CURVE, bassSwap = true)
+        assertEquals("Expected incoming HPF bypassed after handover", 0f, djLate.inHighPassHz, 0.001f)
+        assertTrue("Expected outgoing LPF rolling off tail", djLate.outLowPassHz in 5_000f..18_000f)
+    }
+}

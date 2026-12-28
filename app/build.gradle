@@ -15,10 +15,21 @@ android {
         applicationId 'app.regalia'
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName '1.5'
+        versionCode 7
+        versionName '1.6'
         buildConfigField "String", "UPDATE_REPO", '"uykite/regalia"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        fast {
+            initWith release
+            signingConfig signingConfigs.debug
+            matchingFallbacks = ['release', 'debug']
+            debuggable false
+        }
     }
     buildFeatures {
         compose true

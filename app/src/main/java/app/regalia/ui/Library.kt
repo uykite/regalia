@@ -1023,6 +1023,13 @@ private enum class LikesSort(val labelRes: Int) {
                     stringResource(R.string.appearance_hint),
                     end = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet) }
                 ) { nav.go("appearance") }
+                RowDivider()
+                MenuLine(
+                    Icons.Rounded.Widgets,
+                    stringResource(R.string.widget_studio_title),
+                    stringResource(R.string.widget_studio_hint),
+                    end = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = Quiet) }
+                ) { nav.go("widgets") }
                 if (style.mode == "bento") {
                     RowDivider()
                     Box(Modifier.testTag("settings-bento-tactile")) {
@@ -1094,28 +1101,77 @@ private enum class LikesSort(val labelRes: Int) {
                 ) { model.edit { tone(prefs.tone.copy(normalize = !prefs.tone.normalize)) } }
                 RowDivider()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    val mode = prefs.crossfadeMode
+                    val modeBadge = when (mode) {
+                        app.regalia.data.CrossfadeMode.OFF -> stringResource(R.string.crossfade_off)
+                        app.regalia.data.CrossfadeMode.SMART -> stringResource(R.string.smart_mix_mode_smart)
+                        app.regalia.data.CrossfadeMode.CLUB_DJ -> stringResource(R.string.smart_mix_mode_dj)
+                        app.regalia.data.CrossfadeMode.SMOOTH -> stringResource(R.string.smart_mix_mode_smooth)
+                        app.regalia.data.CrossfadeMode.MANUAL -> stringResource(R.string.crossfade_seconds, prefs.crossfadeSec.coerceAtLeast(2))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.SyncAlt, null, Modifier.size(20.dp), tint = Lilac)
-                        Label(stringResource(R.string.crossfade), 15, White, FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                        Label(stringResource(R.string.smart_mix_title), 15, White, FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
                         Text(
-                            if (prefs.crossfadeSec == 0) stringResource(R.string.crossfade_off)
-                            else stringResource(R.string.crossfade_seconds, prefs.crossfadeSec),
+                            modeBadge,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (prefs.crossfadeSec > 0) Lilac else Quiet
+                            color = if (mode != app.regalia.data.CrossfadeMode.OFF) Lilac else Quiet
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    val cfOptions = app.regalia.data.CROSSFADE_OPTIONS
-                    val cfLabels = cfOptions.map { sec ->
-                        if (sec == 0) stringResource(R.string.crossfade_off)
-                        else stringResource(R.string.crossfade_seconds, sec)
+                    val modes = listOf(
+                        app.regalia.data.CrossfadeMode.OFF,
+                        app.regalia.data.CrossfadeMode.SMART,
+                        app.regalia.data.CrossfadeMode.CLUB_DJ,
+                        app.regalia.data.CrossfadeMode.SMOOTH,
+                        app.regalia.data.CrossfadeMode.MANUAL
+                    )
+                    val modeLabels = listOf(
+                        stringResource(R.string.crossfade_off),
+                        stringResource(R.string.smart_mix_mode_smart),
+                        stringResource(R.string.smart_mix_mode_dj),
+                        stringResource(R.string.smart_mix_mode_smooth),
+                        stringResource(R.string.smart_mix_mode_manual)
+                    )
+                    val modeIdx = modes.indexOf(mode).coerceAtLeast(0)
+                    SegmentedControl(modeLabels, modeIdx) { selected ->
+                        model.edit { crossfadeMode(modes[selected]) }
                     }
-                    val cfIdx = cfOptions.indexOf(prefs.crossfadeSec).coerceAtLeast(0)
-                    SegmentedControl(cfLabels, cfIdx) { selected ->
-                        model.edit { crossfade(cfOptions[selected]) }
+                    if (mode == app.regalia.data.CrossfadeMode.MANUAL) {
+                        Spacer(Modifier.height(8.dp))
+                        val cfOptions = app.regalia.data.MANUAL_CROSSFADE_OPTIONS
+                        val cfLabels = cfOptions.map { sec -> stringResource(R.string.crossfade_seconds, sec) }
+                        val cfIdx = cfOptions.indexOf(prefs.crossfadeSec).coerceAtLeast(0)
+                        SegmentedControl(cfLabels, cfIdx) { selected ->
+                            model.edit { crossfade(cfOptions[selected]) }
+                        }
                     }
+                }
+                if (prefs.crossfadeMode != app.regalia.data.CrossfadeMode.OFF) {
+                    RowDivider()
+                    MenuLine(
+                        Icons.Rounded.Album,
+                        stringResource(R.string.smart_mix_gapless_albums),
+                        stringResource(R.string.smart_mix_gapless_albums_info),
+                        end = {
+                            GlassSwitch(prefs.gaplessAlbums, { checked ->
+                                model.edit { gaplessAlbums(checked) }
+                            })
+                        }
+                    ) { model.edit { gaplessAlbums(!prefs.gaplessAlbums) } }
+                    RowDivider()
+                    MenuLine(
+                        Icons.Rounded.SkipNext,
+                        stringResource(R.string.smart_mix_smooth_skip),
+                        stringResource(R.string.smart_mix_smooth_skip_info),
+                        end = {
+                            GlassSwitch(prefs.smoothManualSkip, { checked ->
+                                model.edit { smoothManualSkip(checked) }
+                            })
+                        }
+                    ) { model.edit { smoothManualSkip(!prefs.smoothManualSkip) } }
                 }
                 RowDivider()
                 MenuLine(

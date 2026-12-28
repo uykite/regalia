@@ -67,6 +67,14 @@
                 <action android:name="android.media.browse.MediaBrowserService"/>
             </intent-filter>
         </service>
+        <activity
+            android:name=".widget.WidgetConfigActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Regalia">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE"/>
+            </intent-filter>
+        </activity>
         <receiver android:name=".widget.RegaliaPlayerWidget" android:exported="true" android:label="@string/widget_player_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
@@ -74,6 +82,30 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/appwidget_player_info"/>
+        </receiver>
+        <receiver android:name=".widget.RegaliaVinylWidget" android:exported="true" android:label="@string/widget_vinyl_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_vinyl_info"/>
+        </receiver>
+        <receiver android:name=".widget.RegaliaPosterWidget" android:exported="true" android:label="@string/widget_poster_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_poster_info"/>
+        </receiver>
+        <receiver android:name=".widget.RegaliaDeckWidget" android:exported="true" android:label="@string/widget_deck_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_deck_info"/>
         </receiver>
         <receiver android:name=".widget.RegaliaAuraWidget" android:exported="true" android:label="@string/widget_aura_name">
             <intent-filter>
@@ -83,7 +115,32 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/appwidget_aura_info"/>
         </receiver>
+        <receiver android:name=".widget.RegaliaMoodsWidget" android:exported="true" android:label="@string/widget_moods_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_moods_info"/>
+        </receiver>
+        <receiver android:name=".widget.RegaliaShelfWidget" android:exported="true" android:label="@string/widget_shelf_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_shelf_info"/>
+        </receiver>
+        <receiver android:name=".widget.RegaliaStatsWidget" android:exported="true" android:label="@string/widget_stats_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/appwidget_stats_info"/>
+        </receiver>
         <receiver android:name=".widget.WidgetActionReceiver" android:exported="false"/>
+        <receiver android:name=".widget.WidgetPinReceiver" android:exported="false"/>
         <service android:name=".playback.OfflineService" android:foregroundServiceType="dataSync" android:exported="false">
             <intent-filter>
                 <action android:name="androidx.media3.exoplayer.downloadService.action.RESTART"/>

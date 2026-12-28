@@ -42,9 +42,20 @@ class RegaliaAudioProcessor(
 
     @Volatile var reverbWet: Float = 0f
     @Volatile var normalizeEnabled: Boolean = false
+    @Volatile var mixHighPassHz: Float = 0f
+    @Volatile var mixLowPassHz: Float = 0f
+    @Volatile var mixGain: Float = 1f
 
     private var sampleRate = 44100
     private var channelCount = 2
+
+    // RBJ 2-pole biquad DJ mix filters (per-channel L/R)
+    private var lastHpHz = 0f
+    private var lastLpHz = 0f
+    private val hpL = BiquadFilter()
+    private val hpR = BiquadFilter()
+    private val lpL = BiquadFilter()
+    private val lpR = BiquadFilter()
 
     // Stereo Freeverb state: 4 parallel damped combs + 2 series all-pass per channel
     private var combL: Array<CombFilter> = emptyArray()
@@ -169,10 +180,50 @@ class RegaliaAudioProcessor(
         val wet = reverbWet.coerceIn(0f, 1f)
         val useReverb = wet > 0.005f || reverbTailEnergy > 1e-4f
         val useNorm = normalizeEnabled
+        val hpTarget = mixHighPassHz
+        val lpTarget = mixLowPassHz
+        val useHp = hpTarget > 20f
+        val useLp = lpTarget in 200f..20000f
+        val useMixEq = useHp || useLp
+        val gainTarget = mixGain.takeIf { it.isFinite() }?.coerceIn(0f, 2f) ?: 1f
+        val useMixGain = abs(gainTarget - 1f) > 0.002f
         val meterCallback = onLevels
 
+        if (!useHp && lastHpHz > 0f) {
+            lastHpHz = 0f
+            hpL.clear()
+            hpR.clear()
+        } else if (useHp) {
+            val clamped = hpTarget.coerceIn(25f, min(600f, sampleRate * 0.4f))
+            if (lastHpHz <= 0f) {
+                hpL.clear()
+                hpR.clear()
+            }
+            if (abs(clamped - lastHpHz) > 1f) {
+                hpL.configureHighPass(clamped, sampleRate)
+                hpR.configureHighPass(clamped, sampleRate)
+                lastHpHz = clamped
+            }
+        }
+        if (!useLp && lastLpHz > 0f) {
+            lastLpHz = 0f
+            lpL.clear()
+            lpR.clear()
+        } else if (useLp) {
+            val clamped = lpTarget.coerceIn(1200f, min(18000f, sampleRate * 0.45f))
+            if (lastLpHz <= 0f) {
+                lpL.clear()
+                lpR.clear()
+            }
+            if (abs(clamped - lastLpHz) > 1f) {
+                lpL.configureLowPass(clamped, sampleRate)
+                lpR.configureLowPass(clamped, sampleRate)
+                lastLpHz = clamped
+            }
+        }
+
         // Fast passthrough when no DSP and no meter callback are active
-        if (!useReverb && !useNorm && meterCallback == null) {
+        if (!useReverb && !useNorm && !useMixEq && !useMixGain && meterCallback == null) {
             val limit = inputBuffer.limit()
             inputBuffer.limit(inputBuffer.position() + frames * bytesPerFrame)
             out.put(inputBuffer)
@@ -243,11 +294,31 @@ class RegaliaAudioProcessor(
                 currentGain += (desiredGain - currentGain) * gCoeff.coerceIn(0f, 1f)
                 outL = softLimit(outL * currentGain)
                 outR = softLimit(outR * currentGain)
-                if (instEnergy < noiseGate && envRms < noiseGate && !useReverb) {
+                if (instEnergy < noiseGate && envRms < noiseGate && !useReverb && !useMixEq) {
                     outL = sL
                     outR = sR
                 }
             } else if (useReverb) {
+                outL = softClip(outL)
+                outR = softClip(outR)
+            }
+
+            if (useHp) {
+                outL = hpL.process(outL)
+                outR = hpR.process(outR)
+            }
+            if (useLp) {
+                outL = lpL.process(outL)
+                outR = lpR.process(outR)
+            }
+            if (useMixGain) {
+                outL *= gainTarget
+                outR *= gainTarget
+            }
+            if (useMixEq && !useNorm && !useReverb) {
+                outL = softClip(outL)
+                outR = softClip(outR)
+            } else if (useMixGain) {
                 outL = softClip(outL)
                 outR = softClip(outR)
             }
@@ -441,6 +512,66 @@ class RegaliaAudioProcessor(
         smoothedBass = 0f
         smoothedMid = 0f
         smoothedTreble = 0f
+        hpL.clear()
+        hpR.clear()
+        lpL.clear()
+        lpR.clear()
+        lastHpHz = 0f
+        lastLpHz = 0f
+    }
+
+    private class BiquadFilter {
+        private var b0 = 1f
+        private var b1 = 0f
+        private var b2 = 0f
+        private var a1 = 0f
+        private var a2 = 0f
+        private var x1 = 0f
+        private var x2 = 0f
+        private var y1 = 0f
+        private var y2 = 0f
+
+        fun configureHighPass(freqHz: Float, sampleRate: Int, q: Float = 0.70710677f) {
+            val w0 = 2.0 * PI * freqHz / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+            val a0 = 1.0 + alpha
+            b0 = (((1.0 + cosW0) / 2.0) / a0).toFloat()
+            b1 = ((-(1.0 + cosW0)) / a0).toFloat()
+            b2 = (((1.0 + cosW0) / 2.0) / a0).toFloat()
+            a1 = ((-2.0 * cosW0) / a0).toFloat()
+            a2 = ((1.0 - alpha) / a0).toFloat()
+        }
+
+        fun configureLowPass(freqHz: Float, sampleRate: Int, q: Float = 0.70710677f) {
+            val w0 = 2.0 * PI * freqHz / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+            val a0 = 1.0 + alpha
+            b0 = (((1.0 - cosW0) / 2.0) / a0).toFloat()
+            b1 = ((1.0 - cosW0) / a0).toFloat()
+            b2 = (((1.0 - cosW0) / 2.0) / a0).toFloat()
+            a1 = ((-2.0 * cosW0) / a0).toFloat()
+            a2 = ((1.0 - alpha) / a0).toFloat()
+        }
+
+        fun process(input: Float): Float {
+            val out = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2 = x1
+            x1 = input
+            y2 = y1
+            y1 = out
+            return out
+        }
+
+        fun clear() {
+            x1 = 0f
+            x2 = 0f
+            y1 = 0f
+            y2 = 0f
+        }
     }
 
     private class CombFilter(size: Int, private val feedback: Float, private val damp: Float) {

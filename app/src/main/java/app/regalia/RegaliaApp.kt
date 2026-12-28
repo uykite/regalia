@@ -3,6 +3,10 @@ package app.regalia
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import app.regalia.data.KeyStore
 import app.regalia.data.ExcerptDecoder
 import app.regalia.data.AndroidExcerptDecoder
@@ -34,7 +38,23 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
 @HiltAndroidApp
-class RegaliaApp : Application()
+class RegaliaApp : Application(), ImageLoaderFactory {
+    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
+        .memoryCache {
+            MemoryCache.Builder(this)
+                .maxSizePercent(0.25)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(File(cacheDir, "image_cache"))
+                .maxSizeBytes(80L * 1024L * 1024L)
+                .build()
+        }
+        .respectCacheHeaders(false)
+        .crossfade(false)
+        .build()
+}
 
 @Module
 @InstallIn(SingletonComponent::class)

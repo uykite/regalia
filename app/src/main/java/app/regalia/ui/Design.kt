@@ -533,7 +533,6 @@ internal val actions @Composable get() = LocalActions.current
             val request = remember(context, activeUrl) {
                 ImageRequest.Builder(context)
                     .data(activeUrl)
-                    .size(CoilSize.ORIGINAL)
                     .crossfade(false)
                     .build()
             }
@@ -607,7 +606,7 @@ internal fun soften(bitmap: Bitmap, amount: Int = 50): ImageBitmap {
     val phase = if (style.motion && style.artColors && song != null) motion.animateFloat(0f,1f,infiniteRepeatable(tween(11000,easing=FastOutSlowInEasing),
         RepeatMode.Reverse),label="drift") else remember { mutableFloatStateOf(.1f) }
     if (style.mode == "bento") {
-        BentoBackdrop(if (song == null) accent else primary, secondary, phase.value, full)
+        BentoBackdrop(if (song == null) accent else primary, secondary, { phase.value }, full)
         return
     }
     Box(Modifier.fillMaxSize().background(Ink)) {

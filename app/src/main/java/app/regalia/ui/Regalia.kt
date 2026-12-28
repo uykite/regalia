@@ -161,6 +161,14 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                     full = false
                     nav.navigate("wave") { launchSingleTop = true }
                 }
+                MusicViewModel.NavCommand.OpenStats -> {
+                    full = false
+                    nav.navigate("stats") { launchSingleTop = true }
+                }
+                MusicViewModel.NavCommand.OpenWidgets -> {
+                    full = false
+                    nav.navigate("widgets") { launchSingleTop = true }
+                }
             }
         }
     }
@@ -264,6 +272,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
                             }
                             composable("wave") { MyWaveScreen() }
                             composable("appearance") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { AppearanceScreen() } }
+                            composable("widgets") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { WidgetStudioScreen() } }
                             composable("settings") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { SettingsScreen() } }
                             composable("stats") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { StatsScreen() } }
                             composable("spotify_import") { Box(Modifier.fillMaxSize().background(pushBg).statusBarsPadding()) { SpotifyImportScreen() } }

@@ -192,4 +192,45 @@ class AudioDspTest {
         assertEquals(Tone(), storedTone("not-json"))
         assertEquals(Tone(), storedTone(null))
     }
+
+    @Test fun mixBiquadFiltersAttenuateTargetBandsWithoutClipping() {
+        fun sineRms(freqHz: Double, hpHz: Float, lpHz: Float): Double {
+            val sr = 44100
+            val frames = 16384
+            val input = ShortArray(frames * 2) { i ->
+                (sin(2.0 * PI * freqHz * (i / 2) / sr) * 16000).toInt().toShort()
+            }
+            val proc = RegaliaAudioProcessor()
+            proc.mixHighPassHz = hpHz
+            proc.mixLowPassHz = lpHz
+            proc.configure(AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+            proc.flush()
+            proc.queueInput(pcmBuffer(input))
+            val out = readShorts(proc.output)
+            proc.reset()
+            var maxAbs = 0
+            var sumSq = 0.0
+            val start = out.size / 2
+            for (i in start until out.size) {
+                val a = abs(out[i].toInt())
+                if (a > maxAbs) maxAbs = a
+                val v = out[i] / 32768.0
+                sumSq += v * v
+            }
+            assertTrue("Expected no PCM16 overflow", maxAbs <= Short.MAX_VALUE)
+            return sqrt(sumSq / (out.size - start))
+        }
+
+        val bassDry = sineRms(60.0, 0f, 0f)
+        val bassHp = sineRms(60.0, 260f, 0f)
+        val hiHp = sineRms(2000.0, 260f, 0f)
+        assertTrue("Expected 260Hz HPF to attenuate 60Hz: dry=$bassDry hp=$bassHp", bassHp < bassDry * 0.25)
+        assertTrue("Expected 260Hz HPF to pass 2kHz cleanly: hi=$hiHp dry=$bassDry", hiHp > bassDry * 0.8)
+
+        val trebleDry = sineRms(8000.0, 0f, 0f)
+        val trebleLp = sineRms(8000.0, 0f, 1800f)
+        val lowLp = sineRms(300.0, 0f, 1800f)
+        assertTrue("Expected 1.8kHz LPF to attenuate 8kHz: dry=$trebleDry lp=$trebleLp", trebleLp < trebleDry * 0.25)
+        assertTrue("Expected 1.8kHz LPF to pass 300Hz cleanly: low=$lowLp dry=$trebleDry", lowLp > trebleDry * 0.8)
+    }
 }

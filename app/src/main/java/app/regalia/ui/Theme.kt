@@ -45,9 +45,20 @@ internal fun Color.contrast() = if (luminance() > .19f) Color(0xFF090909) else C
 private fun variableFamily(id: Int) = FontFamily(listOf(400,500,600,700,800).map { weight ->
     Font(id, weight=FontWeight(weight),variationSettings=FontVariation.Settings(FontVariation.weight(weight)))
 })
-private val families by lazy { mapOf("inter" to variableFamily(R.font.inter),"manrope" to variableFamily(R.font.manrope),
-    "onest" to variableFamily(R.font.onest),"nunito" to variableFamily(R.font.nunito),
-    "system" to FontFamily.SansSerif,"mono" to FontFamily.Monospace,"serif" to FontFamily.Serif) }
+private val familyCache = mutableMapOf<String, FontFamily>()
+private fun builtInFamily(key: String): FontFamily = synchronized(familyCache) {
+    familyCache.getOrPut(key) {
+        when (key) {
+            "inter" -> variableFamily(R.font.inter)
+            "manrope" -> variableFamily(R.font.manrope)
+            "onest" -> variableFamily(R.font.onest)
+            "nunito" -> variableFamily(R.font.nunito)
+            "mono" -> FontFamily.Monospace
+            "serif" -> FontFamily.Serif
+            else -> FontFamily.SansSerif
+        }
+    }
+}
 
 @Composable internal fun ThemeProvider(value: Look, content: @Composable () -> Unit) {
     val light = value.scheme=="light" || (value.scheme=="system" && !isSystemInDarkTheme())
@@ -61,7 +72,7 @@ private val families by lazy { mapOf("inter" to variableFamily(R.font.inter),"ma
     val family = remember(value.font,value.customFont) {
         if (value.font=="custom" && value.customFont.isNotEmpty()) runCatching {
             FontFamily(Typeface.createFromFile(AppearanceFiles.file(context,value.customFont)))
-        }.getOrNull() ?: FontFamily.SansSerif else families[value.font] ?: FontFamily.SansSerif
+        }.getOrNull() ?: FontFamily.SansSerif else builtInFamily(value.font)
     }
     val colors = (if(light) lightColorScheme() else darkColorScheme()).copy(primary=accent,onPrimary=accent.contrast(),
         secondary=accent,background=bg,surface=card,surfaceContainer=card,surfaceContainerHigh=card,

@@ -666,25 +666,73 @@ import kotlin.math.*
                     Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val mode = prefs.crossfadeMode
+                    val modeBadge = when (mode) {
+                        app.regalia.data.CrossfadeMode.OFF -> stringResource(R.string.crossfade_off)
+                        app.regalia.data.CrossfadeMode.SMART -> stringResource(R.string.smart_mix_mode_smart)
+                        app.regalia.data.CrossfadeMode.CLUB_DJ -> stringResource(R.string.smart_mix_mode_dj)
+                        app.regalia.data.CrossfadeMode.SMOOTH -> stringResource(R.string.smart_mix_mode_smooth)
+                        app.regalia.data.CrossfadeMode.MANUAL -> stringResource(R.string.crossfade_seconds, prefs.crossfadeSec.coerceAtLeast(2))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Label(stringResource(R.string.crossfade), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Label(stringResource(R.string.smart_mix_title), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Text(
-                            if (prefs.crossfadeSec == 0) stringResource(R.string.crossfade_off)
-                            else stringResource(R.string.crossfade_seconds, prefs.crossfadeSec),
+                            modeBadge,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = if (prefs.crossfadeSec > 0) Lilac else Quiet
+                            color = if (mode != app.regalia.data.CrossfadeMode.OFF) Lilac else Quiet
                         )
                     }
+                    val modeDescRes = when (mode) {
+                        app.regalia.data.CrossfadeMode.OFF -> R.string.smart_mix_desc_off
+                        app.regalia.data.CrossfadeMode.SMART -> R.string.smart_mix_desc_smart
+                        app.regalia.data.CrossfadeMode.CLUB_DJ -> R.string.smart_mix_desc_dj
+                        app.regalia.data.CrossfadeMode.SMOOTH -> R.string.smart_mix_desc_smooth
+                        app.regalia.data.CrossfadeMode.MANUAL -> R.string.smart_mix_desc_manual
+                    }
+                    Label(stringResource(modeDescRes), 11, Quiet, lines = 2)
                     Row(
                         Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CROSSFADE_OPTIONS.forEach { sec ->
-                            val lbl = if (sec == 0) stringResource(R.string.crossfade_off)
-                            else stringResource(R.string.crossfade_seconds, sec)
-                            Pill(lbl, prefs.crossfadeSec == sec) { model.edit { crossfade(sec) } }
+                        listOf(
+                            app.regalia.data.CrossfadeMode.OFF to R.string.crossfade_off,
+                            app.regalia.data.CrossfadeMode.SMART to R.string.smart_mix_mode_smart,
+                            app.regalia.data.CrossfadeMode.CLUB_DJ to R.string.smart_mix_mode_dj,
+                            app.regalia.data.CrossfadeMode.SMOOTH to R.string.smart_mix_mode_smooth,
+                            app.regalia.data.CrossfadeMode.MANUAL to R.string.smart_mix_mode_manual
+                        ).forEach { (m, labelRes) ->
+                            Pill(stringResource(labelRes), mode == m) { model.edit { crossfadeMode(m) } }
+                        }
+                    }
+                    if (mode == app.regalia.data.CrossfadeMode.MANUAL) {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            app.regalia.data.MANUAL_CROSSFADE_OPTIONS.forEach { sec ->
+                                Pill(stringResource(R.string.crossfade_seconds, sec), prefs.crossfadeSec == sec) {
+                                    model.edit { crossfade(sec) }
+                                }
+                            }
+                        }
+                    }
+                    if (mode != app.regalia.data.CrossfadeMode.OFF) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { model.edit { gaplessAlbums(!prefs.gaplessAlbums) } }
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Label(stringResource(R.string.smart_mix_gapless_albums), 13, White, FontWeight.Medium, modifier = Modifier.weight(1f))
+                            GlassSwitch(prefs.gaplessAlbums, { model.edit { gaplessAlbums(it) } })
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().clickable { model.edit { smoothManualSkip(!prefs.smoothManualSkip) } },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Label(stringResource(R.string.smart_mix_smooth_skip), 13, White, FontWeight.Medium, modifier = Modifier.weight(1f))
+                            GlassSwitch(prefs.smoothManualSkip, { model.edit { smoothManualSkip(it) } })
                         }
                     }
                 }

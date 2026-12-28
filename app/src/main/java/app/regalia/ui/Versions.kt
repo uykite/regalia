@@ -52,6 +52,39 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
 @Composable internal fun RecordingStatus(song: Track,now: Now) {
     val nav=actions
     val player=vm.player
+    val mixState by player.smartMixState.collectAsStateWithLifecycle()
+    androidx.compose.animation.AnimatedVisibility(visible = mixState.active) {
+        Column(
+            Modifier.fillMaxWidth().padding(vertical=5.dp).frost(16.dp, selected = true)
+                .padding(horizontal=13.dp, vertical=9.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val label = if (mixState.toTitle.isNotBlank()) {
+                    stringResource(R.string.smart_mix_active, mixState.toTitle)
+                } else {
+                    stringResource(R.string.smart_mix_title)
+                }
+                Label(
+                    "✦ $label",
+                    12,
+                    Lilac,
+                    FontWeight.Bold,
+                    lines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                if (mixState.bassSwap) {
+                    Label("BASS SWAP", 9, White.copy(0.75f), FontWeight.Bold)
+                }
+            }
+            LinearProgressIndicator(
+                progress = { mixState.progress.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                color = Lilac,
+                trackColor = White.copy(0.14f)
+            )
+        }
+    }
     if(now.error!=null) {
         val needsLogin = now.error==R.string.yt_bot_error || now.error==R.string.yt_age_error
         Row(Modifier.fillMaxWidth().padding(vertical=5.dp).frost(17.dp).padding(start=13.dp,end=3.dp),

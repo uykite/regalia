@@ -419,7 +419,7 @@ private data class BentoCompactTile(
                         .pressClick(0.96f) { nav.go("wave") }
                 ) {
                     if (tactile) {
-                        val drift by if (style.motion) {
+                        val driftState = if (style.motion) {
                             rememberInfiniteTransition(label = "bentoAuraCard").animateFloat(
                                 initialValue = 0f,
                                 targetValue = 1f,
@@ -431,6 +431,7 @@ private data class BentoCompactTile(
                         val glow2 = Color(0xFF7C5CFF).copy(alpha = if (light) 0.16f else 0.24f)
                         val glow3 = Color(0xFF38BDF8).copy(alpha = if (light) 0.13f else 0.14f)
                         Canvas(Modifier.matchParentSize()) {
+                            val drift = driftState.value
                             val w = size.width
                             val h = size.height
                             drawRect(

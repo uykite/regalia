@@ -34,14 +34,32 @@ private val Context.settings by preferencesDataStore("regalia")
         get() = enabled || normalize || hasVibe
 }
 
+@Serializable
+enum class CrossfadeMode(val id: String) {
+    OFF("off"),
+    SMART("smart"),
+    CLUB_DJ("club_dj"),
+    SMOOTH("smooth"),
+    MANUAL("manual");
+
+    companion object {
+        fun fromId(id: String?): CrossfadeMode =
+            entries.firstOrNull { it.id.equals(id, ignoreCase = true) } ?: OFF
+    }
+}
+
 internal val CROSSFADE_OPTIONS = listOf(0, 2, 4, 6, 8, 12)
+internal val MANUAL_CROSSFADE_OPTIONS = listOf(2, 4, 6, 8, 12)
 
 data class Prefs(
     val gb: Int = 2,
     val radio: Boolean = true,
     val tone: Tone = Tone(),
     val autoUpdate: Boolean = true,
-    val crossfadeSec: Int = 0
+    val crossfadeSec: Int = 0,
+    val crossfadeMode: CrossfadeMode = CrossfadeMode.OFF,
+    val gaplessAlbums: Boolean = true,
+    val smoothManualSkip: Boolean = true
 )
 
 internal fun storedTone(raw: String?): Tone {
@@ -94,6 +112,9 @@ internal fun storedThemes(raw: String?): List<Look> {
     private val tone = stringPreferencesKey("audiofx")
     private val autoUpdateKey = booleanPreferencesKey("auto_update")
     private val crossfadeKey = intPreferencesKey("crossfade_sec")
+    private val crossfadeModeKey = stringPreferencesKey("crossfade_mode")
+    private val gaplessAlbumsKey = booleanPreferencesKey("gapless_albums")
+    private val smoothManualSkipKey = booleanPreferencesKey("smooth_manual_skip")
     private val waveConfigKey = stringPreferencesKey("wave_config.v1")
     val waveConfig: Flow<WaveConfig> = store.data.map { p ->
         p[waveConfigKey]?.let { runCatching { json.decodeFromString<WaveConfig>(it) }.getOrNull() } ?: WaveConfig()
@@ -102,12 +123,24 @@ internal fun storedThemes(raw: String?): List<Look> {
         store.edit { it[waveConfigKey] = json.encodeToString(value) }
     }
     val prefs = store.data.map { p ->
+        val legacySec = p[crossfadeKey]?.takeIf { it in CROSSFADE_OPTIONS } ?: 0
+        val storedModeRaw = p[crossfadeModeKey]
+        val mode = if (storedModeRaw != null) {
+            CrossfadeMode.fromId(storedModeRaw)
+        } else if (legacySec > 0) {
+            CrossfadeMode.MANUAL
+        } else {
+            CrossfadeMode.OFF
+        }
         Prefs(
-            p[gb]?.takeIf { it in listOf(1, 2, 5) } ?: 2,
-            p[radio] ?: true,
-            storedTone(p[tone]),
-            p[autoUpdateKey] ?: true,
-            p[crossfadeKey]?.takeIf { it in CROSSFADE_OPTIONS } ?: 0
+            gb = p[gb]?.takeIf { it in listOf(1, 2, 5) } ?: 2,
+            radio = p[radio] ?: true,
+            tone = storedTone(p[tone]),
+            autoUpdate = p[autoUpdateKey] ?: true,
+            crossfadeSec = legacySec,
+            crossfadeMode = mode,
+            gaplessAlbums = p[gaplessAlbumsKey] ?: true,
+            smoothManualSkip = p[smoothManualSkipKey] ?: true
         )
     }
     suspend fun size(value: Int) { require(value in listOf(1,2,5)); store.edit { it[gb] = value } }
@@ -116,6 +149,20 @@ internal fun storedThemes(raw: String?): List<Look> {
     suspend fun autoUpdate(on: Boolean) { store.edit { it[autoUpdateKey] = on } }
     suspend fun crossfade(sec: Int) {
         val valid = CROSSFADE_OPTIONS.minBy { kotlin.math.abs(it - sec) }
-        store.edit { it[crossfadeKey] = valid }
+        store.edit {
+            it[crossfadeKey] = valid
+            it[crossfadeModeKey] = if (valid > 0) CrossfadeMode.MANUAL.id else CrossfadeMode.OFF.id
+        }
     }
+    suspend fun crossfadeMode(mode: CrossfadeMode) {
+        store.edit {
+            it[crossfadeModeKey] = mode.id
+            if (mode == CrossfadeMode.MANUAL) {
+                val cur = it[crossfadeKey] ?: 0
+                if (cur <= 0) it[crossfadeKey] = 6
+            }
+        }
+    }
+    suspend fun gaplessAlbums(on: Boolean) { store.edit { it[gaplessAlbumsKey] = on } }
+    suspend fun smoothManualSkip(on: Boolean) { store.edit { it[smoothManualSkipKey] = on } }
 }

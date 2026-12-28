@@ -390,7 +390,24 @@ private val bentoGrainShader: ShaderBrush by lazy {
 
 internal fun bentoGrainBrush(): ShaderBrush = bentoGrainShader
 
-@Composable internal fun BentoBackdrop(primary: Color, secondary: Color, phase: Float, full: Boolean) {
+private val bentoDotBrushCache = LruCache<Long, ShaderBrush>(8)
+
+private fun bentoDotPatternBrush(spacingPx: Int, dotRadiusPx: Float, dotColorArgb: Int): ShaderBrush {
+    val safeSpacing = spacingPx.coerceIn(12, 160)
+    val key = (safeSpacing.toLong() shl 32) xor (dotColorArgb.toLong() and 0xFFFFFFFFL)
+    bentoDotBrushCache.get(key)?.let { return it }
+    val bmp = Bitmap.createBitmap(safeSpacing, safeSpacing, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        color = dotColorArgb
+    }
+    canvas.drawCircle(safeSpacing * 0.5f, safeSpacing * 0.5f, dotRadiusPx, paint)
+    val brush = ShaderBrush(ImageShader(bmp.asImageBitmap(), TileMode.Repeated, TileMode.Repeated))
+    bentoDotBrushCache.put(key, brush)
+    return brush
+}
+
+@Composable internal fun BentoBackdrop(primary: Color, secondary: Color, phaseProvider: () -> Float, full: Boolean) {
     val style = look
     val light = Ink.luminance() > 0.5f
     val accent = Lilac
@@ -407,7 +424,7 @@ internal fun bentoGrainBrush(): ShaderBrush = bentoGrainShader
                     else -> 0.19f
                 }
                 val warmTint = if (light) Color(0xFFFFD8C2) else Color(0xFF4F46E5)
-                val drift = phase * 0.18f
+                val drift = phaseProvider() * 0.18f
                 drawRect(
                     Brush.radialGradient(
                         listOf(primary.copy(alpha = baseAlpha * 1.18f), Color.Transparent),
@@ -438,18 +455,10 @@ internal fun bentoGrainBrush(): ShaderBrush = bentoGrainShader
                 )
             }
             if (!full) {
-                val spacing = 22.dp.toPx()
+                val spacingPx = 22.dp.toPx().toInt().coerceAtLeast(12)
                 val dotRadius = 1.dp.toPx()
                 val dotColor = if (light) Color.Black.copy(alpha = 0.042f) else Color.White.copy(alpha = 0.052f)
-                var y = spacing * 0.5f
-                while (y < h) {
-                    var x = spacing * 0.5f
-                    while (x < w) {
-                        drawCircle(dotColor, radius = dotRadius, center = Offset(x, y))
-                        x += spacing
-                    }
-                    y += spacing
-                }
+                drawRect(bentoDotPatternBrush(spacingPx, dotRadius, dotColor.toArgb()))
             }
             drawRect(bentoGrainShader, alpha = if (light) 0.45f else 0.35f)
         }
