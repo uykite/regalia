@@ -667,8 +667,8 @@ object PcmMixAnalyzer {
         val refSorted = windows.take(refCount).filter { it >= silenceThresh }.sorted()
         val refRms = if (refSorted.isNotEmpty()) refSorted[refSorted.size / 2] else peak * 0.7f
 
-        // 3. Walk backward from lastActive to find natural outro drop (< 0.62 * refRms)
-        val dropThresh = refRms * 0.62f
+        // 3. Walk backward from lastActive to find natural outro drop (< 0.65 * refRms)
+        val dropThresh = refRms * 0.65f
         var dropStart = lastActive
         for (i in lastActive downTo 0) {
             if (windows[i] <= dropThresh) {
@@ -678,16 +678,16 @@ object PcmMixAnalyzer {
             }
         }
         val dropMs = outroStartMs + dropStart * feat.rmsWindowMs
-        var cueMs = if (lastActive - dropStart >= 6 && dropMs < soundEndMs - 1_500L) {
-            // Start mix slightly before the energy collapses completely
-            dropMs + min(1_500L, (soundEndMs - dropMs) / 3L)
+        val beatLead = if (bpmConf >= 0.25f && beatPeriodMs > 0.0) {
+            (beatPeriodMs * 16.0).roundToLong().coerceIn(7_500L, 12_500L)
         } else {
-            val leadOut = if (bpmConf >= 0.25f && beatPeriodMs > 0.0) {
-                (beatPeriodMs * 8.0).roundToLong().coerceIn(4_000L, 9_000L)
-            } else {
-                5_500L
-            }
-            soundEndMs - leadOut
+            8_500L
+        }
+        var cueMs = if (lastActive - dropStart >= 6 && dropMs < soundEndMs - 1_500L) {
+            // Start mix slightly BEFORE the energy drops so both tracks overlap while alive
+            dropMs - min(2_000L, beatLead / 4L)
+        } else {
+            soundEndMs - beatLead
         }
 
         // Snap to beat grid
@@ -697,8 +697,8 @@ object PcmMixAnalyzer {
             cueMs = snapped.roundToLong()
         }
 
-        val minCue = max(durationMs / 2L, durationMs - 28_000L).coerceAtLeast(0L)
-        val maxCue = (durationMs - 2_500L).coerceAtLeast(minCue)
+        val minCue = max(durationMs / 2L, durationMs - 32_000L).coerceAtLeast(0L)
+        val maxCue = (durationMs - 4_000L).coerceAtLeast(minCue)
         return cueMs.coerceIn(minCue, maxCue)
     }
 
@@ -783,7 +783,7 @@ class MixAudioAnalyzer @Inject constructor(
         if (targetDur in 1L..14_000L) return@withContext null
 
         val introSec = 26
-        val outroSec = 32
+        val outroSec = 36
 
         if (isLocal) {
             return@withContext decodeWithExtractor(

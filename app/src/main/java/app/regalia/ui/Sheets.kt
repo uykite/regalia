@@ -253,6 +253,12 @@ import kotlin.math.*
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divColor)
             }
+            MenuLine(Icons.Rounded.GraphicEq, stringResource(R.string.dj_start_from_track)) {
+                model.startDjFromTrack(song)
+                close()
+                nav.go("dj")
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = divColor)
             MenuLine(Icons.Rounded.Person, stringResource(R.string.open_artist)) {
                 nav.openArtist(song, null)
             }
@@ -489,13 +495,15 @@ import kotlin.math.*
         SegmentedControl(tabs, tab) { tab = it }
         when (tab) {
             0 -> {
+                val eqLevels = app.regalia.data.upsampleEqTo8(tone.levels)
                 val presets = listOf(
-                    R.string.flat to listOf(0, 0, 0, 0, 0),
-                    R.string.deep to listOf(7, 4, 0, -1, 1),
-                    R.string.vocal to listOf(-3, 0, 4, 3, 1),
-                    R.string.bright to listOf(-2, -1, 0, 3, 6)
+                    R.string.flat to listOf(0, 0, 0, 0, 0, 0, 0, 0),
+                    R.string.preset_club to listOf(7, 6, 2, -1, 1, 3, 4, 3),
+                    R.string.deep to listOf(8, 6, 3, 0, -1, 0, 1, 2),
+                    R.string.vocal to listOf(-2, -1, 1, 3, 4, 3, 2, 1),
+                    R.string.preset_rock to listOf(4, 2, -1, 1, 3, 4, 3, 2),
+                    R.string.bright to listOf(-1, 0, 0, 1, 2, 4, 6, 6)
                 )
-                if (limited) Label(stringResource(R.string.fx_unavailable), 12, Pink, lines = 2)
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -509,17 +517,17 @@ import kotlin.math.*
                         Label(stringResource(R.string.custom), 13, Lilac, FontWeight.SemiBold)
                     }
                 }
-                val bands = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
-                Box(Modifier.fillMaxWidth().frost(20.dp).padding(horizontal = 10.dp, vertical = 14.dp)) {
+                val bands = listOf("40", "100", "250", "630", "1.6k", "4k", "8k", "14k")
+                Box(Modifier.fillMaxWidth().frost(20.dp).padding(horizontal = 6.dp, vertical = 14.dp)) {
                     val gridColor = White.copy(.09f)
                     val centerLineColor = White.copy(.20f)
-                    Canvas(Modifier.fillMaxWidth().height(152.dp).align(Alignment.Center).padding(horizontal = 14.dp)) {
+                    Canvas(Modifier.fillMaxWidth().height(152.dp).align(Alignment.Center).padding(horizontal = 10.dp)) {
                         val w = size.width
                         val h = size.height
                         drawLine(gridColor, Offset(0f, 0f), Offset(w, 0f), 1.dp.toPx())
                         drawLine(centerLineColor, Offset(0f, h / 2f), Offset(w, h / 2f), 1.dp.toPx())
                         drawLine(gridColor, Offset(0f, h), Offset(w, h), 1.dp.toPx())
-                        val pts = tone.levels.mapIndexed { i, db ->
+                        val pts = eqLevels.mapIndexed { i, db ->
                             val x = w * (i + .5f) / bands.size
                             val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
                             val y = (1f - ratio) * h
@@ -555,7 +563,7 @@ import kotlin.math.*
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                         bands.forEachIndexed { i, label ->
-                            val db = tone.levels[i]
+                            val db = eqLevels[i]
                             val ratio = ((db + 12f) / 24f).coerceIn(0f, 1f)
                             Column(
                                 Modifier.weight(1f),
@@ -564,13 +572,13 @@ import kotlin.math.*
                                 Text(
                                     if (db > 0) "+$db" else "$db",
                                     fontFamily = FontFamily.Monospace,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = if (tone.enabled && db != 0) Lilac else Quiet
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Box(
-                                    Modifier.width(44.dp).height(152.dp).pointerInput(i) {
+                                    Modifier.fillMaxWidth().height(152.dp).pointerInput(i) {
                                         awaitEachGesture {
                                             val down = awaitFirstDown()
                                             down.consume()
@@ -580,11 +588,12 @@ import kotlin.math.*
                                                 val norm = (1f - ((y - pad) / usable)).coerceIn(0f, 1f)
                                                 val nextDb = (norm * 24f - 12f).roundToInt().coerceIn(-12, 12)
                                                 val current = latestTone
-                                                if (current.levels[i] != nextDb || !current.enabled) {
+                                                val current8 = app.regalia.data.upsampleEqTo8(current.levels)
+                                                if (current8[i] != nextDb || !current.enabled || current.levels.size != 8) {
                                                     val updated = current.copy(
                                                         enabled = true,
                                                         preset = -1,
-                                                        levels = current.levels.toMutableList().apply { set(i, nextDb) }
+                                                        levels = current8.toMutableList().apply { set(i, nextDb) }
                                                     )
                                                     tone = updated
                                                     model.edit { tone(updated) }
@@ -605,7 +614,7 @@ import kotlin.math.*
                                         val usable = (size.height - pad * 2).coerceAtLeast(1f)
                                         val midY = pad + usable / 2f
                                         val thumbY = pad + (1f - ratio) * usable
-                                        val trackW = 4.dp.toPx()
+                                        val trackW = 3.5.dp.toPx()
                                         drawRoundRect(
                                             eqTrackBg,
                                             Offset(cx - trackW / 2f, pad),
@@ -624,16 +633,16 @@ import kotlin.math.*
                                         }
                                         if (tone.enabled) {
                                             drawCircle(
-                                                Brush.radialGradient(listOf(accent.copy(.35f), Color.Transparent), Offset(cx, thumbY), 14.dp.toPx()),
-                                                14.dp.toPx(), Offset(cx, thumbY)
+                                                Brush.radialGradient(listOf(accent.copy(.35f), Color.Transparent), Offset(cx, thumbY), 12.dp.toPx()),
+                                                12.dp.toPx(), Offset(cx, thumbY)
                                             )
                                         }
-                                        drawCircle(eqThumbFill, 7.5.dp.toPx(), Offset(cx, thumbY))
-                                        drawCircle(accent.copy(if (tone.enabled) .9f else .35f), 7.5.dp.toPx(), Offset(cx, thumbY), style = Stroke(2.dp.toPx()))
+                                        drawCircle(eqThumbFill, 6.5.dp.toPx(), Offset(cx, thumbY))
+                                        drawCircle(accent.copy(if (tone.enabled) .9f else .35f), 6.5.dp.toPx(), Offset(cx, thumbY), style = Stroke(2.dp.toPx()))
                                     }
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                Label(label, 11, Quiet, FontWeight.Medium)
+                                Label(label, 10, Quiet, FontWeight.Medium, lines = 1)
                             }
                         }
                     }
@@ -645,12 +654,28 @@ import kotlin.math.*
                             "${tone.bass / 10}%",
                             fontFamily = FontFamily.Monospace,
                             fontSize = 13.sp,
-                            color = if (tone.enabled) Lilac else Quiet,
+                            color = if (tone.enabled && tone.bass > 0) Lilac else Quiet,
                             fontWeight = FontWeight.Bold
                         )
                     }
+                    Label(stringResource(R.string.bass_dsp_info), 11, Quiet, lines = 1, modifier = Modifier.padding(top = 1.dp))
                     Spacer(Modifier.height(4.dp))
                     GlassSlider(tone.bass.toFloat(), { save(tone.copy(enabled = true, bass = it.roundToInt())) }, valueRange = 0f..1000f)
+                }
+                Column(Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(stringResource(R.string.clarity_label), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            "${(tone.clarity * 100f).roundToInt()}%",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 13.sp,
+                            color = if (tone.clarity > 0.01f) Lilac else Quiet,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Label(stringResource(R.string.clarity_info), 11, Quiet, lines = 1, modifier = Modifier.padding(top = 1.dp))
+                    Spacer(Modifier.height(4.dp))
+                    GlassSlider(tone.clarity, { save(tone.copy(clarity = it.coerceIn(0f, 1f))) }, valueRange = 0f..1f)
                 }
                 Row(
                     Modifier.fillMaxWidth().frost(16.dp).clickable { save(tone.copy(normalize = !tone.normalize)) }
@@ -719,6 +744,34 @@ import kotlin.math.*
                             }
                         }
                     }
+                    if (mode == app.regalia.data.CrossfadeMode.SMART) {
+                        val lengths = listOf(
+                            app.regalia.data.SmartMixLength.SHORT,
+                            app.regalia.data.SmartMixLength.BALANCED,
+                            app.regalia.data.SmartMixLength.LONG_DJ
+                        )
+                        val lenLabels = listOf(
+                            stringResource(R.string.smart_mix_len_short),
+                            stringResource(R.string.smart_mix_len_balanced),
+                            stringResource(R.string.smart_mix_len_long)
+                        )
+                        Label(stringResource(R.string.smart_mix_length_label), 12, Quiet, FontWeight.Medium)
+                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(1)) { i ->
+                            model.edit { smartMixLength(lengths[i]) }
+                        }
+                        val chars = listOf(
+                            app.regalia.data.SmartMixCharacter.CLEAN,
+                            app.regalia.data.SmartMixCharacter.CREATIVE
+                        )
+                        val charLabels = listOf(
+                            stringResource(R.string.smart_mix_char_clean),
+                            stringResource(R.string.smart_mix_char_creative)
+                        )
+                        Label(stringResource(R.string.smart_mix_char_label), 12, Quiet, FontWeight.Medium)
+                        SegmentedControl(charLabels, chars.indexOf(prefs.smartMixCharacter).coerceAtLeast(0)) { i ->
+                            model.edit { smartMixCharacter(chars[i]) }
+                        }
+                    }
                     if (mode != app.regalia.data.CrossfadeMode.OFF) {
                         Row(
                             Modifier.fillMaxWidth().clickable { model.edit { gaplessAlbums(!prefs.gaplessAlbums) } }
@@ -734,6 +787,47 @@ import kotlin.math.*
                         ) {
                             Label(stringResource(R.string.smart_mix_smooth_skip), 13, White, FontWeight.Medium, modifier = Modifier.weight(1f))
                             GlassSwitch(prefs.smoothManualSkip, { model.edit { smoothManualSkip(it) } })
+                        }
+                    }
+                }
+                Column(
+                    Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val qModes = listOf(
+                        app.regalia.data.AudioQuality.SAVER,
+                        app.regalia.data.AudioQuality.STANDARD,
+                        app.regalia.data.AudioQuality.MAX_HQ
+                    )
+                    val qLabels = listOf(
+                        stringResource(R.string.audio_quality_saver),
+                        stringResource(R.string.audio_quality_standard),
+                        stringResource(R.string.audio_quality_hq)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Label(stringResource(R.string.audio_quality_title), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(
+                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Lilac
+                        )
+                    }
+                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)) { i ->
+                        model.edit { audioQuality(qModes[i]) }
+                    }
+                    if (prefs.audioQuality == app.regalia.data.AudioQuality.MAX_HQ) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { model.edit { preferYoutubeHq(!prefs.preferYoutubeHq) } }
+                                .padding(top = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                                Label(stringResource(R.string.prefer_yt_hq_title), 13, White, FontWeight.Medium)
+                                Label(stringResource(R.string.prefer_yt_hq_info), 11, Quiet, lines = 2)
+                            }
+                            GlassSwitch(prefs.preferYoutubeHq, { model.edit { preferYoutubeHq(it) } })
                         }
                     }
                 }

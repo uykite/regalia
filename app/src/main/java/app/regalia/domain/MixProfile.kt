@@ -98,7 +98,7 @@ object HarmonicOrdering {
         return if (bestDist < Float.MAX_VALUE) bestRatio else null
     }
 
-    private fun resolveBpm(track: Track, features: Map<String, TrackFeatures>, profiles: Map<String, TrackMixProfile>): Float {
+    internal fun resolveBpm(track: Track, features: Map<String, TrackFeatures>, profiles: Map<String, TrackMixProfile>): Float {
         val prof = profiles[track.id]
         if (prof != null && prof.bpm in 45f..240f && prof.bpmConfidence >= 0.25f) return prof.bpm
         val featBpm = features[track.id]?.bpm ?: 0
@@ -106,13 +106,96 @@ object HarmonicOrdering {
         return prof?.bpm?.takeIf { it in 45f..240f } ?: 0f
     }
 
-    private fun resolveEnergy(track: Track, features: Map<String, TrackFeatures>, profiles: Map<String, TrackMixProfile>, outro: Boolean): Float {
+    internal fun resolveEnergy(track: Track, features: Map<String, TrackFeatures>, profiles: Map<String, TrackMixProfile>, outro: Boolean): Float {
         val prof = profiles[track.id]
         val profE = if (outro) prof?.outroEnergy ?: -1f else prof?.introEnergy ?: -1f
         if (profE in 0f..1f) return profE
         val featE = features[track.id]?.energy ?: -1f
         if (featE in 0f..1f) return featE
         return 0.5f
+    }
+
+    private val djOpposingMoods: Map<TrackMood, Set<TrackMood>> = mapOf(
+        TrackMood.AGGRESSIVE to setOf(TrackMood.CALM, TrackMood.HAPPY),
+        TrackMood.ENERGETIC to setOf(TrackMood.CALM, TrackMood.SAD),
+        TrackMood.HAPPY to setOf(TrackMood.AGGRESSIVE, TrackMood.SAD),
+        TrackMood.CALM to setOf(TrackMood.AGGRESSIVE, TrackMood.ENERGETIC),
+        TrackMood.SAD to setOf(TrackMood.HAPPY, TrackMood.ENERGETIC),
+        TrackMood.NIGHT to setOf(TrackMood.HAPPY)
+    )
+
+    fun acousticSimilarityScore(
+        a: Track,
+        b: Track,
+        features: Map<String, TrackFeatures>,
+        profiles: Map<String, TrackMixProfile>
+    ): Double {
+        var score = 0.0
+        val featA = features[a.id]
+        val featB = features[b.id]
+
+        // Acoustic signature comparison when valid
+        val eA = resolveEnergy(a, features, profiles, outro = true).takeIf {
+            (profiles[a.id]?.outroEnergy ?: -1f) in 0f..1f || (featA?.energy ?: -1f) in 0f..1f
+        }
+        val eB = resolveEnergy(b, features, profiles, outro = false).takeIf {
+            (profiles[b.id]?.introEnergy ?: -1f) in 0f..1f || (featB?.energy ?: -1f) in 0f..1f
+        }
+        if (eA != null && eB != null) {
+            val d = abs(eA - eB)
+            score += (1.0 - d * 2.5).coerceIn(-1.5, 1.5)
+        }
+        if (featA != null && featB != null) {
+            var acSum = 0.0
+            var acCount = 0
+            if (featA.bass in 0f..1f && featB.bass in 0f..1f) {
+                acSum += 1.0 - abs(featA.bass - featB.bass) * 2.2
+                acCount++
+            }
+            if (featA.brightness in 0f..1f && featB.brightness in 0f..1f) {
+                acSum += 1.0 - abs(featA.brightness - featB.brightness) * 2.2
+                acCount++
+            }
+            if (featA.punch in 0f..1f && featB.punch in 0f..1f) {
+                acSum += 1.0 - abs(featA.punch - featB.punch) * 2.2
+                acCount++
+            }
+            if (acCount > 0) {
+                score += (acSum / acCount).coerceIn(-1.5, 1.5) * 1.4
+            }
+        }
+
+        // Mood overlap vs opposing mood penalty
+        val moodsA = featA?.moodSet().takeIf { !it.isNullOrEmpty() }
+            ?: SmartWaveEngine.quickFeatureOf(a).moodSet()
+        val moodsB = featB?.moodSet().takeIf { !it.isNullOrEmpty() }
+            ?: SmartWaveEngine.quickFeatureOf(b).moodSet()
+        if (moodsA.isNotEmpty() && moodsB.isNotEmpty()) {
+            val shared = moodsA.count { it in moodsB }
+            val opposed = moodsA.any { m -> djOpposingMoods[m]?.any { it in moodsB } == true }
+            if (shared > 0) score += (shared * 1.4).coerceAtMost(2.8)
+            if (opposed && shared == 0) score -= 2.4
+            else if (opposed) score -= 0.8
+        }
+
+        // Genre token overlap
+        val gA = normalized(listOf(featA?.genre.orEmpty(), a.genre, featA?.tags?.joinToString(" ").orEmpty(), a.tags.joinToString(" ")).joinToString(" "))
+            .split(' ').filter { it.length >= 3 }.toSet()
+        val gB = normalized(listOf(featB?.genre.orEmpty(), b.genre, featB?.tags?.joinToString(" ").orEmpty(), b.tags.joinToString(" ")).joinToString(" "))
+            .split(' ').filter { it.length >= 3 }.toSet()
+        if (gA.isNotEmpty() && gB.isNotEmpty()) {
+            val overlap = gA.count { it in gB }
+            if (overlap > 0) score += (overlap * 1.2).coerceAtMost(2.4)
+        }
+
+        // Script continuity (cyr vs lat)
+        val sA = detectTrackScript(a.title, a.artist)
+        val sB = detectTrackScript(b.title, b.artist)
+        if (sA != "other" && sA != "mix" && sB != "other" && sB != "mix") {
+            score += if (sA == sB) 1.0 else -1.1
+        }
+
+        return score
     }
 
     fun transitionScore(
@@ -136,8 +219,10 @@ object HarmonicOrdering {
             }
         }
 
-        val keyA = profiles[a.id]?.camelot?.let(CamelotKey::parse)
-        val keyB = profiles[b.id]?.camelot?.let(CamelotKey::parse)
+        val profA = profiles[a.id]
+        val profB = profiles[b.id]
+        val keyA = profA?.camelot?.let(CamelotKey::parse)
+        val keyB = profB?.camelot?.let(CamelotKey::parse)
         if (keyA != null && keyB != null) {
             score += when (keyA.relationTo(keyB)) {
                 HarmonicRelation.PERFECT -> 4.0
@@ -158,6 +243,14 @@ object HarmonicOrdering {
             abs(eDiff) <= 0.25f -> 0.8
             else -> -1.0
         }
+
+        // Penalize heavy vocal-over-vocal overlap during transition
+        if ((profA?.outroVocalRatio ?: 0f) >= 0.50f && (profB?.introVocalRatio ?: 0f) >= 0.50f) {
+            score -= 1.4
+        }
+
+        // Acoustic, mood, genre, and script cohesion
+        score += acousticSimilarityScore(a, b, features, profiles) * 0.45
 
         val artistA = mainArtist(a.artist)
         val artistB = mainArtist(b.artist)

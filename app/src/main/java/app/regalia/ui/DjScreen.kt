@@ -102,6 +102,9 @@ private fun DjSetKind.labelRes(): Int = when (this) {
     when (style) {
         TransitionStyle.BEATMATCH_BASS_SWAP -> R.string.mix_style_beatmatch
         TransitionStyle.HARMONIC_BLEND -> R.string.mix_style_harmonic
+        TransitionStyle.FILTER_SWEEP_DROP -> R.string.mix_style_filter_drop
+        TransitionStyle.HPF_BUILD_DROP -> R.string.mix_style_hpf_build
+        TransitionStyle.VINYL_BRAKE_DROP -> R.string.mix_style_vinyl_brake
         TransitionStyle.ECHO_WASHOUT -> R.string.mix_style_echo
         TransitionStyle.SMOOTH_AMBIENT -> R.string.mix_style_smooth
         TransitionStyle.CLEAN_DROP_IN -> R.string.mix_style_drop
@@ -529,6 +532,53 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                             }
                             BentoIconButton(Icons.Rounded.Tune, R.string.sound_studio, size = 44.dp, shape = 22.dp) {
                                 nav.overlay(Overlay.Eq)
+                            }
+                        }
+
+                        // Compact "Mix now" action when there is an upcoming track
+                        val hasNext = now.queue.isNotEmpty() && now.index in 0 until now.queue.lastIndex
+                        if (hasNext && djState.autoMixEnabled) {
+                            val mixingNow = mixState.active
+                            val armedNow = mixState.armed
+                            val enabled = !mixingNow && now.playing
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(40.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            mixingNow || armedNow -> accent.copy(alpha = if (light) 0.16f else 0.24f)
+                                            else -> accent.copy(alpha = if (light) 0.10f else 0.16f)
+                                        }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        accent.copy(alpha = if (mixingNow || armedNow) 0.45f else 0.28f),
+                                        CircleShape
+                                    )
+                                    .then(if (enabled) Modifier.pressClick(0.96f) { model.mixNow() } else Modifier),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                if (mixingNow) {
+                                    CircularProgressIndicator(Modifier.size(13.dp), color = accent, strokeWidth = 1.8.dp)
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.GraphicEq,
+                                        null,
+                                        Modifier.size(15.dp),
+                                        tint = if (enabled || armedNow) accent else Quiet
+                                    )
+                                }
+                                Spacer(Modifier.width(7.dp))
+                                Label(
+                                    stringResource(if (mixingNow) R.string.dj_mixing_now else R.string.dj_mix_now),
+                                    13,
+                                    if (enabled || mixingNow || armedNow) accent else Quiet,
+                                    FontWeight.Bold,
+                                    lines = 1
+                                )
                             }
                         }
                     }

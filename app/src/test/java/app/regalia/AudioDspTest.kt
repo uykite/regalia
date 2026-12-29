@@ -233,4 +233,153 @@ class AudioDspTest {
         assertTrue("Expected 1.8kHz LPF to attenuate 8kHz: dry=$trebleDry lp=$trebleLp", trebleLp < trebleDry * 0.25)
         assertTrue("Expected 1.8kHz LPF to pass 300Hz cleanly: low=$lowLp dry=$trebleDry", lowLp > trebleDry * 0.8)
     }
+
+    @Test fun studioEqBoostsAndCutsTargetFrequenciesOnBoth5And8Bands() {
+        fun sineRms(freqHz: Double, levels: IntArray): Double {
+            val sr = 44100
+            val frames = 16384
+            val input = ShortArray(frames * 2) { i ->
+                (sin(2.0 * PI * freqHz * (i / 2) / sr) * 9000).toInt().toShort()
+            }
+            val proc = RegaliaAudioProcessor()
+            proc.eqEnabled = true
+            proc.eqLevelsDb = levels
+            proc.configure(AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+            proc.flush()
+            proc.queueInput(pcmBuffer(input))
+            val out = readShorts(proc.output)
+            proc.reset()
+            var sumSq = 0.0
+            val start = out.size / 2
+            for (i in start until out.size) {
+                val v = out[i] / 32768.0
+                sumSq += v * v
+            }
+            return sqrt(sumSq / (out.size - start))
+        }
+
+        // 5-band boost on 60Hz vs cut on 60Hz
+        val flat5 = sineRms(60.0, intArrayOf(0, 0, 0, 0, 0))
+        val boost5 = sineRms(60.0, intArrayOf(10, 0, 0, 0, 0))
+        val cut5 = sineRms(60.0, intArrayOf(-10, 0, 0, 0, 0))
+        assertTrue("5-band +10dB should boost 60Hz: flat=$flat5 boost=$boost5", boost5 > flat5 * 1.45)
+        assertTrue("5-band -10dB should cut 60Hz: flat=$flat5 cut=$cut5", cut5 < flat5 * 0.55)
+
+        // 8-band boost on 4kHz vs cut on 4kHz
+        val flat8 = sineRms(4000.0, intArrayOf(0, 0, 0, 0, 0, 0, 0, 0))
+        val boost8 = sineRms(4000.0, intArrayOf(0, 0, 0, 0, 0, 10, 0, 0))
+        val cut8 = sineRms(4000.0, intArrayOf(0, 0, 0, 0, 0, -10, 0, 0))
+        assertTrue("8-band +10dB should boost 4kHz: flat=$flat8 boost=$boost8", boost8 > flat8 * 1.45)
+        assertTrue("8-band -10dB should cut 4kHz: flat=$flat8 cut=$cut8", cut8 < flat8 * 0.55)
+    }
+
+    @Test fun twoStageBassBoostSignificantlyBoostsLowEndWithoutClipping() {
+        val sr = 44100
+        val frames = 16384
+        val input = ShortArray(frames * 2) { i ->
+            (sin(2.0 * PI * 70.0 * (i / 2) / sr) * 9000).toInt().toShort()
+        }
+        fun runBass(strength: Float): Pair<Double, Int> {
+            val proc = RegaliaAudioProcessor()
+            proc.eqEnabled = true
+            proc.bassBoostStrength = strength
+            proc.configure(AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+            proc.flush()
+            proc.queueInput(pcmBuffer(input))
+            val out = readShorts(proc.output)
+            proc.reset()
+            var maxAbs = 0
+            var sumSq = 0.0
+            val start = out.size / 2
+            for (i in start until out.size) {
+                val a = abs(out[i].toInt())
+                if (a > maxAbs) maxAbs = a
+                val v = out[i] / 32768.0
+                sumSq += v * v
+            }
+            return sqrt(sumSq / (out.size - start)) to maxAbs
+        }
+        val (dryRms, _) = runBass(0f)
+        val (boostRms, maxAbs) = runBass(1f)
+        assertTrue("Expected punchy bass boost >1.6x RMS: dry=$dryRms boost=$boostRms", boostRms > dryRms * 1.6)
+        assertTrue("Expected no PCM16 overflow: maxAbs=$maxAbs", maxAbs <= Short.MAX_VALUE)
+    }
+
+    @Test fun clarityEnhancerBrightensTrebleAndWidensStereo() {
+        val sr = 44100
+        val frames = 16384
+        val input = ShortArray(frames * 2)
+        for (f in 0 until frames) {
+            val t = f.toDouble() / sr
+            val hi = sin(2.0 * PI * 9000.0 * t) * 8000
+            val side = sin(2.0 * PI * 1200.0 * t) * 4000
+            input[f * 2] = (hi + side).toInt().toShort()
+            input[f * 2 + 1] = (hi - side).toInt().toShort()
+        }
+        fun runClarity(c: Float): Pair<Double, Double> {
+            val proc = RegaliaAudioProcessor()
+            proc.clarityStrength = c
+            proc.configure(AudioFormat(sr, 2, C.ENCODING_PCM_16BIT))
+            proc.flush()
+            proc.queueInput(pcmBuffer(input))
+            val out = readShorts(proc.output)
+            proc.reset()
+            var sideSq = 0.0
+            var midSq = 0.0
+            val start = frames / 2
+            for (f in start until frames) {
+                val l = out[f * 2] / 32768.0
+                val r = out[f * 2 + 1] / 32768.0
+                val m = 0.5 * (l + r)
+                val s = 0.5 * (l - r)
+                midSq += m * m
+                sideSq += s * s
+            }
+            return sqrt(midSq / (frames - start)) to sqrt(sideSq / (frames - start))
+        }
+        val (dryMid, drySide) = runClarity(0f)
+        val (wetMid, wetSide) = runClarity(1f)
+        assertTrue("Expected air treble boost: dryMid=$dryMid wetMid=$wetMid", wetMid > dryMid * 1.25)
+        assertTrue("Expected wider stereo side: drySide=$drySide wetSide=$wetSide", wetSide > drySide * 1.25)
+    }
+
+    @Test fun float32PcmProcessingWorksWithoutNaN() {
+        val sr = 44100
+        val frames = 4096
+        val buf = ByteBuffer.allocateDirect(frames * 2 * 4).order(ByteOrder.nativeOrder())
+        for (f in 0 until frames) {
+            val v = (sin(2.0 * PI * 100.0 * f / sr) * 0.4).toFloat()
+            buf.putFloat(v)
+            buf.putFloat(v)
+        }
+        buf.flip()
+        val proc = RegaliaAudioProcessor()
+        proc.eqEnabled = true
+        proc.bassBoostStrength = 0.6f
+        proc.clarityStrength = 0.4f
+        proc.configure(AudioFormat(sr, 2, C.ENCODING_PCM_FLOAT))
+        proc.flush()
+        proc.queueInput(buf)
+        val out = proc.output
+        assertEquals(frames * 2 * 4, out.remaining())
+        var nonZero = false
+        while (out.hasRemaining()) {
+            val s = out.float
+            assertTrue("Float32 output must be finite in -1..1, got $s", s.isFinite() && s in -1f..1f)
+            if (abs(s) > 0.01f) nonZero = true
+        }
+        assertTrue("Expected non-zero float32 output", nonZero)
+        proc.reset()
+    }
+
+    @Test fun storedToneSupports8BandLevelsAndClarity() {
+        val raw = """{"enabled":true,"preset":1,"levels":[7,6,2,-1,1,3,4,3],"bass":650,"clarity":0.55}"""
+        val parsed = storedTone(raw)
+        assertTrue(parsed.enabled)
+        assertEquals(1, parsed.preset)
+        assertEquals(8, parsed.levels.size)
+        assertEquals(650, parsed.bass)
+        assertEquals(0.55f, parsed.clarity, 1e-4f)
+        assertTrue(parsed.hasActiveAudioFx)
+    }
 }

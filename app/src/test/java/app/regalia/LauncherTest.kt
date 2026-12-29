@@ -42,7 +42,11 @@ class LauncherTest {
             glyph.setBounds(0,0,size,size)
             glyph.draw(Canvas(b))
             val inkColumns=(0 until size).filter { x ->
-                (0 until size).any { y -> Color.red(b.getPixel(x,y))>150 && Color.alpha(b.getPixel(x,y))>140 }
+                (0 until size).any { y ->
+                    val px = b.getPixel(x,y)
+                    if (size == 24) Color.red(px) > 150 && Color.alpha(px) > 140
+                    else Color.alpha(px) > 140 && (Color.red(px) < 120 || Color.green(px) < 140)
+                }
             }
             assertTrue("Unreadable at $size px",inkColumns.size >= size*.6)
             if(size==24) assertEquals(0,Color.alpha(b.getPixel(1,1)))
@@ -64,10 +68,24 @@ class LauncherTest {
         val canvas = Canvas(bitmap)
         c.getDrawable(R.drawable.ic_regalia)!!.apply { setBounds(0,0,360,360); draw(canvas) }
         assertEquals(0,Color.alpha(bitmap.getPixel(1,1)))
-        assertTrue(Color.red(bitmap.getPixel(180,25))<20)
-        assertTrue((0 until 360).count { Color.red(bitmap.getPixel(it,180))>220 }>30)
-        val center=(120 until 240).map { Color.red(bitmap.getPixel(it,180)) }.filter { it<70 }.average()
-        assertTrue("A subtle glow remains behind the letters",center in 24.0..62.0)
+        val top = bitmap.getPixel(180,25)
+        assertTrue("Top porcelain surface expected, got #${Integer.toHexString(top)}",
+            Color.red(top)>220 && Color.green(top)>225 && Color.blue(top)>230)
+        val blueCount = (120..240).sumOf { y ->
+            (0 until 360).count { x ->
+                val px = bitmap.getPixel(x,y)
+                Color.blue(px)>200 && Color.red(px)<80
+            }
+        }
+        assertTrue("Electric Bento blue expected in R/, got $blueCount px", blueCount>30)
+        val inkCount = (200..320).count { x ->
+            val px = bitmap.getPixel(x,210)
+            Color.red(px)<50 && Color.green(px)<50 && Color.blue(px)<60
+        }
+        assertTrue("Deep Bento ink expected in e, got $inkCount px", inkCount>20)
+        val auraTile = bitmap.getPixel(240,75)
+        assertTrue("Top-right Aura tile should have cool blue tint, got #${Integer.toHexString(auraTile)}",
+            Color.blue(auraTile) > Color.red(auraTile))
         File(dir,"launcher.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
         val masks = Bitmap.createBitmap(900,280,Bitmap.Config.ARGB_8888)
         val out=Canvas(masks)

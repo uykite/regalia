@@ -411,6 +411,18 @@ class AudioStore @Inject constructor(
             withContext(Dispatchers.Main.immediate) { attachDownloadManager() }
             settings.prefs.map { it.gb }.distinctUntilChanged().collect { lru.resize(transient, it) }
         }
+        scope.launch(Dispatchers.IO) {
+            var lastQuality: Pair<AudioQuality, Boolean>? = null
+            settings.prefs.map { it.audioQuality to it.preferYoutubeHq }.distinctUntilChanged().collect { (q, prefYt) ->
+                catalog.audioQuality = q
+                catalog.preferYoutubeHq = prefYt
+                if (lastQuality != null && lastQuality != (q to prefYt)) {
+                    // Forget cached stream URLs so the next play resolves at the newly chosen quality
+                    runCatching { library.dao.snapshot().forEach { library.dao.forget(it.id) } }
+                }
+                lastQuality = q to prefYt
+            }
+        }
         scope.launch {
             while (isActive) {
                 val active = if (managerInitialized) {

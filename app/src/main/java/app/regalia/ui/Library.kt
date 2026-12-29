@@ -1165,6 +1165,78 @@ private enum class LikesSort(val labelRes: Int) {
                             model.edit { crossfade(cfOptions[selected]) }
                         }
                     }
+                    if (mode == app.regalia.data.CrossfadeMode.SMART) {
+                        Spacer(Modifier.height(10.dp))
+                        val lengths = listOf(
+                            app.regalia.data.SmartMixLength.SHORT,
+                            app.regalia.data.SmartMixLength.BALANCED,
+                            app.regalia.data.SmartMixLength.LONG_DJ
+                        )
+                        val lenLabels = listOf(
+                            stringResource(R.string.smart_mix_len_short),
+                            stringResource(R.string.smart_mix_len_balanced),
+                            stringResource(R.string.smart_mix_len_long)
+                        )
+                        Label(stringResource(R.string.smart_mix_length_label), 12, Quiet, FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
+                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(1)) { i ->
+                            model.edit { smartMixLength(lengths[i]) }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        val chars = listOf(
+                            app.regalia.data.SmartMixCharacter.CLEAN,
+                            app.regalia.data.SmartMixCharacter.CREATIVE
+                        )
+                        val charLabels = listOf(
+                            stringResource(R.string.smart_mix_char_clean),
+                            stringResource(R.string.smart_mix_char_creative)
+                        )
+                        Label(stringResource(R.string.smart_mix_char_label), 12, Quiet, FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
+                        SegmentedControl(charLabels, chars.indexOf(prefs.smartMixCharacter).coerceAtLeast(0)) { i ->
+                            model.edit { smartMixCharacter(chars[i]) }
+                        }
+                    }
+                }
+                RowDivider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    val qModes = listOf(
+                        app.regalia.data.AudioQuality.SAVER,
+                        app.regalia.data.AudioQuality.STANDARD,
+                        app.regalia.data.AudioQuality.MAX_HQ
+                    )
+                    val qLabels = listOf(
+                        stringResource(R.string.audio_quality_saver),
+                        stringResource(R.string.audio_quality_standard),
+                        stringResource(R.string.audio_quality_hq)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.HighQuality, null, Modifier.size(20.dp), tint = Lilac)
+                        Label(stringResource(R.string.audio_quality_title), 15, White, FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                        Text(
+                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Lilac
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)) { i ->
+                        model.edit { audioQuality(qModes[i]) }
+                    }
+                    if (prefs.audioQuality == app.regalia.data.AudioQuality.MAX_HQ) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().clickable { model.edit { preferYoutubeHq(!prefs.preferYoutubeHq) } }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                                Label(stringResource(R.string.prefer_yt_hq_title), 13, White, FontWeight.Medium)
+                                Label(stringResource(R.string.prefer_yt_hq_info), 11, Quiet, lines = 2)
+                            }
+                            GlassSwitch(prefs.preferYoutubeHq, { model.edit { preferYoutubeHq(it) } })
+                        }
+                    }
                 }
                 if (prefs.crossfadeMode != app.regalia.data.CrossfadeMode.OFF) {
                     RowDivider()

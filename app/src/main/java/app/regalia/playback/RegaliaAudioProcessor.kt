@@ -42,8 +42,13 @@ class RegaliaAudioProcessor(
 
     @Volatile var reverbWet: Float = 0f
     @Volatile var normalizeEnabled: Boolean = false
+    @Volatile var eqEnabled: Boolean = false
+    @Volatile var eqLevelsDb: IntArray = IntArray(5)
+    @Volatile var bassBoostStrength: Float = 0f
+    @Volatile var clarityStrength: Float = 0f
     @Volatile var mixHighPassHz: Float = 0f
     @Volatile var mixLowPassHz: Float = 0f
+    @Volatile var mixFilterQ: Float = 0.70710677f
     @Volatile var mixGain: Float = 1f
     @Volatile var mixMidScoopDb: Float = 0f
     @Volatile var mixEchoWet: Float = 0f
@@ -52,10 +57,34 @@ class RegaliaAudioProcessor(
 
     private var sampleRate = 44100
     private var channelCount = 2
+    private var isFloatPcm = false
+
+    // Built-in Studio EQ (5-band or 8-band RBJ biquad bank per channel)
+    private val eqL = Array(8) { BiquadFilter() }
+    private val eqR = Array(8) { BiquadFilter() }
+    private var lastEqKey: Long = Long.MIN_VALUE
+    private var eqBandCount = 0
+    private var eqPreampGain = 1f
+
+    // Two-stage punchy Bass Boost (62Hz sub-bass low-shelf + 115Hz kick punch peaking)
+    private val bassSubL = BiquadFilter()
+    private val bassSubR = BiquadFilter()
+    private val bassPunchL = BiquadFilter()
+    private val bassPunchR = BiquadFilter()
+    private var lastBassStrength = 0f
+
+    // Clarity / Hi-Fi Air + Presence + M/S stereo widener
+    private val airL = BiquadFilter()
+    private val airR = BiquadFilter()
+    private val presL = BiquadFilter()
+    private val presR = BiquadFilter()
+    private var lastClarityStrength = 0f
 
     // RBJ 2-pole biquad DJ mix filters (per-channel L/R)
     private var lastHpHz = 0f
+    private var lastHpQ = 0.70710677f
     private var lastLpHz = 0f
+    private var lastLpQ = 0.70710677f
     private var lastMidScoopDb = 0f
     private val hpL = BiquadFilter()
     private val hpR = BiquadFilter()
@@ -122,12 +151,14 @@ class RegaliaAudioProcessor(
     }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
+        val encoding = inputAudioFormat.encoding
+        if ((encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) ||
             inputAudioFormat.sampleRate <= 0 ||
             inputAudioFormat.channelCount <= 0
         ) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
+        isFloatPcm = encoding == C.ENCODING_PCM_FLOAT
         sampleRate = inputAudioFormat.sampleRate
         channelCount = inputAudioFormat.channelCount
         initFilters(sampleRate)
@@ -195,11 +226,76 @@ class RegaliaAudioProcessor(
         samplesSinceEmit = 0
     }
 
+    private fun updateStudioEq(levels: IntArray, active: Boolean) {
+        if (!active || (levels.size != 5 && levels.size != 8)) {
+            if (eqBandCount != 0) {
+                eqBandCount = 0
+                lastEqKey = Long.MIN_VALUE
+                eqPreampGain = 1f
+                for (i in eqL.indices) {
+                    eqL[i].clear()
+                    eqR[i].clear()
+                }
+            }
+            return
+        }
+        var key = levels.size.toLong()
+        var hasAnyGain = false
+        var maxPosDb = 0
+        for (i in levels.indices) {
+            val db = levels[i].coerceIn(-12, 12)
+            if (db != 0) hasAnyGain = true
+            if (db > maxPosDb) maxPosDb = db
+            key = key * 31L + (db + 16)
+        }
+        if (!hasAnyGain) {
+            if (eqBandCount != 0) {
+                eqBandCount = 0
+                lastEqKey = Long.MIN_VALUE
+                eqPreampGain = 1f
+                for (i in eqL.indices) {
+                    eqL[i].clear()
+                    eqR[i].clear()
+                }
+            }
+            return
+        }
+        if (key == lastEqKey && eqBandCount == levels.size) return
+        lastEqKey = key
+        eqBandCount = levels.size
+        val freqs = if (levels.size == 8) EQ_FREQS_8 else EQ_FREQS_5
+        val peakQ = if (levels.size == 8) 1.25f else 1.0f
+        for (i in levels.indices) {
+            val db = levels[i].coerceIn(-12, 12).toFloat()
+            val f = freqs[i].coerceAtMost(sampleRate * 0.44f)
+            when (i) {
+                0 -> {
+                    val shelfF = (f * 1.55f).coerceAtMost(sampleRate * 0.44f)
+                    eqL[i].configureLowShelf(shelfF, sampleRate, db, 0.72f)
+                    eqR[i].configureLowShelf(shelfF, sampleRate, db, 0.72f)
+                }
+                levels.lastIndex -> {
+                    val shelfF = (f * 0.72f).coerceAtMost(sampleRate * 0.44f)
+                    eqL[i].configureHighShelf(shelfF, sampleRate, db, 0.72f)
+                    eqR[i].configureHighShelf(shelfF, sampleRate, db, 0.72f)
+                }
+                else -> {
+                    eqL[i].configurePeaking(f, sampleRate, db, peakQ)
+                    eqR[i].configurePeaking(f, sampleRate, db, peakQ)
+                }
+            }
+        }
+        // Smart auto-headroom so heavy EQ boosts never clip into brickwall distortion
+        val headroomDb = min(0f, -maxPosDb * 0.22f)
+        eqPreampGain = 10.0.pow(headroomDb / 20.0).toFloat().coerceIn(0.65f, 1f)
+    }
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val bytesPerFrame = channelCount * 2
+        val sampleBytes = if (isFloatPcm) 4 else 2
+        val bytesPerFrame = channelCount * sampleBytes
         val frames = remaining / bytesPerFrame
         if (frames <= 0) return
 
@@ -207,8 +303,55 @@ class RegaliaAudioProcessor(
         val wet = (reverbWet + mixReverbBoost).coerceIn(0f, 1f)
         val useReverb = wet > 0.005f || reverbTailEnergy > 1e-4f
         val useNorm = normalizeEnabled
+
+        val eqLevels = eqLevelsDb
+        updateStudioEq(eqLevels, eqEnabled)
+        val activeEqBands = eqBandCount
+        val useEq = activeEqBands > 0
+
+        val bassStr = if (eqEnabled) bassBoostStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f else 0f
+        val useBass = bassStr > 0.01f
+        if (!useBass && lastBassStrength > 0f) {
+            lastBassStrength = 0f
+            bassSubL.clear(); bassSubR.clear()
+            bassPunchL.clear(); bassPunchR.clear()
+        } else if (useBass && abs(bassStr - lastBassStrength) > 0.005f) {
+            if (lastBassStrength <= 0f) {
+                bassSubL.clear(); bassSubR.clear()
+                bassPunchL.clear(); bassPunchR.clear()
+            }
+            val subDb = bassStr * 9.5f
+            val punchDb = bassStr * 5.0f
+            bassSubL.configureLowShelf(62f, sampleRate, subDb, 0.78f)
+            bassSubR.configureLowShelf(62f, sampleRate, subDb, 0.78f)
+            bassPunchL.configurePeaking(115f, sampleRate, punchDb, 1.1f)
+            bassPunchR.configurePeaking(115f, sampleRate, punchDb, 1.1f)
+            lastBassStrength = bassStr
+        }
+
+        val clarityStr = clarityStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+        val useClarity = clarityStr > 0.01f
+        if (!useClarity && lastClarityStrength > 0f) {
+            lastClarityStrength = 0f
+            airL.clear(); airR.clear()
+            presL.clear(); presR.clear()
+        } else if (useClarity && abs(clarityStr - lastClarityStrength) > 0.005f) {
+            if (lastClarityStrength <= 0f) {
+                airL.clear(); airR.clear()
+                presL.clear(); presR.clear()
+            }
+            val airFreq = min(7500f, sampleRate * 0.42f)
+            val presFreq = min(3200f, sampleRate * 0.40f)
+            airL.configureHighShelf(airFreq, sampleRate, clarityStr * 4.5f, 0.707f)
+            airR.configureHighShelf(airFreq, sampleRate, clarityStr * 4.5f, 0.707f)
+            presL.configurePeaking(presFreq, sampleRate, clarityStr * 1.8f, 1.0f)
+            presR.configurePeaking(presFreq, sampleRate, clarityStr * 1.8f, 1.0f)
+            lastClarityStrength = clarityStr
+        }
+
         val hpTarget = mixHighPassHz
         val lpTarget = mixLowPassHz
+        val qTarget = mixFilterQ.takeIf { it.isFinite() }?.coerceIn(0.6f, 2.6f) ?: 0.70710677f
         val midTargetDb = mixMidScoopDb.takeIf { it.isFinite() }?.coerceIn(-12f, 3f) ?: 0f
         val useHp = hpTarget > 20f
         val useLp = lpTarget in 200f..20000f
@@ -225,34 +368,38 @@ class RegaliaAudioProcessor(
 
         if (!useHp && lastHpHz > 0f) {
             lastHpHz = 0f
+            lastHpQ = 0.70710677f
             hpL.clear()
             hpR.clear()
         } else if (useHp) {
-            val clamped = hpTarget.coerceIn(25f, min(1200f, sampleRate * 0.42f))
+            val clamped = hpTarget.coerceIn(25f, min(1400f, sampleRate * 0.42f))
             if (lastHpHz <= 0f) {
                 hpL.clear()
                 hpR.clear()
             }
-            if (abs(clamped - lastHpHz) > 1f) {
-                hpL.configureHighPass(clamped, sampleRate)
-                hpR.configureHighPass(clamped, sampleRate)
+            if (abs(clamped - lastHpHz) > 1f || abs(qTarget - lastHpQ) > 0.04f) {
+                hpL.configureHighPass(clamped, sampleRate, qTarget)
+                hpR.configureHighPass(clamped, sampleRate, qTarget)
                 lastHpHz = clamped
+                lastHpQ = qTarget
             }
         }
         if (!useLp && lastLpHz > 0f) {
             lastLpHz = 0f
+            lastLpQ = 0.70710677f
             lpL.clear()
             lpR.clear()
         } else if (useLp) {
-            val clamped = lpTarget.coerceIn(800f, min(18000f, sampleRate * 0.45f))
+            val clamped = lpTarget.coerceIn(450f, min(18000f, sampleRate * 0.45f))
             if (lastLpHz <= 0f) {
                 lpL.clear()
                 lpR.clear()
             }
-            if (abs(clamped - lastLpHz) > 1f) {
-                lpL.configureLowPass(clamped, sampleRate)
-                lpR.configureLowPass(clamped, sampleRate)
+            if (abs(clamped - lastLpHz) > 1f || abs(qTarget - lastLpQ) > 0.04f) {
+                lpL.configureLowPass(clamped, sampleRate, qTarget)
+                lpR.configureLowPass(clamped, sampleRate, qTarget)
                 lastLpHz = clamped
+                lastLpQ = qTarget
             }
         }
         if (!useMid && abs(lastMidScoopDb) > 0.01f) {
@@ -271,8 +418,10 @@ class RegaliaAudioProcessor(
             }
         }
 
+        val useStudioDsp = useEq || useBass || useClarity
+
         // Fast passthrough when no DSP and no meter callback are active
-        if (!useReverb && !useNorm && !useMixEq && !useEcho && !useMixGain && meterCallback == null) {
+        if (!useReverb && !useNorm && !useStudioDsp && !useMixEq && !useEcho && !useMixGain && meterCallback == null) {
             val limit = inputBuffer.limit()
             inputBuffer.limit(inputBuffer.position() + frames * bytesPerFrame)
             out.put(inputBuffer)
@@ -289,6 +438,8 @@ class RegaliaAudioProcessor(
         val dryMix = if (wet > 0.005f) 1f - wet * 0.42f else 1f
         val wetMix = wet * 0.72f
         val normInvShort = 1f / 32768f
+        val stereoWidth = 1f + clarityStr * 0.42f
+        val bassComp = if (useBass) (1f - bassStr * 0.18f) else 1f
 
         var blockTail = 0f
         var blockEchoTail = 0f
@@ -300,7 +451,11 @@ class RegaliaAudioProcessor(
             var mono = 0f
 
             for (ch in 0 until channelCount) {
-                val sample = inputBuffer.short * normInvShort
+                val sample = if (isFloatPcm) {
+                    inputBuffer.float.takeIf { it.isFinite() } ?: 0f
+                } else {
+                    inputBuffer.short * normInvShort
+                }
                 mono += sample
                 if (ch == 0) sL = sample
                 if (ch == 1) sR = sample
@@ -311,8 +466,35 @@ class RegaliaAudioProcessor(
             var outL = sL
             var outR = sR
 
+            if (useEq) {
+                outL *= eqPreampGain
+                outR *= eqPreampGain
+                for (b in 0 until activeEqBands) {
+                    outL = eqL[b].process(outL)
+                    outR = eqR[b].process(outR)
+                }
+            }
+            if (useBass) {
+                outL = bassPunchL.process(bassSubL.process(outL)) * bassComp
+                outR = bassPunchR.process(bassSubR.process(outR)) * bassComp
+                // Subtle warm harmonic drive so low-end feels tight & punchy without harsh clipping
+                val satAmt = bassStr * 0.18f
+                outL = outL * (1f - satAmt) + tanh((outL * 1.35f).toDouble()).toFloat() * satAmt
+                outR = outR * (1f - satAmt) + tanh((outR * 1.35f).toDouble()).toFloat() * satAmt
+            }
+            if (useClarity) {
+                outL = presL.process(airL.process(outL))
+                outR = presR.process(airR.process(outR))
+                if (channelCount >= 2) {
+                    val mid = 0.5f * (outL + outR)
+                    val side = 0.5f * (outL - outR) * stereoWidth
+                    outL = mid + side
+                    outR = mid - side
+                }
+            }
+
             if (useReverb) {
-                val revInput = (sL + sR) * 0.5f * 0.18f
+                val revInput = (outL + outR) * 0.5f * 0.18f
                 var wetL = 0f
                 var wetR = 0f
                 for (c in combL.indices) {
@@ -326,8 +508,8 @@ class RegaliaAudioProcessor(
                 val absTail = abs(wetL) + abs(wetR)
                 if (absTail > blockTail) blockTail = absTail
 
-                outL = sL * dryMix + wetL * wetMix
-                outR = sR * dryMix + wetR * wetMix
+                outL = outL * dryMix + wetL * wetMix
+                outR = outR * dryMix + wetR * wetMix
             }
 
             if (useNorm) {
@@ -344,13 +526,13 @@ class RegaliaAudioProcessor(
                 currentGain += (desiredGain - currentGain) * gCoeff.coerceIn(0f, 1f)
                 outL = softLimit(outL * currentGain)
                 outR = softLimit(outR * currentGain)
-                if (instEnergy < noiseGate && envRms < noiseGate && !useReverb && !useMixEq) {
+                if (instEnergy < noiseGate && envRms < noiseGate && !useReverb && !useMixEq && !useStudioDsp) {
                     outL = sL
                     outR = sR
                 }
-            } else if (useReverb) {
-                outL = softClip(outL)
-                outR = softClip(outR)
+            } else if (useReverb || useStudioDsp) {
+                outL = softLimit(outL)
+                outR = softLimit(outR)
             }
 
             if (useHp) {
@@ -388,7 +570,7 @@ class RegaliaAudioProcessor(
             } else {
                 smoothedMixGain = 1f
             }
-            if ((useMixEq || useEcho || useMixGain) && !useNorm && !useReverb) {
+            if ((useMixEq || useEcho || useMixGain) && !useNorm && !useReverb && !useStudioDsp) {
                 outL = softClip(outL)
                 outR = softClip(outR)
             } else if (useEcho || useMixGain) {
@@ -407,18 +589,34 @@ class RegaliaAudioProcessor(
                 }
             }
 
-            if (channelCount == 1) {
-                out.putShort(floatToPcm16(outL))
-            } else if (channelCount == 2) {
-                out.putShort(floatToPcm16(outL))
-                out.putShort(floatToPcm16(outR))
+            if (isFloatPcm) {
+                if (channelCount == 1) {
+                    out.putFloat(outL.coerceIn(-1f, 1f))
+                } else if (channelCount == 2) {
+                    out.putFloat(outL.coerceIn(-1f, 1f))
+                    out.putFloat(outR.coerceIn(-1f, 1f))
+                } else {
+                    out.putFloat(outL.coerceIn(-1f, 1f))
+                    out.putFloat(outR.coerceIn(-1f, 1f))
+                    val extra = ((outL + outR) * 0.5f).coerceIn(-1f, 1f)
+                    for (ch in 2 until channelCount) {
+                        out.putFloat(extra)
+                    }
+                }
             } else {
-                // Multi-channel: apply mono DSP gain/reverb blend cleanly to extra channels
-                out.putShort(floatToPcm16(outL))
-                out.putShort(floatToPcm16(outR))
-                val extra = (outL + outR) * 0.5f
-                for (ch in 2 until channelCount) {
-                    out.putShort(floatToPcm16(extra))
+                if (channelCount == 1) {
+                    out.putShort(floatToPcm16(outL))
+                } else if (channelCount == 2) {
+                    out.putShort(floatToPcm16(outL))
+                    out.putShort(floatToPcm16(outR))
+                } else {
+                    // Multi-channel: apply mono DSP gain/reverb blend cleanly to extra channels
+                    out.putShort(floatToPcm16(outL))
+                    out.putShort(floatToPcm16(outR))
+                    val extra = (outL + outR) * 0.5f
+                    for (ch in 2 until channelCount) {
+                        out.putShort(floatToPcm16(extra))
+                    }
                 }
             }
         }
@@ -596,8 +794,23 @@ class RegaliaAudioProcessor(
         lpR.clear()
         midL.clear()
         midR.clear()
+        for (i in eqL.indices) {
+            eqL[i].clear()
+            eqR[i].clear()
+        }
+        bassSubL.clear(); bassSubR.clear()
+        bassPunchL.clear(); bassPunchR.clear()
+        airL.clear(); airR.clear()
+        presL.clear(); presR.clear()
+        lastEqKey = Long.MIN_VALUE
+        eqBandCount = 0
+        eqPreampGain = 1f
+        lastBassStrength = 0f
+        lastClarityStrength = 0f
         lastHpHz = 0f
+        lastHpQ = 0.70710677f
         lastLpHz = 0f
+        lastLpQ = 0.70710677f
         lastMidScoopDb = 0f
         echoL.fill(0f)
         echoR.fill(0f)
@@ -659,6 +872,38 @@ class RegaliaAudioProcessor(
             a2 = ((1.0 - alpha / a) / a0).toFloat()
         }
 
+        fun configureLowShelf(freqHz: Float, sampleRate: Int, gainDb: Float, q: Float = 0.70710677f) {
+            val a = 10.0.pow(gainDb / 40.0)
+            val sqrtA = sqrt(a)
+            val w0 = 2.0 * PI * freqHz / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+            val twoSqrtAAlpha = 2.0 * sqrtA * alpha
+            val a0 = (a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha
+            b0 = ((a * ((a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0).toFloat()
+            b1 = ((2.0 * a * ((a - 1.0) - (a + 1.0) * cosW0)) / a0).toFloat()
+            b2 = ((a * ((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0).toFloat()
+            a1 = ((-2.0 * ((a - 1.0) + (a + 1.0) * cosW0)) / a0).toFloat()
+            a2 = (((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0).toFloat()
+        }
+
+        fun configureHighShelf(freqHz: Float, sampleRate: Int, gainDb: Float, q: Float = 0.70710677f) {
+            val a = 10.0.pow(gainDb / 40.0)
+            val sqrtA = sqrt(a)
+            val w0 = 2.0 * PI * freqHz / sampleRate
+            val cosW0 = cos(w0)
+            val sinW0 = sin(w0)
+            val alpha = sinW0 / (2.0 * q)
+            val twoSqrtAAlpha = 2.0 * sqrtA * alpha
+            val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+            b0 = ((a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)) / a0).toFloat()
+            b1 = ((-2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)) / a0).toFloat()
+            b2 = ((a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)) / a0).toFloat()
+            a1 = ((2.0 * ((a - 1.0) - (a + 1.0) * cosW0)) / a0).toFloat()
+            a2 = (((a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha) / a0).toFloat()
+        }
+
         fun process(input: Float): Float {
             val out = b0 * input + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
             x2 = x1
@@ -716,5 +961,7 @@ class RegaliaAudioProcessor(
 
     private companion object {
         const val LN10 = 2.3025851f
+        val EQ_FREQS_5 = floatArrayOf(60f, 230f, 910f, 3600f, 14000f)
+        val EQ_FREQS_8 = floatArrayOf(40f, 100f, 250f, 630f, 1600f, 4000f, 8000f, 14000f)
     }
 }

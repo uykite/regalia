@@ -70,7 +70,8 @@ class MusicViewModel @Inject constructor(
     val spotify: SpotifyImportManager,
     val analyzer: TrackAnalyzer,
     val updater: AppUpdater,
-    val localAudio: LocalAudioStore
+    val localAudio: LocalAudioStore,
+    private val mixAnalyzer: MixAudioAnalyzer
 ) : ViewModel() {
     sealed interface NavCommand {
         data object ExpandPlayer : NavCommand
@@ -128,9 +129,14 @@ class MusicViewModel @Inject constructor(
     val djState = MutableStateFlow(DjUiState())
     private var djJob: Job? = null
     private var djPrebuildJob: Job? = null
+    private var djAnalyzeJob: Job? = null
     private val djPlayedKeys = mutableSetOf<String>()
     private val djKindHistory = mutableListOf<DjSetKind>()
     private val djBlockByTrackId = mutableMapOf<String, DjSetBlock>()
+    private val djRecentAnchorArtists = ArrayDeque<String>()
+    private var djActiveAnchor: Track? = null
+    private var djActiveReservePool: List<DjCandidate> = emptyList()
+    private var djActiveRequest: DjRequest? = null
     private var djSetCounter = 0
     val prefs = settings.prefs.state(Prefs())
     val updateState = updater.state
@@ -1882,6 +1888,17 @@ class MusicViewModel @Inject constructor(
         djState.update { it.copy(autoMixEnabled = enabled) }
     }
 
+    fun mixNow() {
+        val triggered = player.mixNow()
+        if (triggered && player.djActive.value) {
+            val now = player.now.value
+            val remaining = now.queue.size - 1 - now.index
+            if (remaining <= 1 && !djState.value.replenishing) {
+                appendNextDjSet()
+            }
+        }
+    }
+
     fun playWithDjOrder(tracks: List<Track>) {
         if (tracks.isEmpty()) return
         scope.launch {
@@ -1900,25 +1917,55 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    private fun recordAnchorArtist(track: Track?) {
+        val artist = track?.let { mainArtist(it.artist) }.orEmpty()
+        if (artist.isBlank()) return
+        djRecentAnchorArtists.remove(artist)
+        djRecentAnchorArtists.addLast(artist)
+        while (djRecentAnchorArtists.size > 6) djRecentAnchorArtists.removeFirst()
+    }
+
     fun startDj(forceRestart: Boolean = false) {
         if (!forceRestart && player.djActive.value && djState.value.currentSet != null) return
         if (djJob?.isActive == true && !forceRestart) return
         djJob?.cancel()
         djPrebuildJob?.cancel()
+        djAnalyzeJob?.cancel()
         if (forceRestart) {
             djPlayedKeys.clear()
             djKindHistory.clear()
             djBlockByTrackId.clear()
+            djRecentAnchorArtists.clear()
+            djActiveAnchor = null
+            djActiveReservePool = emptyList()
+            djActiveRequest = null
             djSetCounter = 0
+        } else {
+            djActiveAnchor = null
+            djActiveRequest = null
+            djActiveReservePool = emptyList()
         }
         djState.update { it.copy(loading = true, switching = false, error = null) }
         djJob = scope.launch {
             try {
-                val block = buildDjSetBlock(request = null, lastTrack = null)
+                // Always start fresh set from a new anchor track selected from user library/vibe
+                val built = buildDjSetBlock(
+                    request = null,
+                    explicitAnchor = null,
+                    lastTrack = null,
+                    includeAnchorFirst = true,
+                    isPivot = false,
+                    isContinuation = false
+                )
+                val block = built.block
                 if (block.tracks.isEmpty()) {
                     djState.update { it.copy(loading = false, error = R.string.dj_empty_error) }
                     return@launch
                 }
+                djActiveAnchor = block.anchorTrack ?: block.tracks.firstOrNull()
+                djActiveReservePool = built.reserve
+                djActiveRequest = null
+                recordAnchorArtist(djActiveAnchor)
                 registerDjBlock(block)
                 djState.update {
                     it.copy(
@@ -1932,6 +1979,7 @@ class MusicViewModel @Inject constructor(
                 }
                 player.djAutoMixOverride.value = djState.value.autoMixEnabled
                 player.playDj(block.tracks, 0)
+                launchDjBackgroundAnalysis(block)
                 prebuildUpcomingDjSet()
             } catch (e: CancellationException) {
                 throw e
@@ -1941,41 +1989,41 @@ class MusicViewModel @Inject constructor(
         }
     }
 
-    fun switchDjSet() {
-        if (djState.value.switching) return
-        val prevSet = djState.value.currentSet
-        val readyUpcoming = djState.value.upcomingSet
-        if (readyUpcoming != null && readyUpcoming.tracks.isNotEmpty()) {
-            // Instant zero-wait set pivot using prebuilt block!
-            djJob?.cancel()
-            registerDjBlock(readyUpcoming)
-            djState.update { st ->
-                st.copy(
-                    loading = false,
-                    switching = false,
-                    error = null,
-                    currentSet = readyUpcoming,
-                    upcomingSet = null,
-                    activeRequest = null,
-                    setHistory = if (prevSet != null && st.setHistory.none { it.id == prevSet.id }) {
-                        (listOf(prevSet) + st.setHistory).take(8)
-                    } else st.setHistory
-                )
-            }
-            player.switchDjQueue(readyUpcoming.tracks, 0, smoothMs = 300L)
-            prebuildUpcomingDjSet()
-            return
-        }
+    fun startDjFromTrack(anchor: Track) {
         djJob?.cancel()
-        djState.update { it.copy(switching = true, error = null) }
+        djPrebuildJob?.cancel()
+        djAnalyzeJob?.cancel()
+        val wasDjActive = player.djActive.value
+        val prevSet = djState.value.currentSet
+        djActiveAnchor = anchor
+        djActiveRequest = null
+        djActiveReservePool = emptyList()
+        recordAnchorArtist(anchor)
+        djState.update {
+            it.copy(
+                loading = !wasDjActive,
+                switching = wasDjActive,
+                error = null,
+                activeRequest = null
+            )
+        }
         djJob = scope.launch {
             try {
-                val lastTrack = player.now.value.track
-                val block = buildDjSetBlock(request = null, lastTrack = lastTrack)
+                val built = buildDjSetBlock(
+                    request = null,
+                    explicitAnchor = anchor,
+                    lastTrack = null,
+                    includeAnchorFirst = true,
+                    isPivot = false,
+                    isContinuation = false
+                )
+                val block = built.block
                 if (block.tracks.isEmpty()) {
-                    djState.update { it.copy(switching = false, error = R.string.dj_empty_error) }
+                    djState.update { it.copy(loading = false, switching = false, error = R.string.dj_empty_error) }
                     return@launch
                 }
+                djActiveAnchor = block.anchorTrack ?: anchor
+                djActiveReservePool = built.reserve
                 registerDjBlock(block)
                 djState.update { st ->
                     st.copy(
@@ -1990,7 +2038,67 @@ class MusicViewModel @Inject constructor(
                         } else st.setHistory
                     )
                 }
-                player.switchDjQueue(block.tracks, 0, smoothMs = 300L)
+                player.djAutoMixOverride.value = djState.value.autoMixEnabled
+                if (wasDjActive && player.now.value.playing) {
+                    player.switchDjQueue(block.tracks, 0, smoothMs = 2_000L)
+                } else {
+                    player.playDj(block.tracks, 0)
+                }
+                launchDjBackgroundAnalysis(block)
+                prebuildUpcomingDjSet()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                djState.update { it.copy(loading = false, switching = false, error = problem()) }
+            }
+        }
+    }
+
+    fun switchDjSet() {
+        if (djState.value.switching) return
+        val prevSet = djState.value.currentSet
+        djJob?.cancel()
+        djPrebuildJob?.cancel()
+        djAnalyzeJob?.cancel()
+        djState.update { it.copy(switching = true, error = null) }
+        djJob = scope.launch {
+            try {
+                // Deliberately pivot to a DIFFERENT sonic cluster/anchor
+                val built = buildDjSetBlock(
+                    request = null,
+                    explicitAnchor = null,
+                    lastTrack = null,
+                    includeAnchorFirst = true,
+                    isPivot = true,
+                    isContinuation = false,
+                    previousSet = prevSet
+                )
+                val block = built.block
+                if (block.tracks.isEmpty()) {
+                    djState.update { it.copy(switching = false, error = R.string.dj_empty_error) }
+                    return@launch
+                }
+                djActiveAnchor = block.anchorTrack ?: block.tracks.firstOrNull()
+                djActiveReservePool = built.reserve
+                djActiveRequest = null
+                recordAnchorArtist(djActiveAnchor)
+                registerDjBlock(block)
+                djState.update { st ->
+                    st.copy(
+                        loading = false,
+                        switching = false,
+                        error = null,
+                        currentSet = block,
+                        upcomingSet = null,
+                        activeRequest = null,
+                        setHistory = if (prevSet != null && st.setHistory.none { it.id == prevSet.id }) {
+                            (listOf(prevSet) + st.setHistory).take(8)
+                        } else st.setHistory
+                    )
+                }
+                player.djAutoMixOverride.value = djState.value.autoMixEnabled
+                player.switchDjQueue(block.tracks, 0, smoothMs = 2_000L)
+                launchDjBackgroundAnalysis(block)
                 prebuildUpcomingDjSet()
             } catch (e: CancellationException) {
                 throw e
@@ -2006,15 +2114,29 @@ class MusicViewModel @Inject constructor(
         val parsed = DjRequestParser.parse(trimmed)
         djJob?.cancel()
         djPrebuildJob?.cancel()
+        djAnalyzeJob?.cancel()
         val prevSet = djState.value.currentSet
         djState.update { it.copy(switching = true, error = null, activeRequest = trimmed) }
         djJob = scope.launch {
             try {
-                val block = buildDjSetBlock(request = parsed, lastTrack = player.now.value.track)
+                val built = buildDjSetBlock(
+                    request = parsed,
+                    explicitAnchor = null,
+                    lastTrack = null,
+                    includeAnchorFirst = false,
+                    isPivot = false,
+                    isContinuation = false,
+                    previousSet = prevSet
+                )
+                val block = built.block
                 if (block.tracks.isEmpty()) {
                     djState.update { it.copy(switching = false, error = R.string.dj_empty_error) }
                     return@launch
                 }
+                djActiveAnchor = block.anchorTrack ?: block.tracks.firstOrNull()
+                djActiveReservePool = built.reserve
+                djActiveRequest = parsed
+                recordAnchorArtist(djActiveAnchor)
                 registerDjBlock(block)
                 djState.update { st ->
                     st.copy(
@@ -2029,7 +2151,9 @@ class MusicViewModel @Inject constructor(
                         } else st.setHistory
                     )
                 }
-                player.switchDjQueue(block.tracks, 0, smoothMs = 300L)
+                player.djAutoMixOverride.value = djState.value.autoMixEnabled
+                player.switchDjQueue(block.tracks, 0, smoothMs = 2_000L)
+                launchDjBackgroundAnalysis(block)
                 prebuildUpcomingDjSet()
             } catch (e: CancellationException) {
                 throw e
@@ -2047,14 +2171,153 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    private fun launchDjBackgroundAnalysis(block: DjSetBlock) {
+        djAnalyzeJob?.cancel()
+        val setId = block.id
+        val initialTracks = block.tracks
+        val reserveTracks = djActiveReservePool.take(6).map { it.track }
+        djAnalyzeJob = scope.launch(Dispatchers.IO) {
+            val allTargets = (initialTracks + reserveTracks).distinctBy(Track::id)
+            var analyzedCount = 0
+            var refinedOnce = false
+            for (t in allTargets) {
+                ensureActive()
+                val existing = mixProfiles.value[t.id] ?: mixAnalyzer.peek(t.id)
+                if (existing?.hasRealAudio == true) {
+                    analyzedCount++
+                } else {
+                    val bpmHint = trackFeatures.value[t.id]?.bpm ?: 0
+                    runCatching { mixAnalyzer.getOrAnalyze(t, t.duration, bpmHint) }
+                    analyzedCount++
+                }
+                // Refine once the current set tracks (or first 4) are analyzed, and once more after reserve finishes
+                val readyForFirstRefine = !refinedOnce && analyzedCount >= minOf(4, initialTracks.size)
+                val readyForFinalRefine = analyzedCount == allTargets.size && allTargets.size > initialTracks.size
+                if (readyForFirstRefine || readyForFinalRefine) {
+                    if (readyForFirstRefine) refinedOnce = true
+                    refineActiveDjQueueWithProfiles(setId)
+                }
+            }
+        }
+    }
+
+    private suspend fun refineActiveDjQueueWithProfiles(setId: String) {
+        withContext(Dispatchers.Main.immediate) {
+            if (!player.djActive.value) return@withContext
+            val curSet = djState.value.currentSet ?: return@withContext
+            if (curSet.id != setId) return@withContext
+            val mixSt = player.smartMixState.value
+            if (mixSt.active || mixSt.armed) return@withContext
+
+            val now = player.now.value
+            val curTrack = now.track ?: return@withContext
+            val curIdxInSet = curSet.tracks.indexOfFirst { it.id == curTrack.id }
+            if (curIdxInSet < 0) return@withContext
+
+            val playedPrefix = curSet.tracks.take(curIdxInSet + 1)
+            val unplayedTail = curSet.tracks.drop(curIdxInSet + 1)
+            if (unplayedTail.isEmpty()) return@withContext
+
+            val profs = mixProfiles.value.toMutableMap()
+            for (t in (curSet.tracks + djActiveReservePool.map { it.track })) {
+                if (profs[t.id]?.hasRealAudio != true) {
+                    mixAnalyzer.peek(t.id)?.let { profs[t.id] = it }
+                }
+            }
+            val feats = trackFeatures.value
+
+            // Only allow reserve promotion if those reserve tracks actually have real audio profiles
+            val unplayedIds = unplayedTail.mapTo(mutableSetOf()) { it.id }
+            val playedKeys = (djPlayedKeys - unplayedTail.map(::canonicalTrackKey).toSet())
+            val reserveWithAudio = djActiveReservePool.filter { cand ->
+                cand.track.id !in unplayedIds &&
+                    canonicalTrackKey(cand.track) !in playedKeys &&
+                    profs[cand.track.id]?.hasRealAudio == true
+            }
+
+            val selection = withContext(Dispatchers.Default) {
+                if (reserveWithAudio.isEmpty()) {
+                    DjSetSelection(
+                        tracks = HarmonicOrdering.orderForDjMix(
+                            tracks = unplayedTail,
+                            features = feats,
+                            profiles = profs,
+                            startTrack = curTrack
+                        ),
+                        reserve = djActiveReservePool
+                    )
+                } else {
+                    val combined = unplayedTail.map { DjCandidate(it, isFamiliar = true, baseRelevance = 1.5) } + reserveWithAudio
+                    val (famCands, discCands) = combined.partition { it.isFamiliar }
+                    DjSessionPlanner.selectAndOrderSet(
+                        anchor = djActiveAnchor ?: curTrack,
+                        familiarCandidates = famCands,
+                        discoveryCandidates = discCands,
+                        targetCount = unplayedTail.size,
+                        familiarTargetRatio = if (djActiveRequest != null) 0.5f else 0.6f,
+                        features = feats,
+                        profiles = profs,
+                        request = djActiveRequest,
+                        excludeKeys = playedKeys,
+                        lastPlayedTrack = curTrack,
+                        includeAnchorFirst = false
+                    )
+                }
+            }
+
+            val reorderedTail = selection.tracks
+            if (reorderedTail.isEmpty()) return@withContext
+
+            val nextChanged = reorderedTail.map { it.id } != unplayedTail.map { it.id }
+            val updatedSetTracks = playedPrefix + reorderedTail
+            val updatedBpmSum = DjSessionPlanner.formatBpmSummary(updatedSetTracks, feats, profs)
+            val updatedCopy = DjSessionPlanner.buildHostCopy(
+                kind = curSet.kind,
+                isRussian = isRussianLocale(),
+                artistName = null,
+                dayPart = dayPartOf(System.currentTimeMillis()),
+                mood = djActiveRequest?.moods?.firstOrNull(),
+                bpmSummary = updatedBpmSum,
+                prompt = curSet.prompt,
+                setNumber = curSet.setNumber,
+                anchorTrack = curSet.anchorTrack
+            )
+            val updatedBlock = curSet.copy(
+                tracks = updatedSetTracks,
+                bpmSummary = updatedBpmSum,
+                commentary = if (curSet.kind == DjSetKind.CURRENT_VIBE || curSet.kind == DjSetKind.USER_REQUEST) updatedCopy.second else curSet.commentary
+            )
+
+            // Re-check transition safety right before mutating ExoPlayer queue
+            val applied = if (nextChanged) {
+                player.updateDjUpcoming(reorderedTail)
+            } else true
+
+            if (applied) {
+                updatedSetTracks.forEach { djBlockByTrackId[it.id] = updatedBlock }
+                djState.update { st ->
+                    if (st.currentSet?.id == setId) st.copy(currentSet = updatedBlock) else st
+                }
+            }
+        }
+    }
+
     private fun prebuildUpcomingDjSet() {
         if (djPrebuildJob?.isActive == true) return
         djPrebuildJob = scope.launch {
             runCatching {
                 val last = djState.value.currentSet?.tracks?.lastOrNull() ?: player.now.value.track
-                val block = buildDjSetBlock(request = null, lastTrack = last, markKind = false)
-                if (block.tracks.isNotEmpty()) {
-                    djState.update { it.copy(upcomingSet = block) }
+                val built = buildDjSetBlock(
+                    request = djActiveRequest,
+                    explicitAnchor = djActiveAnchor,
+                    lastTrack = last,
+                    includeAnchorFirst = false,
+                    isPivot = false,
+                    isContinuation = true,
+                    markKind = false
+                )
+                if (built.block.tracks.isNotEmpty()) {
+                    djState.update { it.copy(upcomingSet = built.block) }
                 }
             }
         }
@@ -2067,11 +2330,19 @@ class MusicViewModel @Inject constructor(
             try {
                 val ready = djState.value.upcomingSet
                 val block = if (ready != null && ready.tracks.isNotEmpty()) ready
-                else buildDjSetBlock(request = null, lastTrack = player.now.value.queue.lastOrNull())
+                else buildDjSetBlock(
+                    request = djActiveRequest,
+                    explicitAnchor = djActiveAnchor,
+                    lastTrack = player.now.value.queue.lastOrNull(),
+                    includeAnchorFirst = false,
+                    isPivot = false,
+                    isContinuation = true
+                ).block
                 if (block.tracks.isNotEmpty() && player.djActive.value) {
                     registerDjBlock(block)
                     player.append(block.tracks)
                     djState.update { it.copy(upcomingSet = null) }
+                    launchDjBackgroundAnalysis(block)
                     prebuildUpcomingDjSet()
                 }
             } catch (e: CancellationException) {
@@ -2084,11 +2355,18 @@ class MusicViewModel @Inject constructor(
         }
     }
 
+    private data class BuiltDjSet(val block: DjSetBlock, val reserve: List<DjCandidate>)
+
     private suspend fun buildDjSetBlock(
         request: DjRequest?,
-        lastTrack: Track?,
+        explicitAnchor: Track? = null,
+        lastTrack: Track? = null,
+        includeAnchorFirst: Boolean = false,
+        isPivot: Boolean = false,
+        isContinuation: Boolean = false,
+        previousSet: DjSetBlock? = null,
         markKind: Boolean = true
-    ): DjSetBlock {
+    ): BuiltDjSet {
         val lib = library.value
         val fb = waveFeedback.value
         val feats = trackFeatures.value
@@ -2096,62 +2374,320 @@ class MusicViewModel @Inject constructor(
         val online = audio.online()
         val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
         val dislikedKeys = fb.filter { it.disliked }.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
-
-        val weekAgo = System.currentTimeMillis() - 7L * 86_400_000L
-        val forgottenLikes = lib.rows
-            .filter { it.liked > 0L && it.track.id !in dislikedIds && (it.lastPlay == 0L || it.lastPlay < weekAgo) }
-            .sortedBy { it.lastPlay }
-            .map { it.track }
-        val topArtists = withContext(Dispatchers.Default) {
-            buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 6, profile = currentWaveProfile(lib, fb, feats))
-        }
-
-        val kind = if (request != null) {
-            DjSetKind.USER_REQUEST
-        } else {
-            DjSessionPlanner.nextSetKind(
-                history = djKindHistory,
-                hasLikes = lib.likes.isNotEmpty(),
-                hasForgotten = forgottenLikes.size >= 3,
-                hasTopArtists = topArtists.isNotEmpty()
-            )
-        }
-
-        val spotlightArtist = if (kind == DjSetKind.ARTIST_SPOTLIGHT && topArtists.isNotEmpty()) {
-            topArtists[(djSetCounter) % topArtists.size]
-        } else request?.artistHint
-
-        val familiarPool = mutableListOf<Track>()
-        val discoveryPool = mutableListOf<Track>()
         val excludeKeys = djPlayedKeys.toMutableSet().apply { addAll(dislikedKeys) }
+        val profile = withContext(Dispatchers.Default) { currentWaveProfile(lib, fb, feats) }
+        val dayPart = dayPartOf(System.currentTimeMillis())
 
-        // Gather offline-playable pool if offline
+        // Compute avoidance hints when pivoting to a genuinely DIFFERENT cluster
+        val avoidArtists = if (isPivot) {
+            (djRecentAnchorArtists + previousSet?.tracks.orEmpty().map { mainArtist(it.artist) }).filter(String::isNotBlank).toSet()
+        } else djRecentAnchorArtists.toSet()
+        val avoidGenres = if (isPivot && previousSet != null) {
+            previousSet.tracks.mapNotNull { t -> feats[t.id]?.genre?.takeIf(String::isNotBlank) ?: t.genre.takeIf(String::isNotBlank) }.toSet()
+        } else emptySet()
+        val avoidBpmCenter = if (isPivot && previousSet != null) {
+            val bpms = previousSet.tracks.map { HarmonicOrdering.resolveBpm(it, feats, profs) }.filter { it in 45f..220f }
+            if (bpms.isNotEmpty()) bpms.average().toFloat() else 0f
+        } else 0f
+        val avoidMood = if (isPivot && previousSet != null) {
+            previousSet.tracks.flatMap { t -> (feats[t.id] ?: SmartWaveEngine.quickFeatureOf(t)).moodSet() }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        } else null
+
+        val kind = when {
+            request != null -> DjSetKind.USER_REQUEST
+            isPivot -> DjSetKind.ENERGY_SHIFT
+            else -> DjSetKind.CURRENT_VIBE
+        }
+
+        // Offline mode: cluster eligible local/downloaded tracks cleanly
         if (!online) {
-            val offline = (lib.playableDownloads(fb) + localTracks.value).distinctBy(Track::id)
-            familiarPool += offline
-            val chosen = DjSessionPlanner.sequenceSetTracks(
-                familiarPool = familiarPool,
-                discoveryPool = emptyList(),
-                targetCount = 5,
-                familiarTargetRatio = 1f,
-                features = feats,
-                profiles = profs,
-                excludeKeys = excludeKeys,
-                lastPlayedTrack = lastTrack
-            ).ifEmpty { offline.shuffled().take(5) }
+            val offlinePool = (lib.playableDownloads(fb) + localTracks.value).distinctBy(Track::id)
+            val anchor = explicitAnchor
+                ?: if (isContinuation && djActiveAnchor != null) djActiveAnchor
+                else offlinePool.filter { isEligibleDjTrack(it) && canonicalTrackKey(it) !in excludeKeys }
+                    .ifEmpty { offlinePool }
+                    .randomOrNull()
+            val selection = withContext(Dispatchers.Default) {
+                DjSessionPlanner.selectAndOrderSet(
+                    anchor = anchor,
+                    familiarCandidates = offlinePool.map { DjCandidate(it, isFamiliar = true) },
+                    discoveryCandidates = emptyList(),
+                    targetCount = 6,
+                    familiarTargetRatio = 1f,
+                    features = feats,
+                    profiles = profs,
+                    tasteProfile = profile,
+                    request = request,
+                    excludeKeys = excludeKeys,
+                    lastPlayedTrack = lastTrack,
+                    includeAnchorFirst = includeAnchorFirst && anchor != null
+                )
+            }
+            val chosen = selection.tracks.ifEmpty { offlinePool.shuffled().take(5) }
             val num = if (markKind) ++djSetCounter else djSetCounter + 1
             val bpmSum = DjSessionPlanner.formatBpmSummary(chosen, feats, profs)
             val (title, commentary) = DjSessionPlanner.buildHostCopy(
                 kind = kind,
                 isRussian = isRussianLocale(),
-                artistName = spotlightArtist,
-                dayPart = dayPartOf(System.currentTimeMillis()),
+                artistName = request?.artistHint,
+                dayPart = dayPart,
                 mood = request?.moods?.firstOrNull(),
                 bpmSummary = bpmSum,
                 prompt = request?.rawPrompt,
-                setNumber = num
+                setNumber = num,
+                anchorTrack = if (kind == DjSetKind.CURRENT_VIBE) anchor else null
             )
-            return DjSetBlock(
+            return BuiltDjSet(
+                block = DjSetBlock(
+                    id = "dj-$num-${System.currentTimeMillis()}",
+                    setNumber = num,
+                    kind = kind,
+                    title = title,
+                    commentary = commentary,
+                    tracks = chosen,
+                    bpmSummary = bpmSum,
+                    prompt = request?.rawPrompt,
+                    anchorTrack = anchor
+                ),
+                reserve = selection.reserve
+            )
+        }
+
+        val familiarCandidates = mutableListOf<DjCandidate>()
+        val discoveryCandidates = mutableListOf<DjCandidate>()
+        var chosenAnchor: Track? = null
+        var familiarRatio = 0.6f
+
+        if (request != null) {
+            familiarRatio = when {
+                request.familiarBias > 0.3f -> 0.85f
+                request.familiarBias < -0.3f -> 0.15f
+                else -> 0.45f
+            }
+            val libPool = (lib.likes + lib.recent + lib.frequent + lib.playableDownloads(fb) + localTracks.value)
+                .distinctBy(Track::id)
+                .filterNot { it.id in dislikedIds }
+            val libMatches = libPool.filter { t ->
+                if (!isEligibleDjTrack(t, allowRemix = request.allowRemix, allowInstrumental = request.instrumentalOnly, allowSlowSpeed = request.allowSlowSpeed)) {
+                    return@filter false
+                }
+                val f = quickTrackFeatures(t)
+                val moodOk = request.moods.isEmpty() || f.moodSet().any { it in request.moods }
+                val artistOk = request.artistHint == null || normalized(t.artist).contains(normalized(request.artistHint))
+                val genreOk = request.genres.isEmpty() || request.genres.any { g ->
+                    normalized(f.genre + " " + t.genre + " " + t.tags.joinToString(" ") + " " + t.title)
+                        .contains(g.replace("-", " "))
+                }
+                val bpmOk = if (request.targetBpmMin != null && request.targetBpmMax != null && f.bpm in 45..220) {
+                    f.bpm in request.targetBpmMin..request.targetBpmMax
+                } else true
+                val instOk = !request.instrumentalOnly ||
+                    normalized(t.title).let { it.contains("instrumental") || it.contains("beat") || it.contains("minus") }
+                moodOk && bpmOk && instOk && artistOk && genreOk
+            }
+            familiarCandidates += libMatches.map { DjCandidate(it, isFamiliar = true, baseRelevance = 1.6) }
+
+            val topArtists = withContext(Dispatchers.Default) {
+                buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 4, profile = profile)
+            }
+            val fetchedSearch = mutableListOf<Track>()
+            supervisorScope {
+                val searchJob = if (request.searchQuery.isNotBlank()) async {
+                    val sc = runCatching { catalog.search(request.searchQuery, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }
+                        .getOrDefault(emptyList())
+                    val yt = runCatching { catalog.search(request.searchQuery, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }
+                        .getOrDefault(emptyList())
+                    (sc.take(10) + yt.take(10)).filter {
+                        it.id !in dislikedIds && isEligibleDjTrack(
+                            it,
+                            allowRemix = request.allowRemix,
+                            allowInstrumental = request.instrumentalOnly,
+                            allowSlowSpeed = request.allowSlowSpeed
+                        )
+                    }
+                } else null
+                val artistJob = request.artistHint?.let { name ->
+                    async {
+                        val tracks = runCatching { catalog.artistTopTracks(name, preferYt = false) }
+                            .getOrDefault(emptyList())
+                            .filter {
+                                it.id !in dislikedIds && isEligibleDjTrack(
+                                    it,
+                                    allowRemix = request.allowRemix,
+                                    allowInstrumental = request.instrumentalOnly,
+                                    allowSlowSpeed = request.allowSlowSpeed
+                                )
+                            }
+                        tracks
+                    }
+                }
+                val moodJob = if (request.artistHint == null && request.genres.isEmpty() && libMatches.size < 4) {
+                    request.moods.firstOrNull()?.let { m ->
+                        async {
+                            runCatching { catalog.moodTracks(m, "", topArtists.take(2)) }
+                                .getOrDefault(emptyList())
+                                .filter { it.id !in dislikedIds && isEligibleDjTrack(it, allowRemix = request.allowRemix, allowInstrumental = request.instrumentalOnly, allowSlowSpeed = request.allowSlowSpeed) }
+                        }
+                    }
+                } else null
+
+                searchJob?.await()?.let { hits ->
+                    fetchedSearch += hits
+                    discoveryCandidates += hits.map { DjCandidate(it, isFamiliar = false, baseRelevance = 1.4) }
+                }
+                artistJob?.await()?.let { aTracks ->
+                    fetchedSearch += aTracks
+                    familiarCandidates += aTracks.map { DjCandidate(it, isFamiliar = true, baseRelevance = 2.4) }
+                }
+                moodJob?.await()?.let { mTracks ->
+                    discoveryCandidates += mTracks.map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.8) }
+                }
+            }
+
+            // Expand related tracks from top clean hit(s) for tight sonic clustering
+            val seedHits = fetchedSearch.filter { !it.local }.distinctBy(::canonicalTrackKey).take(2)
+            if (seedHits.isNotEmpty()) {
+                chosenAnchor = libMatches.firstOrNull() ?: seedHits.first()
+                supervisorScope {
+                    seedHits.map { seed ->
+                        async {
+                            runCatching { catalog.relatedHybrid(seed, dualSource = seed == seedHits.first()) }
+                                .getOrDefault(emptyList())
+                        }
+                    }.forEach { def ->
+                        discoveryCandidates += def.await()
+                            .filterNot { it.id in dislikedIds }
+                            .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.8) }
+                    }
+                }
+            } else {
+                chosenAnchor = libMatches.firstOrNull()
+            }
+        } else {
+            // Standard cohesive anchor-based DJ set (~60% familiar / ~40% anchor-related discovery)
+            familiarRatio = 0.6f
+            val anchor = explicitAnchor
+                ?: if (isContinuation && djActiveAnchor != null) djActiveAnchor
+                else withContext(Dispatchers.Default) {
+                    DjSessionPlanner.pickFreshAnchor(
+                        likes = lib.likes,
+                        recent = lib.recent,
+                        frequent = lib.frequent,
+                        profile = profile,
+                        features = feats,
+                        mixProfiles = profs,
+                        excludeKeys = excludeKeys,
+                        recentAnchorArtists = avoidArtists,
+                        avoidGenres = avoidGenres,
+                        avoidBpmCenter = avoidBpmCenter,
+                        avoidMood = avoidMood
+                    )
+                }
+            chosenAnchor = anchor
+
+            val libPool = (lib.likes + lib.recent + lib.frequent + lib.playableDownloads(fb) + localTracks.value)
+                .distinctBy(Track::id)
+                .filterNot { it.id in dislikedIds }
+            familiarCandidates += libPool.map { DjCandidate(it, isFamiliar = true, baseRelevance = 1.0) }
+
+            // Multi-hop anchor-related discovery (NO generic English moodTracks spam!)
+            val anchorSeeds = mutableListOf<Track>()
+            if (anchor != null && !anchor.local) anchorSeeds += anchor
+            if (anchor != null) {
+                val closeFamSeeds = withContext(Dispatchers.Default) {
+                    libPool
+                        .filter { !it.local && it.id != anchor.id && isEligibleDjTrack(it) && mainArtist(it.artist) != mainArtist(anchor.artist) }
+                        .sortedByDescending { cand ->
+                            HarmonicOrdering.acousticSimilarityScore(anchor, cand, feats, profs) +
+                                HarmonicOrdering.transitionScore(anchor, cand, feats, profs) * 0.5
+                        }
+                        .take(if (anchorSeeds.isEmpty()) 2 else 1)
+                }
+                anchorSeeds += closeFamSeeds
+            }
+
+            if (anchorSeeds.isNotEmpty()) {
+                supervisorScope {
+                    val jobs = anchorSeeds.mapIndexed { idx, seed ->
+                        async {
+                            runCatching { catalog.relatedHybrid(seed, dualSource = idx == 0) }
+                                .getOrDefault(emptyList())
+                        }
+                    }
+                    jobs.forEach { def ->
+                        discoveryCandidates += def.await()
+                            .filterNot { it.id in dislikedIds }
+                            .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.5) }
+                    }
+                }
+            }
+
+            // Secondary personalized discoveries (lower weight than direct anchor-graph hits)
+            discoveryCandidates += similar.value
+                .filterNot { it.id in dislikedIds }
+                .map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.6) }
+            discoveryCandidates += discoveryRadar.value
+                .filterNot { it.id in dislikedIds }
+                .map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.5) }
+
+            // Cold-start ONLY fallback for brand-new users with < 5 tracks
+            if (libPool.size < 5 && discoveryCandidates.size < 5) {
+                discoveryCandidates += (daily.value + allChart.value + feed.value.items)
+                    .filterNot { it.id in dislikedIds }
+                    .map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.3) }
+            }
+        }
+
+        val selection = withContext(Dispatchers.Default) {
+            val firstTry = DjSessionPlanner.selectAndOrderSet(
+                anchor = chosenAnchor,
+                familiarCandidates = familiarCandidates,
+                discoveryCandidates = discoveryCandidates,
+                targetCount = 6,
+                familiarTargetRatio = familiarRatio,
+                features = feats,
+                profiles = profs,
+                tasteProfile = profile,
+                request = request,
+                excludeKeys = excludeKeys,
+                lastPlayedTrack = lastTrack,
+                includeAnchorFirst = includeAnchorFirst && chosenAnchor != null
+            )
+            if (firstTry.tracks.size >= 3) firstTry
+            else DjSessionPlanner.selectAndOrderSet(
+                anchor = chosenAnchor,
+                familiarCandidates = familiarCandidates,
+                discoveryCandidates = discoveryCandidates,
+                targetCount = 6,
+                familiarTargetRatio = familiarRatio,
+                features = feats,
+                profiles = profs,
+                tasteProfile = profile,
+                request = request,
+                excludeKeys = dislikedKeys,
+                lastPlayedTrack = lastTrack,
+                includeAnchorFirst = includeAnchorFirst && chosenAnchor != null
+            )
+        }
+
+        val chosen = selection.tracks
+        val num = if (markKind) ++djSetCounter else djSetCounter + 1
+        val bpmSum = DjSessionPlanner.formatBpmSummary(chosen, feats, profs)
+        val (title, commentary) = DjSessionPlanner.buildHostCopy(
+            kind = kind,
+            isRussian = isRussianLocale(),
+            artistName = request?.artistHint,
+            dayPart = dayPart,
+            mood = request?.moods?.firstOrNull(),
+            bpmSummary = bpmSum,
+            prompt = request?.rawPrompt,
+            setNumber = num,
+            anchorTrack = if (kind == DjSetKind.CURRENT_VIBE) chosenAnchor else null
+        )
+
+        return BuiltDjSet(
+            block = DjSetBlock(
                 id = "dj-$num-${System.currentTimeMillis()}",
                 setNumber = num,
                 kind = kind,
@@ -2159,181 +2695,10 @@ class MusicViewModel @Inject constructor(
                 commentary = commentary,
                 tracks = chosen,
                 bpmSummary = bpmSum,
-                prompt = request?.rawPrompt
-            )
-        }
-
-        val profile = withContext(Dispatchers.Default) { currentWaveProfile(lib, fb, feats) }
-        val dayPart = dayPartOf(System.currentTimeMillis())
-        val targetMood: TrackMood? = request?.moods?.firstOrNull() ?: when (kind) {
-            DjSetKind.TIME_OF_DAY -> when (dayPart) {
-                DayPart.NIGHT -> TrackMood.NIGHT
-                DayPart.MORNING -> TrackMood.HAPPY
-                DayPart.DAY -> TrackMood.ENERGETIC
-                DayPart.EVENING -> TrackMood.CALM
-            }
-            DjSetKind.ENERGY_SHIFT -> {
-                val curMood = lastTrack?.let { quickTrackFeatures(it).moodSet().firstOrNull() }
-                if (curMood == TrackMood.CALM || curMood == TrackMood.SAD) TrackMood.ENERGETIC else TrackMood.CALM
-            }
-            else -> null
-        }
-
-        var familiarRatio = 0.6f
-        when (kind) {
-            DjSetKind.CURRENT_VIBE -> {
-                familiarRatio = 0.6f
-                familiarPool += (lib.recent.take(15) + lib.likes.take(20)).filterNot { it.id in dislikedIds }
-                discoveryPool += similar.value.filterNot { it.id in dislikedIds }
-                discoveryPool += discoveryRadar.value.filterNot { it.id in dislikedIds }
-                val seed = (lib.recent.firstOrNull() ?: lib.likes.firstOrNull())?.takeIf { !it.local }
-                if (seed != null && discoveryPool.size < 8) {
-                    runCatching { catalog.relatedHybrid(seed, dualSource = true) }.getOrNull()?.let { discoveryPool += it }
-                }
-            }
-            DjSetKind.FORGOTTEN_LIKES -> {
-                familiarRatio = 0.8f
-                familiarPool += forgottenLikes
-                familiarPool += lib.likes.drop(10).filterNot { it.id in dislikedIds }
-                discoveryPool += similar.value.filterNot { it.id in dislikedIds }
-            }
-            DjSetKind.ARTIST_SPOTLIGHT -> {
-                familiarRatio = 0.5f
-                if (!spotlightArtist.isNullOrBlank()) {
-                    val artistKey = mainArtist(spotlightArtist)
-                    familiarPool += lib.likes.filter { mainArtist(it.artist) == artistKey && it.id !in dislikedIds }
-                    val topTracks = runCatching { catalog.artistTopTracks(spotlightArtist, preferYt = djSetCounter % 2 == 1) }
-                        .getOrDefault(emptyList())
-                    familiarPool += topTracks.filterNot { it.id in dislikedIds }
-                    topTracks.firstOrNull { !it.local }?.let { seed ->
-                        runCatching { catalog.relatedHybrid(seed) }.getOrNull()?.let { discoveryPool += it }
-                    }
-                }
-            }
-            DjSetKind.FRESH_DISCOVERY -> {
-                familiarRatio = 0.2f
-                familiarPool += lib.likes.shuffled().take(4).filterNot { it.id in dislikedIds }
-                discoveryPool += discoveryRadar.value.filterNot { it.id in dislikedIds }
-                discoveryPool += similar.value.filterNot { it.id in dislikedIds }
-                val seed = lib.likes.randomOrNull()?.takeIf { !it.local }
-                if (seed != null) {
-                    runCatching { catalog.relatedHybrid(seed, dualSource = true) }.getOrNull()?.let { discoveryPool += it }
-                }
-            }
-            DjSetKind.TIME_OF_DAY, DjSetKind.ENERGY_SHIFT -> {
-                familiarRatio = 0.6f
-                if (targetMood != null) {
-                    familiarPool += lib.likes.filter { targetMood in quickTrackFeatures(it).moodSet() && it.id !in dislikedIds }
-                    val topGenre = profile.genreAffinity.entries.maxByOrNull { it.value }?.key.orEmpty()
-                    runCatching { catalog.moodTracks(targetMood, topGenre, topArtists.take(3)) }
-                        .getOrNull()?.let { discoveryPool += it.filterNot { t -> t.id in dislikedIds } }
-                }
-                if (familiarPool.size < 4) familiarPool += lib.likes.shuffled().take(12).filterNot { it.id in dislikedIds }
-                discoveryPool += similar.value.filterNot { it.id in dislikedIds }
-            }
-            DjSetKind.USER_REQUEST -> {
-                val req = request!!
-                familiarRatio = when {
-                    req.familiarBias > 0.3f -> 0.85f
-                    req.familiarBias < -0.3f -> 0.15f
-                    else -> 0.45f
-                }
-                // Filter local library matching prompt
-                val libMatches = (lib.likes + lib.recent + lib.frequent).distinctBy(Track::id).filter { t ->
-                    if (t.id in dislikedIds) return@filter false
-                    val f = quickTrackFeatures(t)
-                    val moodOk = req.moods.isEmpty() || f.moodSet().any { it in req.moods }
-                    val artistOk = req.artistHint == null || normalized(t.artist).contains(normalized(req.artistHint))
-                    val genreOk = req.genres.isEmpty() || req.genres.any { g ->
-                        normalized(f.genre + " " + t.genre + " " + t.title).contains(g.replace("-", " "))
-                    }
-                    val bpmOk = if (req.targetBpmMin != null && req.targetBpmMax != null && f.bpm in 45..220) {
-                        f.bpm in req.targetBpmMin..req.targetBpmMax
-                    } else true
-                    val instOk = !req.instrumentalOnly ||
-                        normalized(t.title).let { it.contains("instrumental") || it.contains("beat") || it.contains("minus") }
-                    moodOk && bpmOk && instOk && artistOk && genreOk
-                }
-                familiarPool += libMatches
-                // Fetch targeted online candidates
-                supervisorScope {
-                    val searchJob = if (req.searchQuery.isNotBlank()) async {
-                        val sc = runCatching { catalog.search(req.searchQuery, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }
-                            .getOrDefault(emptyList())
-                        val yt = runCatching { catalog.search(req.searchQuery, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }
-                            .getOrDefault(emptyList())
-                        (sc.take(8) + yt.take(8))
-                    } else null
-                    val moodJob = req.moods.firstOrNull()?.let { m ->
-                        async {
-                            runCatching { catalog.moodTracks(m, req.genres.firstOrNull().orEmpty(), topArtists.take(2)) }
-                                .getOrDefault(emptyList())
-                        }
-                    }
-                    val artistJob = req.artistHint?.let { name ->
-                        async {
-                            runCatching { catalog.artistTopTracks(name, preferYt = false) }.getOrDefault(emptyList())
-                        }
-                    }
-                    searchJob?.await()?.let { discoveryPool += it.filterNot { t -> t.id in dislikedIds } }
-                    moodJob?.await()?.let { discoveryPool += it.filterNot { t -> t.id in dislikedIds } }
-                    artistJob?.await()?.let { familiarPool += it.filterNot { t -> t.id in dislikedIds } }
-                }
-            }
-        }
-
-        // Guarantee fallback tracks if pools are sparse (e.g., brand-new user library)
-        if (familiarPool.size + discoveryPool.size < 5) {
-            discoveryPool += (daily.value + allChart.value + feed.value.items).filterNot { it.id in dislikedIds }
-        }
-
-        val chosen = withContext(Dispatchers.Default) {
-            DjSessionPlanner.sequenceSetTracks(
-                familiarPool = familiarPool,
-                discoveryPool = discoveryPool,
-                targetCount = 5,
-                familiarTargetRatio = familiarRatio,
-                features = feats,
-                profiles = profs,
-                excludeKeys = excludeKeys,
-                lastPlayedTrack = lastTrack
-            ).ifEmpty {
-                // Allow reusing previously played tracks if session exhausted library
-                DjSessionPlanner.sequenceSetTracks(
-                    familiarPool = familiarPool,
-                    discoveryPool = discoveryPool,
-                    targetCount = 5,
-                    familiarTargetRatio = familiarRatio,
-                    features = feats,
-                    profiles = profs,
-                    excludeKeys = dislikedKeys,
-                    lastPlayedTrack = lastTrack
-                )
-            }
-        }
-
-        val num = if (markKind) ++djSetCounter else djSetCounter + 1
-        val bpmSum = DjSessionPlanner.formatBpmSummary(chosen, feats, profs)
-        val (title, commentary) = DjSessionPlanner.buildHostCopy(
-            kind = kind,
-            isRussian = isRussianLocale(),
-            artistName = spotlightArtist,
-            dayPart = dayPart,
-            mood = targetMood,
-            bpmSummary = bpmSum,
-            prompt = request?.rawPrompt,
-            setNumber = num
-        )
-
-        return DjSetBlock(
-            id = "dj-$num-${System.currentTimeMillis()}",
-            setNumber = num,
-            kind = kind,
-            title = title,
-            commentary = commentary,
-            tracks = chosen,
-            bpmSummary = bpmSum,
-            prompt = request?.rawPrompt
+                prompt = request?.rawPrompt,
+                anchorTrack = chosenAnchor
+            ),
+            reserve = selection.reserve
         )
     }
 

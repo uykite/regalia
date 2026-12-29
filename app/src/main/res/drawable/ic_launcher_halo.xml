@@ -1,6 +1,65 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
     <group android:translateX="18" android:translateY="18">
-        <path android:fillColor="@color/regalia_halo" android:pathData="M-18,-18 H90 V90 H-18 Z" />
+        <!-- Gutter canvas -->
+        <path android:fillColor="@color/regalia_bento_gutter"
+            android:pathData="M-18,-18 H90 V90 H-18 Z" />
+
+        <!-- Left tall Bento card -->
+        <path android:pathData="M-18,-18 H36.8 V90 H-18 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="0" android:startY="-18"
+                    android:endX="0" android:endY="90">
+                    <item android:offset="0" android:color="#FFFFFF" />
+                    <item android:offset="1" android:color="#F7F9FE" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Soft radial Bento Aura blue shimmer on left card -->
+        <path android:pathData="M-18,-18 H36.8 V90 H-18 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial"
+                    android:centerX="20" android:centerY="24"
+                    android:gradientRadius="42">
+                    <item android:offset="0" android:color="#1C0066FF" />
+                    <item android:offset="1" android:color="#000066FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="@color/regalia_bento_hairline"
+            android:strokeWidth="0.9"
+            android:pathData="M36.8,-18 V90" />
+
+        <!-- Top-right Bento Aura card -->
+        <path android:pathData="M39.2,-18 H90 V28.8 H46.7 A7.5,7.5 0 0,1 39.2,21.3 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="39.2" android:startY="-18"
+                    android:endX="90" android:endY="28.8">
+                    <item android:offset="0" android:color="#DCEBFF" />
+                    <item android:offset="1" android:color="#EFF6FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="#2E0066FF"
+            android:strokeWidth="0.9"
+            android:pathData="M39.2,-18 V21.3 A7.5,7.5 0 0,0 46.7,28.8 H90" />
+
+        <!-- Bottom-right Bento card -->
+        <path android:pathData="M46.7,31.2 H90 V90 H39.2 V38.7 A7.5,7.5 0 0,1 46.7,31.2 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="39.2" android:startY="31.2"
+                    android:endX="39.2" android:endY="90">
+                    <item android:offset="0" android:color="#FFFFFF" />
+                    <item android:offset="1" android:color="#F9FBFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="@color/regalia_bento_hairline"
+            android:strokeWidth="0.9"
+            android:pathData="M39.2,90 V38.7 A7.5,7.5 0 0,1 46.7,31.2 H90" />
     </group>
 </vector>

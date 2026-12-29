@@ -1,7 +1,97 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="72dp" android:height="72dp" android:viewportWidth="72" android:viewportHeight="72">
-    <path android:fillColor="@color/regalia_halo"
-        android:pathData="M36,0 A36,36 0,1 0,36 72 A36,36 0,1 0,36 0 Z" />
-    <path android:fillColor="@color/regalia_porcelain" android:fillType="evenOdd"
-        android:pathData="@string/regalia_monogram_path" />
+    <group>
+        <clip-path android:pathData="M36,0 A36,36 0,1 0,36 72 A36,36 0,1 0,36 0 Z" />
+
+        <!-- Gutter canvas -->
+        <path android:fillColor="@color/regalia_bento_gutter"
+            android:pathData="M0,0 H72 V72 H0 Z" />
+
+        <!-- Left tall Bento card -->
+        <path android:pathData="M0,0 H36.8 V72 H0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="0" android:startY="-18"
+                    android:endX="0" android:endY="90">
+                    <item android:offset="0" android:color="#FFFFFF" />
+                    <item android:offset="1" android:color="#F7F9FE" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <!-- Soft radial Bento Aura blue shimmer on left card -->
+        <path android:pathData="M0,0 H36.8 V72 H0 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="radial"
+                    android:centerX="20" android:centerY="24"
+                    android:gradientRadius="42">
+                    <item android:offset="0" android:color="#1C0066FF" />
+                    <item android:offset="1" android:color="#000066FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="@color/regalia_bento_hairline"
+            android:strokeWidth="0.9"
+            android:pathData="M36.8,0 V72" />
+
+        <!-- Top-right Bento Aura card -->
+        <path android:pathData="M39.2,0 H72 V28.8 H46.7 A7.5,7.5 0 0,1 39.2,21.3 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="39.2" android:startY="-18"
+                    android:endX="90" android:endY="28.8">
+                    <item android:offset="0" android:color="#DCEBFF" />
+                    <item android:offset="1" android:color="#EFF6FF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="#2E0066FF"
+            android:strokeWidth="0.9"
+            android:pathData="M39.2,0 V21.3 A7.5,7.5 0 0,0 46.7,28.8 H72" />
+
+        <!-- Bottom-right Bento card -->
+        <path android:pathData="M46.7,31.2 H72 V72 H39.2 V38.7 A7.5,7.5 0 0,1 46.7,31.2 Z">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="39.2" android:startY="31.2"
+                    android:endX="39.2" android:endY="90">
+                    <item android:offset="0" android:color="#FFFFFF" />
+                    <item android:offset="1" android:color="#F9FBFF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:strokeColor="@color/regalia_bento_hairline"
+            android:strokeWidth="0.9"
+            android:pathData="M39.2,72 V38.7 A7.5,7.5 0 0,1 46.7,31.2 H72" />
+
+        <!-- Bento Aura indicator dot (halo + core) -->
+        <path android:fillColor="#260066FF"
+            android:pathData="M55.0,14.8 A5.2,5.2 0 1,0 55.0,25.2 A5.2,5.2 0 1,0 55.0,14.8 Z" />
+        <path android:fillColor="@color/regalia_bento_accent"
+            android:pathData="M55.0,17.5 A2.5,2.5 0 1,0 55.0,22.5 A2.5,2.5 0 1,0 55.0,17.5 Z" />
+
+        <!-- R/ in vibrant Electric Bento Blue gradient -->
+        <path android:fillType="evenOdd"
+            android:pathData="@string/regalia_monogram_r_slash_path">
+            <aapt:attr name="android:fillColor">
+                <gradient android:type="linear"
+                    android:startX="12" android:startY="14"
+                    android:endX="48" android:endY="58">
+                    <item android:offset="0" android:color="#1A7BFF" />
+                    <item android:offset="0.5" android:color="#0066FF" />
+                    <item android:offset="1" android:color="#004EE0" />
+                </gradient>
+            </aapt:attr>
+        </path>
+
+        <!-- e in crisp Bento Ink -->
+        <path android:fillColor="@color/regalia_bento_ink"
+            android:fillType="evenOdd"
+            android:pathData="@string/regalia_monogram_e_path" />
+    </group>
+
+    <!-- Subtle circular hairline rim for contrast on light surfaces -->
+    <path android:strokeColor="#1F111318"
+        android:strokeWidth="1.2"
+        android:pathData="M36,0.6 A35.4,35.4 0,1 0,36 71.4 A35.4,35.4 0,1 0,36 0.6 Z" />
 </vector>

@@ -33,7 +33,7 @@ import coil.compose.AsyncImage
     val context = LocalContext.current
     val branded=style.profile=="Regalia" && style.avatar.isEmpty()
     val tint=if(style.mode=="spotify") Color(0xFFB49BCB) else Lilac
-    Box(Modifier.size(35.dp).clip(CircleShape).background(if(branded) Color.Black else tint)
+    Box(Modifier.size(35.dp).clip(CircleShape).background(if(branded) Color(0xFFF5F6F9) else tint)
         .clickable(onClickLabel=stringResource(R.string.settings)) { nav.go("settings") },
         contentAlignment=Alignment.Center) {
         if (branded) Image(androidx.compose.ui.res.painterResource(R.drawable.ic_regalia),null,Modifier.matchParentSize())

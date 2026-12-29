@@ -212,6 +212,8 @@ class Catalog @Inject constructor(
         preferredYtClient = null
     }
     @Volatile private var preferredYtClient: String? = null
+    @Volatile var audioQuality: AudioQuality = AudioQuality.MAX_HQ
+    @Volatile var preferYoutubeHq: Boolean = false
     private val playerFetchLock = Any()
     private val visitorFetchLock = Any()
     @Volatile private var ytVisitorData: String = ""
@@ -1221,12 +1223,39 @@ class Catalog @Inject constructor(
         val sd = root.obj("streamingData")
         val rawHls = sd.str("hlsManifestUrl").takeIf { it.startsWith("https://") }
         val audioFormats = sd.array("adaptiveFormats").filter { it.str("mimeType").startsWith("audio/", true) }
+        val q = audioQuality
         val sortedAudio = audioFormats.sortedWith(
             compareByDescending<JsonObject> { fmt ->
                 val track = fmt.obj("audioTrack")
                 val id = track.str("id").lowercase(java.util.Locale.ROOT)
                 track.str("audioIsDefault") == "true" || (track.isEmpty() && !id.contains("dub"))
-            }.thenByDescending { it.num("averageBitrate").takeIf { b -> b > 0 } ?: it.num("bitrate") }
+            }.thenByDescending { fmt ->
+                val br = (fmt.num("averageBitrate").takeIf { b -> b > 0 } ?: fmt.num("bitrate")).coerceAtLeast(0L)
+                val mime = fmt.str("mimeType").lowercase(java.util.Locale.ROOT)
+                val isOpus = "opus" in mime || "webm" in mime
+                val isAac = "mp4a" in mime || "mp4" in mime || "aac" in mime
+                when (q) {
+                    AudioQuality.MAX_HQ -> {
+                        // Opus 160k (~256-320k MP3 quality) beats AAC 128k; AAC 256k beats Opus 160k
+                        val codecBonus = when {
+                            isOpus -> 45_000L
+                            isAac -> 15_000L
+                            else -> 0L
+                        }
+                        br + codecBonus
+                    }
+                    AudioQuality.STANDARD -> {
+                        // Balanced ~128-160k stream, preferring Opus efficiency
+                        val dist = kotlin.math.abs(br - 140_000L)
+                        -(dist - if (isOpus) 20_000L else 0L)
+                    }
+                    AudioQuality.SAVER -> {
+                        // Lowest usable bitrate >= 45 kbps, preferring Opus
+                        if (br in 1..44_999L) -1_000_000L - br
+                        else -(br - if (isOpus) 15_000L else 0L)
+                    }
+                }
+            }
         )
         if (sortedAudio.isNotEmpty()) {
             val sample = sortedAudio.first()
@@ -1266,7 +1295,7 @@ class Catalog @Inject constructor(
             }
             return null
         }
-        return if (preferHls) {
+        return if (preferHls && !(q == AudioQuality.MAX_HQ && sortedAudio.isNotEmpty())) {
             tryHls() ?: tryAudio() ?: tryMuxed()
         } else {
             tryAudio() ?: tryHls() ?: tryMuxed()
@@ -1947,12 +1976,23 @@ class Catalog @Inject constructor(
                 if (!ok) throw DifferentRecordingException()
                 stream
             }
+            val q = audioQuality
             val bestAudio = extractor.audioStreams
                 .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP && it.content.startsWith("https://") }
                 .sortedWith(
                     compareByDescending<org.schabi.newpipe.extractor.stream.AudioStream> {
                         it.audioTrackType == null || it.audioTrackType == AudioTrackType.ORIGINAL
-                    }.thenByDescending { it.averageBitrate }
+                    }.thenByDescending { stream ->
+                        val br = stream.averageBitrate.coerceAtLeast(0).toLong()
+                        val codec = (stream.codec ?: "").lowercase(java.util.Locale.ROOT)
+                        val isOpus = "opus" in codec
+                        val isAac = "mp4a" in codec || "aac" in codec
+                        when (q) {
+                            AudioQuality.MAX_HQ -> br + (if (isOpus) 45L else if (isAac) 15L else 0L)
+                            AudioQuality.STANDARD -> -(kotlin.math.abs(br - 140L) - if (isOpus) 20L else 0L)
+                            AudioQuality.SAVER -> if (br in 1..44L) -1_000_000L else -(br - if (isOpus) 15L else 0L)
+                        }
+                    }
                 )
                 .firstOrNull()
             val hlsUrl = runCatching { extractor.hlsUrl }.getOrDefault("").takeIf { it.startsWith("https://") }
@@ -2267,15 +2307,37 @@ class Catalog @Inject constructor(
         }
         val fresh = scTrack(o)
         if (fresh.preview || o.str("policy") == "BLOCK") return replacement(fresh)
+        val q = audioQuality
         val variants = o.obj("media").array("transcodings").filter {
             it.str("url").startsWith(API) && it.obj("format").str("protocol") in listOf("progressive","hls") &&
                 it.str("snipped") != "true" && !it.str("preset").startsWith("abr")
-        }.sortedByDescending {
-            when {
-                "160k" in it.str("preset") -> 3
-                it.obj("format").str("protocol") == "progressive" -> 2
-                else -> 1
+        }.sortedByDescending { v ->
+            val preset = v.str("preset").lowercase(java.util.Locale.ROOT)
+            val proto = v.obj("format").str("protocol")
+            when (q) {
+                AudioQuality.SAVER -> when {
+                    "opus" in preset && "64" in preset -> 4
+                    "opus" in preset -> 3
+                    proto == "hls" -> 2
+                    else -> 1
+                }
+                AudioQuality.STANDARD, AudioQuality.MAX_HQ -> when {
+                    "256k" in preset -> 5
+                    "160k" in preset -> 4
+                    "opus" in preset -> 3
+                    proto == "progressive" -> 2
+                    else -> 1
+                }
             }
+        }
+        val hasHqSc = variants.any { v ->
+            val p = v.str("preset").lowercase(java.util.Locale.ROOT)
+            "256k" in p || "160k" in p
+        }
+        // Optional auto-upgrade: when SC only offers ~128k MP3 / 64k Opus, try a strictly verified YouTube HQ stream
+        if (preferYoutubeHq && q == AudioQuality.MAX_HQ && !hasHqSc && allowAlternate && !song.local) {
+            val ytHq = runCatching { alternate(fresh, failedUrls, failedClients) }.getOrNull()
+            if (ytHq != null) return ytHq
         }
         for (v in variants) {
             if (isPreview("",false,v.num("duration"),song.duration)) continue

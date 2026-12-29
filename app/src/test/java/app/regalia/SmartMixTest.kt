@@ -1,6 +1,7 @@
 package app.regalia
 
 import app.regalia.data.CrossfadeMode
+import app.regalia.data.SmartMixLength
 import app.regalia.domain.Track
 import app.regalia.domain.TrackFeatures
 import app.regalia.domain.TrackMixProfile
@@ -202,5 +203,164 @@ class SmartMixTest {
         )
         assertEquals(TransitionStyle.SMOOTH_AMBIENT, calmPlan.style)
         assertFalse(calmPlan.bassSwap)
+    }
+
+    @Test fun djSessionUpgradesOffAndManualToAdaptiveMix() {
+        val a = track("sc:a", artist = "One", album = "A1")
+        val b = track("sc:b", artist = "Two", album = "B2")
+        val profA = TrackMixProfile(
+            trackId = "sc:a", bpm = 124f, bpmConfidence = 0.85f, beatPhaseMs = 100L,
+            camelot = "8A", keyConfidence = 0.7f, cueInMs = 500L, cueOutMs = 191_000L,
+            loudnessRmsDb = -10f, introEnergy = 0.6f, outroEnergy = 0.75f, analyzedAt = 1L
+        )
+        val profB = TrackMixProfile(
+            trackId = "sc:b", bpm = 126f, bpmConfidence = 0.85f, beatPhaseMs = 50L,
+            camelot = "9A", keyConfidence = 0.7f, cueInMs = 800L, cueOutMs = 195_000L,
+            loudnessRmsDb = -11f, introEnergy = 0.7f, outroEnergy = 0.7f, analyzedAt = 1L
+        )
+
+        val fromOff = SmartMixEngine.planTransition(
+            CrossfadeMode.OFF, 4, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, djSession = true
+        )
+        assertTrue(fromOff.shouldMix)
+        assertTrue(fromOff.beatMatched)
+        assertEquals(TransitionStyle.BEATMATCH_BASS_SWAP, fromOff.style)
+
+        val fromManual = SmartMixEngine.planTransition(
+            CrossfadeMode.MANUAL, 3, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, djSession = true
+        )
+        assertTrue(fromManual.shouldMix)
+        assertEquals(TransitionStyle.BEATMATCH_BASS_SWAP, fromManual.style)
+    }
+
+    @Test fun phaseAlignedIntroStartSnapsToIncomingBeatGrid() {
+        val aligned = SmartMixEngine.computePhaseAlignedIntroStartMs(
+            triggerElapsedMs = 180_100L,
+            beatPhaseOutMs = 100L,
+            outBeatPeriodMs = 500.0,
+            rawCueInMs = 1_180L,
+            beatPhaseInMs = 50L,
+            inBeatPeriodMs = 500.0,
+            tempoRatioIn = 1.0f,
+            nextDurationMs = 200_000L
+        )
+        assertEquals(1_050L, aligned)
+    }
+
+    @Test fun quickPivotTransitionUsesEchoWashout() {
+        val profA = TrackMixProfile(
+            trackId = "sc:a", bpm = 120f, bpmConfidence = 0.9f, camelot = "8A",
+            loudnessRmsDb = -10f, analyzedAt = 1L
+        )
+        val profB = TrackMixProfile(
+            trackId = "sc:b", bpm = 92f, bpmConfidence = 0.9f, camelot = "2B",
+            cueInMs = 600L, loudnessRmsDb = -13f, analyzedAt = 1L
+        )
+        val pivot = SmartMixEngine.planQuickPivotTransition(profA, profB, null, null, nextDurationMs = 190_000L)
+        assertTrue(pivot.shouldMix)
+        assertEquals(TransitionStyle.ECHO_WASHOUT, pivot.style)
+        assertEquals(2_200L, pivot.fadeMs)
+        assertEquals(600L, pivot.introSkipMs)
+        assertTrue(pivot.inGainTrim > 1.1f)
+    }
+
+    @Test fun smartMixLengthScalesTransitionDurationAndTriggerWindow() {
+        val a = track("sc:a", artist = "One", album = "A1")
+        val b = track("sc:b", artist = "Two", album = "B2")
+        val profA = TrackMixProfile(
+            trackId = "sc:a", bpm = 126f, bpmConfidence = 0.9f, beatPhaseMs = 80L,
+            camelot = "8A", cueInMs = 200L, cueOutMs = 190_000L,
+            loudnessRmsDb = -10f, introEnergy = 0.6f, outroEnergy = 0.72f, analyzedAt = 1L
+        )
+        val profB = TrackMixProfile(
+            trackId = "sc:b", bpm = 126f, bpmConfidence = 0.9f, beatPhaseMs = 80L,
+            camelot = "8A", cueInMs = 200L, cueOutMs = 190_000L,
+            loudnessRmsDb = -10f, introEnergy = 0.72f, outroEnergy = 0.72f, analyzedAt = 1L
+        )
+        val shortPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, smartLength = SmartMixLength.SHORT
+        )
+        val balPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, smartLength = SmartMixLength.BALANCED
+        )
+        val longPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, smartLength = SmartMixLength.LONG_DJ
+        )
+        assertTrue("Expected SHORT < BALANCED < LONG_DJ: ${shortPlan.fadeMs} / ${balPlan.fadeMs} / ${longPlan.fadeMs}",
+            shortPlan.fadeMs < balPlan.fadeMs && balPlan.fadeMs < longPlan.fadeMs)
+        assertTrue("Expected LONG_DJ trigger earlier than SHORT",
+            longPlan.outroTriggerRemainingMs > shortPlan.outroTriggerRemainingMs)
+    }
+
+    @Test fun smartMixSelectsFilterSweepHpfBuildVinylBrakeAndCleanDropIn() {
+        val a = track("sc:a", artist = "One", album = "A1")
+        val b = track("sc:b", artist = "Two", album = "B2")
+        val baseA = TrackMixProfile(
+            trackId = "sc:a", bpm = 128f, bpmConfidence = 0.9f, beatPhaseMs = 80L,
+            camelot = "8A", cueInMs = 200L, cueOutMs = 186_000L,
+            loudnessRmsDb = -10f, introEnergy = 0.6f, outroEnergy = 0.60f, analyzedAt = 1L
+        )
+        val baseB = TrackMixProfile(
+            trackId = "sc:b", bpm = 128f, bpmConfidence = 0.9f, beatPhaseMs = 80L,
+            camelot = "9A", cueInMs = 200L, cueOutMs = 190_000L,
+            loudnessRmsDb = -10f, introEnergy = 0.78f, outroEnergy = 0.72f, analyzedAt = 1L
+        )
+
+        val hpfPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, baseA, baseB, smartCreative = true
+        )
+        assertEquals(TransitionStyle.HPF_BUILD_DROP, hpfPlan.style)
+        val hpfEnv = SmartMixEngine.sampleProEnvelope(0.5f, hpfPlan)
+        assertTrue("Expected rising HPF + resonance", hpfEnv.outHighPassHz > 150f && hpfEnv.filterQ > 1.0f)
+
+        val filterPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1,
+            baseA.copy(outroEnergy = 0.65f), baseB.copy(introEnergy = 0.75f), smartCreative = true
+        )
+        assertEquals(TransitionStyle.FILTER_SWEEP_DROP, filterPlan.style)
+        val sweepEnv = SmartMixEngine.sampleProEnvelope(0.45f, filterPlan)
+        assertTrue("Expected LPF sweeping down with resonance", sweepEnv.outLowPassHz in 650f..14_000f && sweepEnv.filterQ > 1.0f)
+
+        val vinylPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1,
+            baseA.copy(bpm = 132f), baseB.copy(bpm = 90f, camelot = "2A", introEnergy = 0.72f),
+            smartCreative = true
+        )
+        assertEquals(TransitionStyle.VINYL_BRAKE_DROP, vinylPlan.style)
+        val brakeEnv = SmartMixEngine.sampleProEnvelope(0.65f, vinylPlan)
+        assertTrue("Expected vinyl slowdown speed < 0.7f, got ${brakeEnv.outSpeedMultiplier}", brakeEnv.outSpeedMultiplier < 0.7f)
+
+        val cleanDropPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1,
+            baseA.copy(outroEnergy = 0.30f), baseB.copy(introEnergy = 0.70f), smartCreative = true
+        )
+        assertEquals(TransitionStyle.CLEAN_DROP_IN, cleanDropPlan.style)
+    }
+
+    @Test fun smartMixCleanCharacterDisablesCreativeShowEffects() {
+        val a = track("sc:a", artist = "One", album = "A1")
+        val b = track("sc:b", artist = "Two", album = "B2")
+        val profA = TrackMixProfile(
+            trackId = "sc:a", bpm = 132f, bpmConfidence = 0.9f, camelot = "8A",
+            cueOutMs = 186_000L, outroEnergy = 0.60f, analyzedAt = 1L
+        )
+        val profB = TrackMixProfile(
+            trackId = "sc:b", bpm = 90f, bpmConfidence = 0.9f, camelot = "2A",
+            introEnergy = 0.72f, analyzedAt = 1L
+        )
+        val cleanPlan = SmartMixEngine.planTransition(
+            CrossfadeMode.SMART, 6, true, a, b, null, null, 200_000L, 200_000L,
+            emptyList(), emptyList(), false, 0, 1, profA, profB, smartCreative = false
+        )
+        assertEquals(TransitionStyle.ECHO_WASHOUT, cleanPlan.style)
     }
 }

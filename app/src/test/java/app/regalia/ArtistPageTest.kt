@@ -73,7 +73,7 @@ class ArtistPageTest {
                     return MusicViewModel(ui.activity.applicationContext, testCatalog, service.library,
                         service.settings, service.audio, service.playback, baseModel.spotify,
                         app.regalia.data.TrackAnalyzer(client, testCatalog, service.library), baseModel.updater,
-                        baseModel.localAudio) as T
+                        baseModel.localAudio, service.mixAnalyzer) as T
                 }
             })
             provider["artist-test",MusicViewModel::class.java].also { testModel ->
