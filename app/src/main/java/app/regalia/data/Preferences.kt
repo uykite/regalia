@@ -116,7 +116,7 @@ data class Prefs(
     val smartMixLength: SmartMixLength = SmartMixLength.BALANCED,
     val smartMixCharacter: SmartMixCharacter = SmartMixCharacter.CREATIVE,
     val audioQuality: AudioQuality = AudioQuality.MAX_HQ,
-    val preferYoutubeHq: Boolean = true
+    val preferYoutubeHq: Boolean = false
 )
 
 internal fun storedTone(raw: String?): Tone {
@@ -207,7 +207,7 @@ internal fun storedThemes(raw: String?): List<Look> {
             smartMixLength = SmartMixLength.fromId(p[smartMixLengthKey]),
             smartMixCharacter = SmartMixCharacter.fromId(p[smartMixCharacterKey]),
             audioQuality = AudioQuality.fromId(p[audioQualityKey]),
-            preferYoutubeHq = p[preferYoutubeHqKey] ?: true
+            preferYoutubeHq = p[preferYoutubeHqKey] ?: false
         )
     }
     suspend fun size(value: Int) { require(value in listOf(1,2,5)); store.edit { it[gb] = value } }

@@ -355,65 +355,71 @@ class Catalog @Inject constructor(
 
     suspend fun youtubeRelated(track: Track): List<Track> = withContext(Dispatchers.IO) {
         val videoId = if (!track.sc && track.id.startsWith("yt:")) track.id.removePrefix("yt:") else {
-            runCatching {
-                search("${track.artist} ${track.title}", Source.YT, Kind.TRACK)
-                    .firstOrNull()?.track?.id?.removePrefix("yt:")
-            }.getOrNull().orEmpty()
+            withTimeoutOrNull(3_000L) {
+                runCatching {
+                    search("${track.artist} ${track.title}", Source.YT, Kind.TRACK)
+                        .firstOrNull()?.track?.id?.removePrefix("yt:")
+                }.getOrNull()
+            }.orEmpty()
         }
         if (videoId.isBlank()) return@withContext emptyList()
 
-        val innerTubeTracks = runCatching {
-            val body = buildJsonObject {
-                putJsonObject("context") {
-                    putJsonObject("client") {
-                        put("clientName", "WEB_REMIX")
-                        put("clientVersion", "1.20260707.12.00")
-                        put("hl", "en")
-                        put("gl", "US")
-                        if (ytVisitorData.isNotBlank()) put("visitorData", ytVisitorData)
+        val innerTubeTracks = withTimeoutOrNull(3_500L) {
+            runCatching {
+                val body = buildJsonObject {
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", "WEB_REMIX")
+                            put("clientVersion", "1.20260707.12.00")
+                            put("hl", "en")
+                            put("gl", "US")
+                            if (ytVisitorData.isNotBlank()) put("visitorData", ytVisitorData)
+                        }
+                    }
+                    put("videoId", videoId)
+                    put("playlistId", "RDAMVM$videoId")
+                    put("isAudioOnly", true)
+                }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+
+                val req = Request.Builder()
+                    .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+                    .header("User-Agent", BROWSER)
+                    .header("Origin", "https://music.youtube.com")
+                    .header("Referer", "https://music.youtube.com/")
+                    .header("X-YouTube-Client-Name", "67")
+                    .header("X-YouTube-Client-Version", "1.20260707.12.00")
+                    .post(body)
+                    .build()
+
+                val text = lookupIo {
+                    http.newCall(req).executeScoped().use { r ->
+                        if (!r.isSuccessful) throw HttpFailure(r.code)
+                        r.body?.string().orEmpty()
                     }
                 }
-                put("videoId", videoId)
-                put("playlistId", "RDAMVM$videoId")
-                put("isAudioOnly", true)
-            }.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-
-            val req = Request.Builder()
-                .url("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
-                .header("User-Agent", BROWSER)
-                .header("Origin", "https://music.youtube.com")
-                .header("Referer", "https://music.youtube.com/")
-                .header("X-YouTube-Client-Name", "67")
-                .header("X-YouTube-Client-Version", "1.20260707.12.00")
-                .post(body)
-                .build()
-
-            val text = lookupIo {
-                http.newCall(req).executeScoped().use { r ->
-                    if (!r.isSuccessful) throw HttpFailure(r.code)
-                    r.body?.string().orEmpty()
-                }
-            }
-            val parsed = json.parseToJsonElement(text)
-            val collected = mutableListOf<Track>()
-            extractYtPanelTracks(parsed, collected)
-            collected.distinctBy(Track::id).filterNot { it.id == "yt:$videoId" || it.id == track.id }
-        }.getOrDefault(emptyList())
+                val parsed = json.parseToJsonElement(text)
+                val collected = mutableListOf<Track>()
+                extractYtPanelTracks(parsed, collected)
+                collected.distinctBy(Track::id).filterNot { it.id == "yt:$videoId" || it.id == track.id }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
 
         ensureActive()
         if (innerTubeTracks.size >= 3) return@withContext innerTubeTracks.take(25)
 
-        val fallback = runCatching<List<Track>> {
-            lookupIo {
-                val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
-                extractor.fetchPage()
-                extractor.relatedItems?.getItems().orEmpty()
-                    .filterIsInstance<StreamInfoItem>()
-                    .filter { it.duration > 0 }
-                    .map(::youtubeTrack)
-                    .filterNot { it.id == "yt:$videoId" || it.id == track.id }
-            }
-        }.getOrDefault(emptyList())
+        val fallback = withTimeoutOrNull(3_000L) {
+            runCatching<List<Track>> {
+                lookupIo {
+                    val extractor = ServiceList.YouTube.getStreamExtractor("https://www.youtube.com/watch?v=$videoId")
+                    extractor.fetchPage()
+                    extractor.relatedItems?.getItems().orEmpty()
+                        .filterIsInstance<StreamInfoItem>()
+                        .filter { it.duration > 0 }
+                        .map(::youtubeTrack)
+                        .filterNot { it.id == "yt:$videoId" || it.id == track.id }
+                }
+            }.getOrDefault(emptyList())
+        }.orEmpty()
 
         (innerTubeTracks + fallback).distinctBy(Track::id).take(25)
     }
@@ -444,11 +450,17 @@ class Catalog @Inject constructor(
         if (dualSource) {
             return@withContext supervisorScope {
                 val scDef = async {
-                    if (track.sc) {
-                        try { related(track) } catch (_: Exception) { ensureActive(); emptyList() }
-                    } else relatedSoundCloudFallback(track)
+                    withTimeoutOrNull(3_500L) {
+                        if (track.sc) {
+                            try { related(track) } catch (_: Exception) { ensureActive(); emptyList() }
+                        } else relatedSoundCloudFallback(track)
+                    }.orEmpty()
                 }
-                val ytDef = async { runCatching { youtubeRelated(track) }.getOrDefault(emptyList()) }
+                val ytDef = async {
+                    withTimeoutOrNull(3_500L) {
+                        runCatching { youtubeRelated(track) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
                 val primary = if (track.sc) scDef.await() else ytDef.await()
                 val secondary = if (track.sc) ytDef.await() else scDef.await()
                 (primary + secondary).distinctBy(Track::id).filterNot { it.id == track.id }
@@ -2336,7 +2348,9 @@ class Catalog @Inject constructor(
         }
         // Optional auto-upgrade: when SC only offers ~128k MP3 / 64k Opus, try a strictly verified YouTube HQ stream
         if (preferYoutubeHq && q == AudioQuality.MAX_HQ && !hasHqSc && allowAlternate && !song.local) {
-            val ytHq = runCatching { alternate(fresh, failedUrls, failedClients) }.getOrNull()
+            val ytHq = withTimeoutOrNull(3_000L) {
+                runCatching { youtubeAlternative(fresh, recordingQuery(fresh), failedUrls, failedClients) }.getOrNull()
+            }
             if (ytHq != null) return ytHq
         }
         for (v in variants) {

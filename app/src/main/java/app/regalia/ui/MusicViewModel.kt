@@ -2177,6 +2177,8 @@ class MusicViewModel @Inject constructor(
         val initialTracks = block.tracks
         val reserveTracks = djActiveReservePool.take(6).map { it.track }
         djAnalyzeJob = scope.launch(Dispatchers.IO) {
+            // Give ExoPlayer full network & decoder priority for instant first-track start
+            delay(1_500L)
             val allTargets = (initialTracks + reserveTracks).distinctBy(Track::id)
             var analyzedCount = 0
             var refinedOnce = false
@@ -2491,27 +2493,18 @@ class MusicViewModel @Inject constructor(
             val topArtists = withContext(Dispatchers.Default) {
                 buildFavoriteArtistsPool(lib, dislikedIds, maxArtists = 4, profile = profile)
             }
-            val fetchedSearch = mutableListOf<Track>()
-            supervisorScope {
-                val searchJob = if (request.searchQuery.isNotBlank()) async {
-                    val sc = runCatching { catalog.search(request.searchQuery, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }
-                        .getOrDefault(emptyList())
-                    val yt = runCatching { catalog.search(request.searchQuery, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }
-                        .getOrDefault(emptyList())
-                    (sc.take(10) + yt.take(10)).filter {
-                        it.id !in dislikedIds && isEligibleDjTrack(
-                            it,
-                            allowRemix = request.allowRemix,
-                            allowInstrumental = request.instrumentalOnly,
-                            allowSlowSpeed = request.allowSlowSpeed
-                        )
-                    }
-                } else null
-                val artistJob = request.artistHint?.let { name ->
-                    async {
-                        val tracks = runCatching { catalog.artistTopTracks(name, preferYt = false) }
-                            .getOrDefault(emptyList())
-                            .filter {
+            val fetchedSearch = java.util.concurrent.CopyOnWriteArrayList<Track>()
+            val discBuffer = java.util.concurrent.CopyOnWriteArrayList<DjCandidate>()
+            val famBuffer = java.util.concurrent.CopyOnWriteArrayList<DjCandidate>()
+            withTimeoutOrNull(4_000L) {
+                supervisorScope {
+                    if (request.searchQuery.isNotBlank()) {
+                        launch {
+                            val sc = runCatching { catalog.search(request.searchQuery, Source.SC, Kind.TRACK).mapNotNull(Hit::track) }
+                                .getOrDefault(emptyList())
+                            val yt = runCatching { catalog.search(request.searchQuery, Source.YT, Kind.TRACK).mapNotNull(Hit::track) }
+                                .getOrDefault(emptyList())
+                            val hits = (sc.take(10) + yt.take(10)).filter {
                                 it.id !in dislikedIds && isEligibleDjTrack(
                                     it,
                                     allowRemix = request.allowRemix,
@@ -2519,48 +2512,60 @@ class MusicViewModel @Inject constructor(
                                     allowSlowSpeed = request.allowSlowSpeed
                                 )
                             }
-                        tracks
-                    }
-                }
-                val moodJob = if (request.artistHint == null && request.genres.isEmpty() && libMatches.size < 4) {
-                    request.moods.firstOrNull()?.let { m ->
-                        async {
-                            runCatching { catalog.moodTracks(m, "", topArtists.take(2)) }
-                                .getOrDefault(emptyList())
-                                .filter { it.id !in dislikedIds && isEligibleDjTrack(it, allowRemix = request.allowRemix, allowInstrumental = request.instrumentalOnly, allowSlowSpeed = request.allowSlowSpeed) }
+                            fetchedSearch += hits
+                            discBuffer += hits.map { DjCandidate(it, isFamiliar = false, baseRelevance = 1.4) }
                         }
                     }
-                } else null
-
-                searchJob?.await()?.let { hits ->
-                    fetchedSearch += hits
-                    discoveryCandidates += hits.map { DjCandidate(it, isFamiliar = false, baseRelevance = 1.4) }
-                }
-                artistJob?.await()?.let { aTracks ->
-                    fetchedSearch += aTracks
-                    familiarCandidates += aTracks.map { DjCandidate(it, isFamiliar = true, baseRelevance = 2.4) }
-                }
-                moodJob?.await()?.let { mTracks ->
-                    discoveryCandidates += mTracks.map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.8) }
+                    request.artistHint?.let { name ->
+                        launch {
+                            val tracks = runCatching { catalog.artistTopTracks(name, preferYt = false) }
+                                .getOrDefault(emptyList())
+                                .filter {
+                                    it.id !in dislikedIds && isEligibleDjTrack(
+                                        it,
+                                        allowRemix = request.allowRemix,
+                                        allowInstrumental = request.instrumentalOnly,
+                                        allowSlowSpeed = request.allowSlowSpeed
+                                    )
+                                }
+                            fetchedSearch += tracks
+                            famBuffer += tracks.map { DjCandidate(it, isFamiliar = true, baseRelevance = 2.4) }
+                        }
+                    }
+                    if (request.artistHint == null && request.genres.isEmpty() && libMatches.size < 4) {
+                        request.moods.firstOrNull()?.let { m ->
+                            launch {
+                                val tracks = runCatching { catalog.moodTracks(m, "", topArtists.take(2)) }
+                                    .getOrDefault(emptyList())
+                                    .filter { it.id !in dislikedIds && isEligibleDjTrack(it, allowRemix = request.allowRemix, allowInstrumental = request.instrumentalOnly, allowSlowSpeed = request.allowSlowSpeed) }
+                                discBuffer += tracks.map { DjCandidate(it, isFamiliar = false, baseRelevance = 0.8) }
+                            }
+                        }
+                    }
                 }
             }
+            discoveryCandidates += discBuffer
+            familiarCandidates += famBuffer
 
-            // Expand related tracks from top clean hit(s) for tight sonic clustering
+            // Expand related tracks from top clean hit(s) for tight sonic clustering (strictly bounded)
             val seedHits = fetchedSearch.filter { !it.local }.distinctBy(::canonicalTrackKey).take(2)
             if (seedHits.isNotEmpty()) {
                 chosenAnchor = libMatches.firstOrNull() ?: seedHits.first()
-                supervisorScope {
-                    seedHits.map { seed ->
-                        async {
-                            runCatching { catalog.relatedHybrid(seed, dualSource = seed == seedHits.first()) }
-                                .getOrDefault(emptyList())
+                val relBuffer = java.util.concurrent.CopyOnWriteArrayList<DjCandidate>()
+                withTimeoutOrNull(2_200L) {
+                    supervisorScope {
+                        seedHits.forEach { seed ->
+                            launch {
+                                val rel = runCatching { catalog.relatedHybrid(seed, dualSource = false) }
+                                    .getOrDefault(emptyList())
+                                relBuffer += rel
+                                    .filterNot { it.id in dislikedIds }
+                                    .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.8) }
+                            }
                         }
-                    }.forEach { def ->
-                        discoveryCandidates += def.await()
-                            .filterNot { it.id in dislikedIds }
-                            .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.8) }
                     }
                 }
+                discoveryCandidates += relBuffer
             } else {
                 chosenAnchor = libMatches.firstOrNull()
             }
@@ -2589,9 +2594,10 @@ class MusicViewModel @Inject constructor(
             val libPool = (lib.likes + lib.recent + lib.frequent + lib.playableDownloads(fb) + localTracks.value)
                 .distinctBy(Track::id)
                 .filterNot { it.id in dislikedIds }
+                .take(120)
             familiarCandidates += libPool.map { DjCandidate(it, isFamiliar = true, baseRelevance = 1.0) }
 
-            // Multi-hop anchor-related discovery (NO generic English moodTracks spam!)
+            // Multi-hop anchor-related discovery (native source + strict 2.5s budget so DJ starts instantly)
             val anchorSeeds = mutableListOf<Track>()
             if (anchor != null && !anchor.local) anchorSeeds += anchor
             if (anchor != null) {
@@ -2608,19 +2614,21 @@ class MusicViewModel @Inject constructor(
             }
 
             if (anchorSeeds.isNotEmpty()) {
-                supervisorScope {
-                    val jobs = anchorSeeds.mapIndexed { idx, seed ->
-                        async {
-                            runCatching { catalog.relatedHybrid(seed, dualSource = idx == 0) }
-                                .getOrDefault(emptyList())
+                val relBuffer = java.util.concurrent.CopyOnWriteArrayList<DjCandidate>()
+                withTimeoutOrNull(2_500L) {
+                    supervisorScope {
+                        anchorSeeds.forEach { seed ->
+                            launch {
+                                val rel = runCatching { catalog.relatedHybrid(seed, dualSource = false) }
+                                    .getOrDefault(emptyList())
+                                relBuffer += rel
+                                    .filterNot { it.id in dislikedIds }
+                                    .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.5) }
+                            }
                         }
                     }
-                    jobs.forEach { def ->
-                        discoveryCandidates += def.await()
-                            .filterNot { it.id in dislikedIds }
-                            .map { DjCandidate(it, isFamiliar = false, fromAnchorRelated = true, baseRelevance = 1.5) }
-                    }
                 }
+                discoveryCandidates += relBuffer
             }
 
             // Secondary personalized discoveries (lower weight than direct anchor-graph hits)
