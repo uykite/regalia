@@ -4,6 +4,13 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -28,6 +35,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -464,7 +472,7 @@ import kotlin.math.*
     val loop by model.player.loop.collectAsStateWithLifecycle()
     val pos by model.player.position.collectAsStateWithLifecycle()
     val now by model.player.now.collectAsStateWithLifecycle()
-    var tab by remember { mutableIntStateOf(if (loop.startMs != null && !prefs.tone.hasActiveAudioFx) 2 else 0) }
+    var tab by remember { mutableIntStateOf(if (loop.startMs != null && !prefs.tone.hasActiveAudioFx) 3 else 0) }
     var tone by remember { mutableStateOf(prefs.tone) }
     LaunchedEffect(prefs.tone) { tone = prefs.tone }
     val latestTone by rememberUpdatedState(tone)
@@ -473,28 +481,52 @@ import kotlin.math.*
     val light = Ink.luminance() > .5f
     val eqTrackBg = White.copy(.14f)
     val eqThumbFill = if (light) Color.White else lerp(Ink, Color.White, .96f)
+    val bodyHeight = (LocalConfiguration.current.screenHeightDp * 0.48f).dp.coerceIn(330.dp, 460.dp)
     val tabs = listOf(
         stringResource(R.string.studio_tab_eq),
+        stringResource(R.string.studio_tab_mix),
         stringResource(R.string.studio_tab_vibe),
         stringResource(R.string.studio_tab_loop)
     )
-    Column(
-        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Label(stringResource(R.string.sound_studio), 22, White, FontWeight.Bold, modifier = Modifier.weight(1f))
-            if (tab == 0) GlassSwitch(tone.enabled, { save(tone.copy(enabled = it)) })
-            else if (tab == 1 && tone.hasVibe) Pill(stringResource(R.string.reset), false) {
-                save(tone.copy(speed = 1f, pitch = 1f, reverb = 0f, vibePreset = 0))
+    Column(Modifier.fillMaxWidth()) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Label(stringResource(R.string.sound_studio), 22, White, FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (tab == 0) GlassSwitch(tone.enabled, { save(tone.copy(enabled = it)) })
+                else if (tab == 2 && tone.hasVibe) Pill(stringResource(R.string.reset), false) {
+                    save(tone.copy(speed = 1f, pitch = 1f, reverb = 0f, vibePreset = 0))
+                }
+                else if (tab == 3 && (loop.startMs != null || loop.endMs != null)) Pill(stringResource(R.string.clear), false) {
+                    model.player.clearLoop()
+                }
             }
-            else if (tab == 2 && (loop.startMs != null || loop.endMs != null)) Pill(stringResource(R.string.clear), false) {
-                model.player.clearLoop()
-            }
+            SegmentedControl(tabs, tab) { tab = it }
         }
-        SegmentedControl(tabs, tab) { tab = it }
-        when (tab) {
-            0 -> {
+        val motionEnabled = look.motion
+        AnimatedContent(
+            targetState = tab,
+            modifier = Modifier.fillMaxWidth().height(bodyHeight),
+            transitionSpec = {
+                val dir = if (targetState > initialState) 1 else -1
+                if (motionEnabled) {
+                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { dir * it / 8 })
+                        .togetherWith(fadeOut(tween(130)) + slideOutHorizontally(tween(160)) { -dir * it / 10 })
+                } else {
+                    fadeIn(tween(0)).togetherWith(fadeOut(tween(0)))
+                }
+            },
+            label = "soundStudioTab"
+        ) { activeTab ->
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp).padding(top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                when (activeTab) {
+                    0 -> {
                 val eqLevels = app.regalia.data.upsampleEqTo8(tone.levels)
                 val presets = listOf(
                     R.string.flat to listOf(0, 0, 0, 0, 0, 0, 0, 0),
@@ -688,6 +720,8 @@ import kotlin.math.*
                     }
                     GlassSwitch(tone.normalize, { save(tone.copy(normalize = it)) })
                 }
+            }
+            1 -> {
                 Column(
                     Modifier.fillMaxWidth().frost(16.dp).padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -832,7 +866,7 @@ import kotlin.math.*
                     }
                 }
             }
-            1 -> {
+            2 -> {
                 data class VibePreset(val id: Int, val labelRes: Int, val speed: Float, val pitch: Float, val reverb: Float)
                 val vibes = listOf(
                     VibePreset(0, R.string.vibe_normal, 1.0f, 1.0f, 0.0f),
@@ -934,7 +968,7 @@ import kotlin.math.*
                     }
                 }
             }
-            2 -> {
+            3 -> {
                 val track = now.track
                 val length = pos.duration.coerceAtLeast(0L)
                 if (track == null || length <= 0L) {
@@ -1050,6 +1084,8 @@ import kotlin.math.*
                             Label(stringResource(R.string.loop_clear), 14, Pink, FontWeight.Bold, modifier = Modifier.padding(start = 8.dp))
                         }
                     }
+                }
+            }
                 }
             }
         }

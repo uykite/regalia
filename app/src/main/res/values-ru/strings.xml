@@ -518,6 +518,7 @@
     <string name="update_install_failed">Не удалось запустить установщик</string>
     <string name="sound_studio">Звуковая студия</string>
     <string name="studio_tab_eq">EQ</string>
+    <string name="studio_tab_mix">Микс</string>
     <string name="studio_tab_vibe">Вайб</string>
     <string name="studio_tab_loop">Петля A–B</string>
     <string name="loudness_normalize">Нормализация громкости</string>

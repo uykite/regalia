@@ -518,6 +518,7 @@
     <string name="update_install_failed">Could not launch installer</string>
     <string name="sound_studio">Sound Studio</string>
     <string name="studio_tab_eq">EQ</string>
+    <string name="studio_tab_mix">Mix</string>
     <string name="studio_tab_vibe">Vibe</string>
     <string name="studio_tab_loop">Loop A–B</string>
     <string name="loudness_normalize">Loudness normalization</string>
