@@ -2,12 +2,7 @@ package app.regalia.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -25,7 +20,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -46,17 +40,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -119,9 +113,16 @@ private fun DjSetKind.labelRes(): Int = when (this) {
     mixState: SmartMixState,
     modifier: Modifier = Modifier
 ) {
+    val light = Ink.luminance() > 0.5f
     AnimatedVisibility(visible = mixState.active || mixState.armed, modifier = modifier) {
         val styleText = mixStyleLabel(mixState.style)
-        val telemetry = remember(mixState.fromBpm, mixState.toBpm, mixState.fromCamelot, mixState.toCamelot, mixState.beatMatched) {
+        val telemetry = remember(
+            mixState.fromBpm,
+            mixState.toBpm,
+            mixState.fromCamelot,
+            mixState.toCamelot,
+            mixState.beatMatched
+        ) {
             buildList {
                 when {
                     mixState.fromBpm > 0 && mixState.toBpm > 0 && mixState.fromBpm != mixState.toBpm ->
@@ -140,12 +141,17 @@ private fun DjSetKind.labelRes(): Int = when (this) {
         } else {
             stringResource(R.string.mix_armed_label, mixState.toTitle.ifBlank { "Next" })
         }
+        val hudFill = if (mixState.active) {
+            lerp(Panel, Lilac, if (light) 0.05f else 0.12f)
+        } else {
+            lerp(Panel, Ink, if (light) 0.4f else 0.3f)
+        }
         Column(
             Modifier
                 .fillMaxWidth()
-                .padding(vertical = 5.dp)
-                .frost(16.dp, selected = mixState.active)
-                .padding(horizontal = 13.dp, vertical = 9.dp),
+                .padding(vertical = 4.dp)
+                .bentoSurface(corner = 16.dp, selected = mixState.active, fill = hudFill)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Row(
@@ -169,7 +175,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                 Box(
                     Modifier
                         .clip(CircleShape)
-                        .background(Lilac.copy(alpha = if (mixState.active) 0.22f else 0.12f))
+                        .background(Lilac.copy(alpha = if (light) 0.10f else 0.18f))
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -197,7 +203,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                     progress = { mixState.progress.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
                     color = Lilac,
-                    trackColor = White.copy(0.14f)
+                    trackColor = Lilac.copy(alpha = if (light) 0.14f else 0.22f)
                 )
             }
         }
@@ -210,13 +216,12 @@ private fun DjSetKind.labelRes(): Int = when (this) {
     val djOn by model.djActive.collectAsStateWithLifecycle()
     val djSt by model.djState.collectAsStateWithLifecycle()
     if (!djOn) return
+    val light = Ink.luminance() > 0.5f
     val set = djSt.currentSet
     Row(
         modifier
-            .clip(CircleShape)
-            .background(Panel.copy(0.92f))
-            .border(1.dp, Lilac.copy(0.45f), CircleShape)
-            .padding(start = 11.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+            .bentoSurface(corner = 24.dp, elevation = if (light) 3.dp else 0.dp, fill = Panel)
+            .padding(start = 10.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -228,7 +233,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Box(Modifier.size(7.dp).clip(CircleShape).background(Lilac))
+            BentoLedDot(color = Lilac, pulsing = true)
             Label(
                 "DJ · ${set?.title ?: stringResource(R.string.dj_title)}",
                 12,
@@ -241,12 +246,12 @@ private fun DjSetKind.labelRes(): Int = when (this) {
         Box(
             Modifier
                 .clip(CircleShape)
-                .background(Lilac.copy(0.20f))
+                .background(Lilac.copy(alpha = if (light) 0.12f else 0.20f))
                 .combinedClickable(
                     onClick = { model.switchDjSet() },
                     onLongClick = { nav.overlay(Overlay.DjRequest) }
                 )
-                .padding(horizontal = 9.dp, vertical = 4.dp)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             if (djSt.switching) {
                 CircularProgressIndicator(Modifier.size(12.dp), color = Lilac, strokeWidth = 1.6.dp)
@@ -276,31 +281,23 @@ private fun DjSetKind.labelRes(): Int = when (this) {
     }
 
     val currentSet = djState.currentSet
-    val lilacColor = Lilac
-    val accent = remember(currentSet?.accentArgb, lilacColor) {
-        currentSet?.let { Color(it.accentArgb) } ?: lilacColor
-    }
-    val smoothAccent by animateColorAsState(accent, tween(if (style.motion) 550 else 0), label = "djAccent")
+    val accent = Lilac
+    val onAccent = AccentDark
     val light = Ink.luminance() > 0.5f
     val bgColor = Ink
+    val hairline = bentoHairline()
 
     Box(
         Modifier
             .fillMaxSize()
             .background(bgColor)
             .drawBehind {
+                // Ultra-subtle cool theme-accent sheen at the very top only
                 drawRect(
                     Brush.radialGradient(
-                        colors = listOf(smoothAccent.copy(alpha = if (light) 0.18f else 0.30f), Color.Transparent),
-                        center = Offset(size.width * 0.5f, size.height * 0.18f),
-                        radius = size.width * 0.95f
-                    )
-                )
-                drawRect(
-                    Brush.radialGradient(
-                        colors = listOf(lilacColor.copy(alpha = if (light) 0.08f else 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.78f),
-                        radius = size.width * 0.85f
+                        colors = listOf(accent.copy(alpha = if (light) 0.06f else 0.12f), Color.Transparent),
+                        center = Offset(size.width * 0.5f, 0f),
+                        radius = size.width * 0.9f
                     )
                 )
             }
@@ -321,50 +318,57 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                DeckButton(Icons.AutoMirrored.Rounded.ArrowBack, R.string.back, size = 38.dp, shape = 13.dp) {
+                BentoIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    label = R.string.back,
+                    size = 38.dp,
+                    shape = 12.dp
+                ) {
                     nav.back()
                 }
-                Column(Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Label(stringResource(R.string.dj_title), 22, White, FontWeight.ExtraBold)
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(smoothAccent.copy(alpha = 0.22f))
-                                .border(1.dp, smoothAccent.copy(alpha = 0.45f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                stringResource(if (djActive) R.string.dj_live else R.string.dj_ready),
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = smoothAccent
-                            )
-                        }
-                    }
-                    Label(stringResource(R.string.dj_subtitle), 11, Quiet, FontWeight.Medium)
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BentoHeading(stringResource(R.string.dj_title), 22, FontWeight.ExtraBold, lines = 1)
+                    BentoBadge(
+                        text = stringResource(if (djActive) R.string.dj_live else R.string.dj_ready),
+                        accent = djActive,
+                        dot = djActive,
+                        pulsingDot = djActive
+                    )
                 }
-                // AutoMix toggle chip
+                // Compact AutoMix toggle pill
+                val mixOn = djState.autoMixEnabled
                 Row(
                     Modifier
                         .height(34.dp)
-                        .clip(CircleShape)
-                        .background(if (djState.autoMixEnabled) Lilac.copy(0.20f) else Panel)
-                        .border(1.dp, if (djState.autoMixEnabled) Lilac.copy(0.55f) else Edge, CircleShape)
-                        .pressClick(0.95f) { model.toggleDjAutoMix(!djState.autoMixEnabled) }
-                        .padding(horizontal = 10.dp),
+                        .then(
+                            if (mixOn) {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = if (light) 0.12f else 0.20f))
+                                    .border(1.dp, accent.copy(alpha = 0.35f), CircleShape)
+                            } else {
+                                Modifier.bentoSurface(corner = 17.dp, fill = Panel)
+                            }
+                        )
+                        .pressClick(0.95f) { model.toggleDjAutoMix(!mixOn) }
+                        .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Icon(Icons.Rounded.GraphicEq, null, Modifier.size(14.dp), tint = if (djState.autoMixEnabled) Lilac else Quiet)
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = if (mixOn) accent else Quiet
+                    )
                     Label(
-                        "Mix",
+                        "AutoMix",
                         12,
-                        if (djState.autoMixEnabled) Lilac else Quiet,
+                        if (mixOn) accent else Quiet,
                         FontWeight.Bold
                     )
                 }
@@ -375,25 +379,25 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // Visual Host Card
+                // Editorial Set Header (clean typography directly on canvas, zero heavy tinted box)
                 if (djState.loading && currentSet == null) {
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
-                            .frost(22.dp, selected = true),
+                            .height(104.dp)
+                            .bentoSurface(corner = 20.dp, fill = Panel),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator(Modifier.size(28.dp), color = Lilac, strokeWidth = 2.5.dp)
+                        CircularProgressIndicator(Modifier.size(26.dp), color = accent, strokeWidth = 2.5.dp)
                     }
                 } else if (djState.error != null && currentSet == null) {
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .frost(22.dp)
+                            .bentoSurface(corner = 20.dp, fill = Panel)
                             .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -407,39 +411,25 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                     AnimatedContent(
                         targetState = currentSet,
                         transitionSpec = {
-                            (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 6 })
-                                .togetherWith(fadeOut(tween(150)) + slideOutVertically(tween(180)) { -it / 8 })
+                            (fadeIn(tween(if (style.motion) 220 else 0)) + slideInVertically(tween(if (style.motion) 240 else 0)) { it / 8 })
+                                .togetherWith(fadeOut(tween(if (style.motion) 130 else 0)) + slideOutVertically(tween(if (style.motion) 150 else 0)) { -it / 10 })
                         },
-                        label = "djHostCard"
+                        label = "djEditorialHeader"
                     ) { set ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(24.dp))
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(
-                                            smoothAccent.copy(alpha = if (light) 0.16f else 0.24f),
-                                            Panel.copy(alpha = 0.94f)
-                                        )
-                                    )
-                                )
-                                .border(1.dp, smoothAccent.copy(alpha = 0.35f), RoundedCornerShape(24.dp))
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    stringResource(R.string.dj_set_badge, set.setNumber, stringResource(set.kind.labelRes())),
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.8.sp,
-                                    color = smoothAccent
+                                BentoEyebrow(
+                                    text = stringResource(R.string.dj_set_badge, set.setNumber, stringResource(set.kind.labelRes())),
+                                    color = accent
                                 )
                                 if (set.bpmSummary.isNotBlank()) {
                                     Text(
@@ -451,20 +441,20 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                                     )
                                 }
                             }
-                            Label(set.title, 22, White, FontWeight.ExtraBold, lines = 2)
-                            Label(set.commentary, 14, White.copy(alpha = 0.80f), FontWeight.Normal, lines = 4)
+                            BentoHeading(set.title, 26, FontWeight.ExtraBold, lines = 2)
+                            Label(set.commentary, 13, Quiet, FontWeight.Normal, lines = 3)
                         }
                     }
                 }
 
-                // Active Track Deck (isolated audioLevels halo + isolated progress bar)
+                // Central Tactile Bento Player Card
                 val activeTrack = now.track ?: currentSet?.tracks?.firstOrNull()
                 if (activeTrack != null) {
                     val liked = activeTrack.id in lib.likedIds
                     Column(
                         Modifier
                             .fillMaxWidth()
-                            .frost(24.dp)
+                            .bentoSurface(corner = 22.dp, elevation = if (light) 4.dp else 0.dp, fill = Panel)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -473,14 +463,15 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            DjReactiveCover(activeTrack, now.playing, smoothAccent)
+                            DjReactiveCover(activeTrack, now.playing, accent)
                             Column(
                                 Modifier
                                     .weight(1f)
-                                    .clickable { nav.expand(true) }
+                                    .clickable { nav.expand(true) },
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Label(activeTrack.title, 17, White, FontWeight.Bold, lines = 2)
-                                Label(activeTrack.artist, 13, Quiet, FontWeight.Medium, lines = 1, modifier = Modifier.padding(top = 2.dp))
+                                BentoHeading(activeTrack.title, 17, FontWeight.Bold, lines = 2)
+                                Label(activeTrack.artist, 13, Quiet, FontWeight.Medium, lines = 1)
                                 mixProfiles[activeTrack.id]?.let { prof ->
                                     val badge = buildString {
                                         if (prof.bpm in 45f..220f) append("${prof.bpm.roundToInt()} BPM")
@@ -490,129 +481,119 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                                         }
                                     }
                                     if (badge.isNotBlank()) {
-                                        Text(
-                                            badge,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = smoothAccent,
-                                            modifier = Modifier.padding(top = 4.dp)
-                                        )
+                                        Box(
+                                            Modifier
+                                                .padding(top = 3.dp)
+                                                .clip(CircleShape)
+                                                .background(accent.copy(alpha = if (light) 0.10f else 0.18f))
+                                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                badge,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = accent
+                                            )
+                                        }
                                     }
                                 }
                             }
                             Action(
                                 if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                                 if (liked) R.string.unlike else R.string.like,
-                                if (liked) Lilac else White
+                                if (liked) accent else Quiet
                             ) {
                                 model.like(activeTrack)
                             }
                         }
 
-                        // Isolated position progress bar
-                        DjTrackProgressBar(smoothAccent)
+                        // Native interactive BentoWaveform (isolates position ticks internally)
+                        BentoWaveform(activeTrack)
 
-                        // Live Pro AutoMix HUD
+                        // Live Pro AutoMix HUD (only visible when armed or active)
                         ProAutoMixHud(mixState)
 
                         // Transport controls
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth().padding(top = 2.dp),
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            DeckButton(Icons.Rounded.SkipPrevious, R.string.previous, size = 44.dp) {
+                            BentoIconButton(Icons.Rounded.SkipPrevious, R.string.previous, size = 44.dp, shape = 22.dp) {
                                 model.player.previous()
                             }
-                            PlayButton(now, 62.dp)
-                            DeckButton(Icons.Rounded.SkipNext, R.string.next, size = 44.dp) {
+                            PlayButton(now, 60.dp)
+                            BentoIconButton(Icons.Rounded.SkipNext, R.string.next, size = 44.dp, shape = 22.dp) {
                                 model.player.next()
                             }
-                            DeckButton(Icons.Rounded.Tune, R.string.sound_studio, size = 44.dp) {
+                            BentoIconButton(Icons.Rounded.Tune, R.string.sound_studio, size = 44.dp, shape = 22.dp) {
                                 nav.overlay(Overlay.Eq)
                             }
                         }
                     }
                 }
 
-                // Signature Spotify-style DJ Pivot Controls
+                // Compact Paired Action Row (48.dp height)
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
+                    Row(
                         Modifier
-                            .weight(1f)
-                            .height(60.dp)
-                            .clip(RoundedCornerShape(30.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(smoothAccent, lerp(smoothAccent, Lilac, 0.45f))
-                                )
-                            )
+                            .weight(1.35f)
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(accent)
                             .combinedClickable(
                                 onClick = { model.switchDjSet() },
                                 onLongClick = { nav.overlay(Overlay.DjRequest) }
                             ),
-                        contentAlignment = Alignment.Center
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(9.dp)
-                        ) {
-                            if (djState.switching) {
-                                CircularProgressIndicator(Modifier.size(18.dp), color = smoothAccent.contrast(), strokeWidth = 2.dp)
-                            } else {
-                                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(20.dp), tint = smoothAccent.contrast())
-                            }
-                            Column {
-                                Label(
-                                    stringResource(R.string.dj_switch_set),
-                                    14,
-                                    smoothAccent.contrast(),
-                                    FontWeight.ExtraBold
-                                )
-                                Label(
-                                    stringResource(R.string.dj_switch_hint),
-                                    10,
-                                    smoothAccent.contrast().copy(alpha = 0.78f),
-                                    FontWeight.Medium
-                                )
-                            }
+                        if (djState.switching) {
+                            CircularProgressIndicator(Modifier.size(16.dp), color = onAccent, strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(18.dp), tint = onAccent)
                         }
+                        Spacer(Modifier.width(7.dp))
+                        Label(stringResource(R.string.dj_switch_set), 14, onAccent, FontWeight.Bold, lines = 1)
                     }
-                    Box(
+                    Row(
                         Modifier
-                            .size(60.dp)
-                            .clip(CircleShape)
-                            .background(Panel)
-                            .border(1.dp, Edge, CircleShape)
-                            .pressClick(0.92f) { nav.overlay(Overlay.DjRequest) },
-                        contentAlignment = Alignment.Center
+                            .weight(1f)
+                            .height(48.dp)
+                            .bentoSurface(corner = 24.dp, fill = Panel)
+                            .pressClick(0.95f) { nav.overlay(Overlay.DjRequest) },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.Rounded.ChatBubbleOutline, stringResource(R.string.dj_request_title), Modifier.size(23.dp), tint = White)
+                        Icon(Icons.Rounded.ChatBubbleOutline, null, Modifier.size(17.dp), tint = accent)
+                        Spacer(Modifier.width(7.dp))
+                        Label(stringResource(R.string.dj_request_title), 14, White, FontWeight.SemiBold, lines = 1)
                     }
                 }
 
-                // Upcoming set preview chip
+                // Upcoming set preview row
                 djState.upcomingSet?.let { nextSet ->
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .frost(16.dp)
-                            .clickable { model.switchDjSet() }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                            .bentoSurface(corner = 16.dp, fill = Panel)
+                            .pressClick(0.97f) { model.switchDjSet() }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp), tint = Color(nextSet.accentArgb))
+                        Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp), tint = accent)
                         Label(
                             stringResource(R.string.dj_up_next_set, nextSet.title),
-                            12,
+                            13,
                             Quiet,
-                            FontWeight.SemiBold,
+                            FontWeight.Medium,
+                            lines = 1,
                             modifier = Modifier.weight(1f)
                         )
                         if (nextSet.bpmSummary.isNotBlank()) {
@@ -623,34 +604,47 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                                 color = Quiet
                             )
                         }
+                        Icon(Icons.Rounded.ChevronRight, null, Modifier.size(17.dp), tint = Quiet)
                     }
                 }
 
-                // Tracklist of current DJ set
+                // Grouped Bento Tracklist Card
                 if (currentSet != null && currentSet.tracks.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Label(
-                            stringResource(R.string.dj_set_tracklist),
-                            14,
-                            White,
-                            FontWeight.Bold,
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BentoEyebrow(
+                            text = stringResource(R.string.dj_set_tracklist).uppercase(),
                             modifier = Modifier.padding(top = 4.dp, start = 2.dp)
                         )
-                        currentSet.tracks.forEachIndexed { idx, track ->
-                            val isCurrent = now.track?.id == track.id
-                            val prof = mixProfiles[track.id]
-                            DjSetTrackRow(
-                                track = track,
-                                profile = prof,
-                                isCurrent = isCurrent,
-                                playing = isCurrent && now.playing,
-                                accent = smoothAccent,
-                                onClick = {
-                                    val qIdx = now.queue.indexOfFirst { it.id == track.id }
-                                    if (qIdx >= 0 && djActive) model.player.jump(qIdx)
-                                    else model.player.playDj(currentSet.tracks, idx)
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .bentoSurface(corner = cardRadius, fill = Panel)
+                        ) {
+                            currentSet.tracks.forEachIndexed { idx, track ->
+                                val isCurrent = now.track?.id == track.id
+                                val prof = mixProfiles[track.id]
+                                DjSetTrackRow(
+                                    index = idx,
+                                    track = track,
+                                    profile = prof,
+                                    isCurrent = isCurrent,
+                                    playing = isCurrent && now.playing,
+                                    accent = accent,
+                                    light = light,
+                                    onClick = {
+                                        val qIdx = now.queue.indexOfFirst { it.id == track.id }
+                                        if (qIdx >= 0 && djActive) model.player.jump(qIdx)
+                                        else model.player.playDj(currentSet.tracks, idx)
+                                    }
+                                )
+                                if (idx < currentSet.tracks.lastIndex) {
+                                    HorizontalDivider(
+                                        Modifier.padding(start = 88.dp, end = 14.dp),
+                                        thickness = 1.dp,
+                                        color = hairline
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
                 }
@@ -668,86 +662,87 @@ private fun DjSetKind.labelRes(): Int = when (this) {
     )
     Box(
         Modifier
-            .size(72.dp)
+            .size(84.dp)
             .graphicsLayer {
-                val s = 1f + pulse * 0.05f
+                val s = 1f + pulse * 0.03f
                 scaleX = s
                 scaleY = s
             }
             .drawBehind {
                 if (playing) {
                     drawCircle(
-                        Brush.radialGradient(listOf(accent.copy(0.45f * pulse), Color.Transparent)),
+                        Brush.radialGradient(listOf(accent.copy(0.28f * pulse), Color.Transparent)),
                         radius = size.width * 0.78f
                     )
                 }
             }
     ) {
         Cover(song, Modifier.matchParentSize(), 16.dp)
-    }
-}
-
-@Composable private fun DjTrackProgressBar(accent: Color) {
-    val pos by vm.player.position.collectAsStateWithLifecycle()
-    val dur = pos.duration.coerceAtLeast(1L)
-    val ratio = (pos.elapsed.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        LinearProgressIndicator(
-            progress = { ratio },
-            modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-            color = accent,
-            trackColor = White.copy(0.14f)
+        Box(
+            Modifier
+                .matchParentSize()
+                .border(1.dp, bentoHairline(), RoundedCornerShape(16.dp))
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(clock(pos.elapsed), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Quiet)
-            Text(clock(pos.duration), fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = Quiet)
-        }
     }
 }
 
 @Composable private fun DjSetTrackRow(
+    index: Int,
     track: Track,
     profile: TrackMixProfile?,
     isCurrent: Boolean,
     playing: Boolean,
     accent: Color,
+    light: Boolean,
     onClick: () -> Unit
 ) {
     val nav = actions
+    val rowBg = if (isCurrent) accent.copy(alpha = if (light) 0.06f else 0.12f) else Color.Transparent
     Row(
         Modifier
             .fillMaxWidth()
-            .frost(14.dp, selected = isCurrent)
+            .background(rowBg)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = { nav.overlay(Overlay.Menu(track)) }
             )
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(42.dp), contentAlignment = Alignment.Center) {
-            Cover(track, Modifier.matchParentSize(), 10.dp)
+        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) {
             if (isCurrent) {
-                Box(
-                    Modifier
-                        .matchParentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.Black.copy(0.45f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        if (playing) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow,
-                        null,
-                        Modifier.size(18.dp),
-                        tint = Color.White
-                    )
-                }
+                BentoEqualizer(playing = playing, color = accent)
+            } else {
+                Text(
+                    text = "%02d".format(index + 1),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    color = Quiet,
+                    style = TextStyle(fontFeatureSettings = "tnum")
+                )
             }
         }
+        Box(Modifier.size(44.dp)) {
+            Cover(track, Modifier.matchParentSize(), 10.dp)
+            Box(Modifier.matchParentSize().border(1.dp, bentoHairline(), RoundedCornerShape(10.dp)))
+        }
         Column(Modifier.weight(1f)) {
-            Label(track.title, 14, if (isCurrent) accent else White, FontWeight.SemiBold, lines = 1)
-            Label(track.artist, 12, Quiet, FontWeight.Medium, lines = 1)
+            Label(
+                track.title,
+                14,
+                if (isCurrent) accent else White,
+                if (isCurrent) FontWeight.Bold else FontWeight.SemiBold,
+                lines = 1
+            )
+            Label(
+                track.artist,
+                12,
+                Quiet,
+                FontWeight.Medium,
+                lines = 1,
+                modifier = Modifier.padding(top = 1.dp)
+            )
         }
         if (profile != null && (profile.bpm in 45f..220f || profile.camelot.isNotBlank())) {
             Column(horizontalAlignment = Alignment.End) {
@@ -757,7 +752,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (isCurrent) accent else White.copy(0.8f)
+                        color = if (isCurrent) accent else White.copy(0.82f)
                     )
                 }
                 if (profile.camelot.isNotBlank()) {
@@ -770,7 +765,12 @@ private fun DjSetKind.labelRes(): Int = when (this) {
                 }
             }
         } else if (track.duration > 0L) {
-            Text(clock(track.duration), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Quiet)
+            Text(
+                clock(track.duration),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = Quiet
+            )
         }
     }
 }
@@ -800,7 +800,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(Modifier.weight(1f)) {
-                Label(stringResource(R.string.dj_request_title), 21, White, FontWeight.ExtraBold)
+                BentoHeading(stringResource(R.string.dj_request_title), 21, FontWeight.ExtraBold)
                 Label(stringResource(R.string.dj_request_sub), 12, Quiet, lines = 2)
             }
             Action(Icons.Rounded.Close, R.string.close, Quiet) { onDismiss() }
@@ -820,7 +820,7 @@ private fun DjSetKind.labelRes(): Int = when (this) {
         Box(
             Modifier
                 .fillMaxWidth()
-                .frost(16.dp)
+                .bentoSurface(corner = 16.dp, fill = Ink.copy(alpha = 0.65f))
                 .padding(horizontal = 14.dp, vertical = 13.dp)
         ) {
             if (prompt.isEmpty()) {

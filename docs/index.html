@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Regalia — музыкальный клиент для Android</title>
-  <meta name="description" content="Regalia 1.4 — современный музыкальный клиент для Android с «Аурой», SoundCloud, YouTube, импортом из Spotify, офлайн-загрузками, стилем Bento и автообновлением.">
+  <meta name="description" content="Regalia 1.7.1 — современный музыкальный клиент для Android с DJ-режимом и Pro AutoMix, «Аурой», SoundCloud, YouTube, импортом из Spotify, 8 виджетами, стилем Bento и автообновлением.">
   <meta name="theme-color" content="#08080c">
-  <link rel="icon" href="screenshots/launcher.png">
+  <link rel="icon" href="screenshots/launcher.png?v=1.7.1">
   <style>
     :root {
       --bg: #08080c;
@@ -520,7 +520,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="#top">
-        <img src="screenshots/launcher.png" alt="Regalia" width="34" height="34">
+        <img src="screenshots/launcher.png?v=1.7.1" alt="Regalia" width="34" height="34">
         <span>Regalia</span>
       </a>
       <nav class="nav-links" aria-label="Навигация">
@@ -535,12 +535,12 @@
   <main id="top" class="wrap">
     <section class="hero">
       <div>
-        <div class="pill-meta"><span class="dot"></span>Regalia 1.4 · Android 8.0+ · GPL-3.0</div>
+        <div class="pill-meta"><span class="dot"></span>Regalia 1.7.1 · Android 8.0+ · GPL-3.0</div>
         <h1>Музыка, которую хочется слушать глазами</h1>
         <p class="lead">
           Открытый музыкальный клиент для Android на Kotlin и Jetpack Compose.
-          «Аура» с живой анимацией, SoundCloud и YouTube, импорт плейлистов из Spotify,
-          офлайн-загрузки и гибкий редактор оформления.
+          DJ-режим с Pro AutoMix, «Аура» v2, SoundCloud и YouTube, импорт из Spotify,
+          офлайн-загрузки, 8 настраиваемых виджетов и стиль Bento.
         </p>
         <div class="cta-row">
           <a class="btn btn-primary" href="https://github.com/uykite/regalia/releases/latest/download/regalia.apk">
@@ -553,14 +553,14 @@
       </div>
 
       <div class="hero-visual" aria-label="Превью интерфейса Regalia">
-        <div class="phone phone-left" data-open="wave.png">
-          <img src="screenshots/wave.png" alt="Аура с живым фоном">
+        <div class="phone phone-left" data-open="dj.png">
+          <img src="screenshots/dj.png?v=1.7.1" alt="DJ-режим и Pro AutoMix">
         </div>
         <div class="phone phone-center" data-open="home.png">
-          <img src="screenshots/home.png" alt="Главная Regalia">
+          <img src="screenshots/home.png?v=1.7.1" alt="Главная Regalia">
         </div>
         <div class="phone phone-right" data-open="player.png">
-          <img src="screenshots/player.png" alt="Полноэкранный плеер">
+          <img src="screenshots/player.png?v=1.7.1" alt="Полноэкранный плеер">
         </div>
       </div>
     </section>
@@ -575,38 +575,38 @@
       <div class="features">
         <article class="feat">
           <div class="feat-icon">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>
+          </div>
+          <h3>DJ и Pro AutoMix</h3>
+          <p>Умные сеты с чередованием сценариев, запросами на русском и английском, анализом BPM и тональности Camelot и сведением на двух деках.</p>
+        </article>
+        <article class="feat">
+          <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3Z"/></svg>
           </div>
-          <h3>«Аура»</h3>
-          <p>Умная волна под настроение и новизну с анимированным фоном, свайпами и переключением на скачанное без сети.</p>
+          <h3>«Аура» v2</h3>
+          <p>Умная волна под текущий вайб с живым FFT-профилированием, свайпами, персональными миксами и переключением на офлайн.</p>
         </article>
         <article class="feat">
           <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           </div>
-          <h3>SoundCloud и YouTube</h3>
-          <p>Единый поиск треков, артистов, альбомов и плейлистов, выбор альтернативной версии и синхронизированные тексты.</p>
-        </article>
-        <article class="feat">
-          <div class="feat-icon">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/></svg>
-          </div>
-          <h3>Импорт из Spotify</h3>
-          <p>Переносите любимые треки и плейлисты из Spotify с приоритетом источника и ручным доподбором пропущенных песен.</p>
+          <h3>SoundCloud, YouTube и Spotify</h3>
+          <p>Единый поиск треков, альбомов и плейлистов, выбор альтернативной версии, синхронизированные тексты и импорт из Spotify.</p>
         </article>
         <article class="feat">
           <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v-8"/><path d="M6 16v-4"/><path d="M18 16v-4"/><path d="M2 12c2.5-5 6.5-7 10-7s7.5 2 10 7"/></svg>
           </div>
-          <h3>Офлайн-загрузки и Media3</h3>
-          <p>Фоновое воспроизведение, локальный кэш с лимитом размера, скачивание треков и встроенный эквалайзер.</p>
+          <h3>Офлайн, DSP и 8 виджетов</h3>
+          <p>Фоновое воспроизведение Media3, локальный кэш, эквалайзер и 8 настраиваемых виджетов рабочего стола (винил, кассета, CD, постер и статистика).</p>
         </article>
         <article class="feat">
           <div class="feat-icon">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="14.5" r="2.5"/><circle cx="6.5" cy="14.5" r="2.5"/><path d="M12 2a10 10 0 1 0 10 10"/></svg>
           </div>
-          <h3>Темы и оформление</h3>
-          <p>Стили SoundCloud Desktop, Spotify, Regalia и Bento, настройка цветов, шрифтов, обоев, порядка разделов и импорт/экспорт JSON.</p>
+          <h3>Bento, темы и оформление</h3>
+          <p>Стили Bento, SoundCloud Desktop, Spotify и Regalia, настройка цветов, шрифтов, обоев, порядка разделов и импорт/экспорт JSON.</p>
         </article>
         <article class="feat">
           <div class="feat-icon">
@@ -621,7 +621,7 @@
     <section id="gallery" class="block">
       <div class="section-head">
         <div>
-          <h2>Интерфейс Regalia 1.4</h2>
+          <h2>Интерфейс Regalia 1.7.1</h2>
           <p class="sub">Нажмите на любой снимок, чтобы открыть его в полном размере. Работают стрелки и клавиша Esc.</p>
         </div>
       </div>
@@ -656,8 +656,10 @@
 
   <script>
     const BASE = 'screenshots/';
+    const VER = '?v=1.7.1';
     const SHOTS = [
-      { file: 'home.png', title: 'Главная', desc: 'Волна, подсветка волны и очередь', cat: 'player' },
+      { file: 'home.png', title: 'Главная', desc: 'Bento-главная, DJ, Аура и персональные миксы', cat: 'player' },
+      { file: 'dj.png', title: 'DJ и Pro AutoMix', desc: 'Умные сеты, BPM, Camelot и сведение на двух деках', cat: 'player' },
       { file: 'wave.png', title: 'Аура', desc: 'Умная волна, живой фон и фильтры', cat: 'player' },
       { file: 'player.png', title: 'Плеер', desc: 'Полный экран и управление звуком', cat: 'player' },
       { file: 'search.png', title: 'Поиск и жанры', desc: 'Миксы и обновлённая сетка жанров', cat: 'browse' },
@@ -674,7 +676,7 @@
 
     const CATS = [
       ['all', 'Все'],
-      ['player', 'Плеер и Аура'],
+      ['player', 'Плеер, DJ и Аура'],
       ['browse', 'Поиск и медиатека'],
       ['themes', 'Spotify и темы'],
       ['icon', 'Значок']
@@ -705,7 +707,7 @@
     function renderLightbox() {
       const item = visible[activeIndex];
       if (!item) return;
-      lbImg.src = BASE + item.file;
+      lbImg.src = BASE + item.file + VER;
       lbImg.alt = item.title;
       lbCaption.textContent = item.title + ' — ' + item.desc;
     }
@@ -747,7 +749,7 @@
         const frame = document.createElement('div');
         frame.className = 'shot-frame' + (item.wide ? ' wide' : '');
         const img = document.createElement('img');
-        img.src = BASE + item.file;
+        img.src = BASE + item.file + VER;
         img.alt = item.title;
         img.loading = 'lazy';
         frame.append(img);

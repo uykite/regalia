@@ -7,14 +7,18 @@ import android.view.WindowInsets
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
+import app.regalia.data.CrossfadeMode
 import app.regalia.data.MixRow
 import app.regalia.data.SpotifyWebSession
+import app.regalia.domain.DjSetBlock
+import app.regalia.domain.DjSetKind
 import app.regalia.domain.Hit
 import app.regalia.domain.Kind
 import app.regalia.domain.Source
 import app.regalia.domain.SpotifyPlaylistSummary
 import app.regalia.domain.SpotifyProfile
 import app.regalia.domain.Track
+import app.regalia.domain.TrackMixProfile
 import app.regalia.domain.TrackMood
 import app.regalia.domain.WaveCharacter
 import app.regalia.domain.WaveConfig
@@ -22,6 +26,9 @@ import app.regalia.domain.WaveReason
 import app.regalia.domain.json
 import app.regalia.playback.Now
 import app.regalia.playback.Position
+import app.regalia.playback.SmartMixState
+import app.regalia.playback.TransitionStyle
+import app.regalia.ui.DjUiState
 import app.regalia.ui.Feed
 import app.regalia.ui.MusicViewModel
 import app.regalia.ui.SearchState
@@ -45,7 +52,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 
 /**
- * Generates real-interface Regalia 1.1 showcase screenshots with real Russian
+ * Generates real-interface Regalia 1.7.1 showcase screenshots with real Russian
  * and English SoundCloud tracks and their official 500x500 artwork.
  *
  * Run with:
@@ -217,9 +224,34 @@ class ShowcaseScreenshotsTest {
             mixes.forEach { (id, pair) ->
                 store.dao.save(MixRow(id, pair.first, json.encodeToString(pair.second.map(Track::id))))
             }
+            val nowTs = System.currentTimeMillis()
+            listOf(
+                Triple(jeans, 128f, "8A"),
+                Triple(babylon, 130f, "9A"),
+                Triple(oneWay, 126f, "8A"),
+                Triple(snow, 132f, "9A"),
+                Triple(crush, 128f, "8B"),
+                Triple(pharaoh, 124f, "7A")
+            ).forEach { (t, bpm, camelot) ->
+                store.saveMixProfile(
+                    TrackMixProfile(
+                        trackId = t.id,
+                        bpm = bpm,
+                        bpmConfidence = 0.92f,
+                        camelot = camelot,
+                        keyConfidence = 0.85f,
+                        loudnessRmsDb = -10.5f,
+                        analyzedAt = nowTs
+                    )
+                )
+            }
         }
 
-        awaitState(8_000) { model.library.value.mixes.size >= 4 && model.library.value.likes.size >= 8 }
+        awaitState(8_000) {
+            model.library.value.mixes.size >= 4 &&
+                model.library.value.likes.size >= 8 &&
+                model.mixProfiles.value.size >= 6
+        }
 
         fun setPositionAndCapture(name: String, elapsedMs: Long, durationMs: Long) {
             ui.runOnIdle { model.player.position.value = Position(elapsedMs, durationMs) }
@@ -288,8 +320,64 @@ class ShowcaseScreenshotsTest {
         // Back from Aura & restore default queue
         ui.onNodeWithContentDescription("Назад").performClick()
         settle(12, 100)
+
+        // 3b. DJ & Pro AutoMix screen
+        val djTracks = listOf(jeans, babylon, oneWay, snow, crush)
         ui.runOnIdle {
             model.player.waveActive.value = false
+            model.player.djActive.value = true
+            model.player.now.value = Now(djTracks, index = 0, playing = true)
+            model.player.position.value = Position(74_000L, 181_000L)
+            model.player.smartMixState.value = SmartMixState(
+                active = true,
+                mode = CrossfadeMode.CLUB_DJ,
+                progress = 0.42f,
+                fromTitle = jeans.title,
+                toTitle = babylon.title,
+                bassSwap = true,
+                armed = true,
+                style = TransitionStyle.BEATMATCH_BASS_SWAP,
+                fromBpm = 128,
+                toBpm = 130,
+                fromCamelot = "8A",
+                toCamelot = "9A",
+                beatMatched = true
+            )
+            model.djState.value = DjUiState(
+                loading = false,
+                currentSet = DjSetBlock(
+                    id = "set-1",
+                    setNumber = 1,
+                    kind = DjSetKind.CURRENT_VIBE,
+                    title = "Ночной гиперпоп и андеграунд",
+                    commentary = "Собрал плотный сет по твоим последним лайкам: 2hollis, Kai Angel и Snow Strippers с гармоничным сведением.",
+                    tracks = djTracks,
+                    bpmSummary = "126–132 BPM"
+                ),
+                upcomingSet = DjSetBlock(
+                    id = "set-2",
+                    setNumber = 2,
+                    kind = DjSetKind.FRESH_DISCOVERY,
+                    title = "Свежие открытия в темпе",
+                    commentary = "",
+                    tracks = listOf(pharaoh, heronwater, saluki, tdd),
+                    bpmSummary = "120–126 BPM"
+                ),
+                autoMixEnabled = true
+            )
+        }
+        ui.onNodeWithText("DJ").performClick()
+        awaitState(5_000) { ui.onAllNodesWithText("Ночной гиперпоп и андеграунд").fetchSemanticsNodes().isNotEmpty() }
+        settle(22, 110)
+        setPositionAndCapture("dj", 74_000L, 181_000L)
+
+        // Back from DJ & restore default queue
+        ui.onNodeWithContentDescription("Назад").performClick()
+        settle(12, 100)
+        ui.runOnIdle {
+            model.player.djActive.value = false
+            model.player.smartMixState.value = SmartMixState()
+            model.djState.value = DjUiState()
             model.player.now.value = Now(tracks, index = 0, playing = true)
             model.player.position.value = Position(74_000L, 181_000L)
         }

@@ -4,21 +4,24 @@ Android 8.0+ · Kotlin & Jetpack Compose · GPL-3.0
 
 ## [Скачать APK для Android](https://github.com/uykite/regalia/releases/latest/download/regalia.apk)
 
-[Все версии и контрольные суммы](https://github.com/uykite/regalia/releases) · [Страница загрузки и галерея](docs/index.html) · [Отчёт о проверке](docs/QA-2026-12-21.md)
+[Все версии и контрольные суммы](https://github.com/uykite/regalia/releases) · [Сайт загрузки и галерея](https://uykite.github.io/regalia/) · [Галерея экранов](https://uykite.github.io/regalia/screenshots/) · [Отчёт о проверке](docs/QA-2026-12-21.md)
 
 Откройте скачанный файл `regalia.apk` на телефоне и подтвердите установку. Начиная с версии **1.2**, приложение само проверяет и скачивает обновления из GitHub Releases с проверкой SHA-256 — установить новую версию можно в один тап (автообновление отключается в **Настройки → Обновления**).
 
-Regalia — музыкальный клиент для Android. Интерфейс на Kotlin и Jetpack Compose, воспроизведение через Media3. Локальная библиотека хранится в Room, оформление и настройки — в DataStore. Для получения музыки приложение обращается к внешним сервисам напрямую.
+Regalia — музыкальный клиент для Android с DJ-режимом и движком сведения **Pro AutoMix**, «Аурой», импортом из Spotify и 8 настраиваемыми виджетами рабочего стола. Интерфейс на Kotlin и Jetpack Compose, воспроизведение через Media3. Локальная библиотека хранится в Room, оформление и настройки — в DataStore. Для получения музыки приложение обращается к внешним сервисам напрямую.
 
 ## Скриншоты
 
 <table>
   <tr>
-    <td align="center"><img src="docs/screenshots/home.png" width="180" alt="Главная"><br><sub><b>Главная</b></sub></td>
-    <td align="center"><img src="docs/screenshots/wave.png" width="180" alt="Аура"><br><sub><b>Аура</b></sub></td>
-    <td align="center"><img src="docs/screenshots/player.png" width="180" alt="Плеер"><br><sub><b>Плеер</b></sub></td>
-    <td align="center"><img src="docs/screenshots/search.png" width="180" alt="Поиск и жанры"><br><sub><b>Поиск и жанры</b></sub></td>
-    <td align="center"><img src="docs/screenshots/library.png" width="180" alt="Медиатека"><br><sub><b>Медиатека</b></sub></td>
+    <td align="center"><img src="docs/screenshots/home.png" width="220" alt="Главная"><br><sub><b>Главная</b></sub></td>
+    <td align="center"><img src="docs/screenshots/dj.png" width="220" alt="DJ и Pro AutoMix"><br><sub><b>DJ и Pro AutoMix</b></sub></td>
+    <td align="center"><img src="docs/screenshots/wave.png" width="220" alt="Аура"><br><sub><b>Аура</b></sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/player.png" width="220" alt="Плеер"><br><sub><b>Плеер</b></sub></td>
+    <td align="center"><img src="docs/screenshots/search.png" width="220" alt="Поиск и жанры"><br><sub><b>Поиск и жанры</b></sub></td>
+    <td align="center"><img src="docs/screenshots/library.png" width="220" alt="Медиатека"><br><sub><b>Медиатека</b></sub></td>
   </tr>
 </table>
 
@@ -41,7 +44,7 @@ Regalia — музыкальный клиент для Android. Интерфей
 
 </details>
 
-Полная интерактивная галерея доступна локально в [docs/index.html](docs/index.html) и [docs/screenshots/index.html](docs/screenshots/index.html).
+Полная интерактивная галерея доступна на [сайте загрузки](https://uykite.github.io/regalia/) и в [галерее экранов](https://uykite.github.io/regalia/screenshots/) (локально: [docs/index.html](docs/index.html) и [docs/screenshots/index.html](docs/screenshots/index.html)).
 
 ## Сборка для Windows
 

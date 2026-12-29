@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Regalia — галерея экранов Android</title>
-  <meta name="description" content="Скриншоты и скачивание Regalia 1.2 для Android.">
+  <meta name="description" content="Скриншоты и скачивание Regalia 1.7.1 для Android.">
   <meta name="theme-color" content="#08080c">
-  <link rel="icon" href="launcher.png">
+  <link rel="icon" href="launcher.png?v=1.7.1">
   <style>
     :root {
       --bg: #08080c;
@@ -196,7 +196,7 @@
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brand" href="../index.html">
-        <img src="launcher.png" alt="Regalia" width="34" height="34">
+        <img src="launcher.png?v=1.7.1" alt="Regalia" width="34" height="34">
         <span>Regalia</span>
       </a>
       <a class="nav-cta" href="https://github.com/uykite/regalia/releases/latest/download/regalia.apk">Скачать APK</a>
@@ -204,7 +204,7 @@
   </header>
 
   <main>
-    <h1>Галерея экранов Regalia 1.2</h1>
+    <h1>Галерея экранов Regalia 1.7.1</h1>
     <p class="sub">Нажмите на любой снимок, чтобы открыть его в полном размере. Поддерживаются стрелки и клавиша Esc.</p>
     <div class="tabs" role="toolbar" aria-label="Категории экранов"></div>
     <div class="gallery" aria-live="polite"></div>
@@ -225,8 +225,10 @@
   </div>
 
   <script>
+    const VER = '?v=1.7.1';
     const SHOTS = [
-      { file: 'home.png', title: 'Главная', desc: 'Волна, подсветка волны и очередь', cat: 'player' },
+      { file: 'home.png', title: 'Главная', desc: 'Bento-главная, DJ, Аура и персональные миксы', cat: 'player' },
+      { file: 'dj.png', title: 'DJ и Pro AutoMix', desc: 'Умные сеты, BPM, Camelot и сведение на двух деках', cat: 'player' },
       { file: 'wave.png', title: 'Аура', desc: 'Умная волна, живой фон и фильтры', cat: 'player' },
       { file: 'player.png', title: 'Плеер', desc: 'Полный экран и управление звуком', cat: 'player' },
       { file: 'search.png', title: 'Поиск и жанры', desc: 'Миксы и обновлённая сетка жанров', cat: 'browse' },
@@ -242,7 +244,7 @@
     ];
     const CATS = [
       ['all', 'Все'],
-      ['player', 'Плеер и Аура'],
+      ['player', 'Плеер, DJ и Аура'],
       ['browse', 'Поиск и медиатека'],
       ['themes', 'Spotify и темы'],
       ['icon', 'Значок']
@@ -263,7 +265,7 @@
     function renderLightbox() {
       const item = visible[activeIndex];
       if (!item) return;
-      lbImg.src = item.file;
+      lbImg.src = item.file + VER;
       lbImg.alt = item.title;
       lbCaption.textContent = item.title + ' — ' + item.desc;
     }
@@ -288,7 +290,7 @@
         const frame = document.createElement('div');
         frame.className = 'shot-frame' + (item.wide ? ' wide' : '');
         const img = document.createElement('img');
-        img.src = item.file;
+        img.src = item.file + VER;
         img.alt = item.title;
         img.loading = 'lazy';
         frame.append(img);
