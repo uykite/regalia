@@ -790,7 +790,7 @@ import kotlin.math.*
                             stringResource(R.string.smart_mix_len_long)
                         )
                         Label(stringResource(R.string.smart_mix_length_label), 12, Quiet, FontWeight.Medium)
-                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(1)) { i ->
+                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(0)) { i ->
                             model.edit { smartMixLength(lengths[i]) }
                         }
                         val chars = listOf(
@@ -841,14 +841,14 @@ import kotlin.math.*
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Label(stringResource(R.string.audio_quality_title), 14, White, FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Text(
-                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)],
+                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(0)],
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = Lilac
                         )
                     }
-                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)) { i ->
+                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(0)) { i ->
                         model.edit { audioQuality(qModes[i]) }
                     }
                     if (prefs.audioQuality == app.regalia.data.AudioQuality.MAX_HQ) {

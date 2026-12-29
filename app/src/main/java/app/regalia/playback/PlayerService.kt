@@ -1913,10 +1913,12 @@ class PlayerService : MediaLibraryService(), Player.Listener {
                             fadePlan = plan
                             standbyTempoRatio = plan.tempoRatioIn
                         }
+                        // Keep standbyDeck buffering early (~24s), but only surface armed HUD near the actual mix (~8s)
+                        val showArmed = remainingMs <= (plan.outroTriggerRemainingMs + 8_000L)
                         if (!fadeActive) {
                             playback.smartMixState.value = SmartMixState(
                                 active = false,
-                                armed = true,
+                                armed = showArmed,
                                 mode = mode,
                                 progress = 0f,
                                 fromTitle = song.title,

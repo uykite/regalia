@@ -33,6 +33,8 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
 @Composable internal fun SourcePill(song: Track,now: Now) {
     val nav=actions
     val current=now.recording ?: song
+    val quality by vm.player.streamQuality.collectAsStateWithLifecycle()
+    val badge = quality.formatBadge()
     val label=stringResource(R.string.choose_version)
     val brandTint=if(current.sc) Color(0xFFFF6319) else Color(0xFFFF3049)
     Row(Modifier.heightIn(min=34.dp).frost(20.dp).semantics { contentDescription=label }
@@ -40,6 +42,15 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
         verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         Icon(if(current.sc) Icons.Rounded.Cloud else Icons.Rounded.SmartDisplay,null,Modifier.size(16.dp),tint=brandTint)
         Label(current.service(),12,White,FontWeight.SemiBold)
+        if (badge.isNotBlank()) {
+            Text(
+                text = "· $badge",
+                fontFamily = FontFamily.Monospace,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (quality.isHq) Lilac else Quiet
+            )
+        }
         if(now.acoustic) {
             val verifiedLabel=stringResource(R.string.audio_verified)
             Box(Modifier.size(6.dp).background(Lilac,CircleShape)
@@ -53,42 +64,7 @@ internal fun Track.service()=if(sc) "SoundCloud" else "YouTube"
     val nav=actions
     val player=vm.player
     val mixState by player.smartMixState.collectAsStateWithLifecycle()
-    val quality by player.streamQuality.collectAsStateWithLifecycle()
-    val badge = quality.formatBadge()
-    if (badge.isNotBlank() && now.error == null) {
-        Row(
-            Modifier.padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .background(if (quality.isHq) Lilac.copy(0.14f) else Panel)
-                    .border(1.dp, if (quality.isHq) Lilac.copy(0.42f) else Edge, CircleShape)
-                    .clickable { nav.overlay(Overlay.Eq) }
-                    .padding(horizontal = 9.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = if (quality.isHq) "$badge · HQ" else badge,
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (quality.isHq) Lilac else Quiet
-                )
-            }
-            if (quality.upgradedFromSc) {
-                Text(
-                    text = "YT HQ",
-                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Quiet
-                )
-            }
-        }
-    }
-    ProAutoMixHud(mixState)
+    ProAutoMixHud(mixState, compact = true)
     if(now.error!=null) {
         val needsLogin = now.error==R.string.yt_bot_error || now.error==R.string.yt_age_error
         Row(Modifier.fillMaxWidth().padding(vertical=5.dp).frost(17.dp).padding(start=13.dp,end=3.dp),

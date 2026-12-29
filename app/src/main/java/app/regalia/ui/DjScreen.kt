@@ -114,7 +114,8 @@ private fun DjSetKind.labelRes(): Int = when (this) {
 
 @Composable internal fun ProAutoMixHud(
     mixState: SmartMixState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val light = Ink.luminance() > 0.5f
     AnimatedVisibility(visible = mixState.active || mixState.armed, modifier = modifier) {
@@ -149,65 +150,122 @@ private fun DjSetKind.labelRes(): Int = when (this) {
         } else {
             lerp(Panel, Ink, if (light) 0.4f else 0.3f)
         }
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp)
-                .bentoSurface(corner = 16.dp, selected = mixState.active, fill = hudFill)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (compact) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .bentoSurface(corner = 14.dp, selected = mixState.active, fill = hudFill)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    Icons.Rounded.GraphicEq,
-                    null,
-                    Modifier.size(14.dp),
-                    tint = if (mixState.active) Lilac else Quiet
-                )
-                Label(
-                    title,
-                    12,
-                    if (mixState.active) Lilac else White,
-                    FontWeight.Bold,
-                    lines = 1,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    Modifier
-                        .clip(CircleShape)
-                        .background(Lilac.copy(alpha = if (light) 0.10f else 0.18f))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        styleText.uppercase(),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Lilac
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        null,
+                        Modifier.size(13.dp),
+                        tint = if (mixState.active) Lilac else Quiet
+                    )
+                    Label(
+                        title,
+                        11,
+                        if (mixState.active) Lilac else White,
+                        FontWeight.SemiBold,
+                        lines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val compactBadge = if (mixState.fromBpm > 0 && mixState.toBpm > 0) {
+                        "${mixState.fromBpm}→${mixState.toBpm} · ${styleText.uppercase()}"
+                    } else styleText.uppercase()
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Lilac.copy(alpha = if (light) 0.10f else 0.18f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            compactBadge,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Lilac,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (mixState.active) {
+                    LinearProgressIndicator(
+                        progress = { mixState.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(CircleShape),
+                        color = Lilac,
+                        trackColor = Lilac.copy(alpha = if (light) 0.14f else 0.22f)
                     )
                 }
             }
-            if (telemetry.isNotBlank()) {
-                Text(
-                    telemetry,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Quiet,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (mixState.active) {
-                LinearProgressIndicator(
-                    progress = { mixState.progress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                    color = Lilac,
-                    trackColor = Lilac.copy(alpha = if (light) 0.14f else 0.22f)
-                )
+        } else {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp)
+                    .bentoSurface(corner = 16.dp, selected = mixState.active, fill = hudFill)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.GraphicEq,
+                        null,
+                        Modifier.size(14.dp),
+                        tint = if (mixState.active) Lilac else Quiet
+                    )
+                    Label(
+                        title,
+                        12,
+                        if (mixState.active) Lilac else White,
+                        FontWeight.Bold,
+                        lines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(Lilac.copy(alpha = if (light) 0.10f else 0.18f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            styleText.uppercase(),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Lilac
+                        )
+                    }
+                }
+                if (telemetry.isNotBlank()) {
+                    Text(
+                        telemetry,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Quiet,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (mixState.active) {
+                    LinearProgressIndicator(
+                        progress = { mixState.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        color = Lilac,
+                        trackColor = Lilac.copy(alpha = if (light) 0.14f else 0.22f)
+                    )
+                }
             }
         }
     }

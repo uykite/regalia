@@ -47,6 +47,8 @@ import app.regalia.playback.Now
     val style = look
     val tactile = style.isTactileBento
     val buttons = style.player.filter { style.visible("player", it) }
+    val djOn by model.djActive.collectAsStateWithLifecycle()
+    val mixSt by p.smartMixState.collectAsStateWithLifecycle()
     val shape = cardRadius.coerceAtMost(24.dp)
 
     @Composable fun artworkBlock(artSize: Dp) {
@@ -123,18 +125,17 @@ import app.regalia.playback.Now
                     buttons.filter { style.zone(it) == 0 }.forEach { PlayerAction(it, song, now, allowDislike = true) }
                 }
             }
-            FloatingDjPill(Modifier.padding(bottom = 8.dp))
             RecordingStatus(song, now)
             if (style.visualizer && style.spectrum) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 LiveSpectrumSection(
                     playing = now.playing,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(20.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp).height(18.dp)
                 )
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             BentoWaveform(song)
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(14.dp))
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -295,16 +296,18 @@ import app.regalia.playback.Now
                 }
             } else {
                 val containerWidth = rootMaxWidth.coerceAtMost(500.dp)
-                val artSize = ((height - 390.dp).coerceIn(190.dp, (containerWidth - 48.dp).coerceAtLeast(190.dp)) * (style.coverSize / 100f))
+                val extraReserve = (if (djOn) 38.dp else 0.dp) + (if (mixSt.active || mixSt.armed) 36.dp else 0.dp)
+                val artSize = ((height - 390.dp - extraReserve).coerceIn(170.dp, (containerWidth - 48.dp).coerceAtLeast(170.dp)) * (style.coverSize / 100f))
                     .coerceAtMost(containerWidth - 40.dp)
-                val breathing = ((height - artSize - 396.dp) * 0.36f).coerceIn(12.dp, 44.dp)
+                val breathing = ((height - artSize - 396.dp - extraReserve) * 0.32f).coerceIn(8.dp, 36.dp)
                 Column(
                     Modifier.width(containerWidth),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    FloatingDjPill(Modifier.padding(bottom = 6.dp))
                     Spacer(Modifier.height(breathing))
                     artworkBlock(artSize)
-                    Spacer(Modifier.height(breathing.coerceAtLeast(20.dp)))
+                    Spacer(Modifier.height(breathing.coerceAtLeast(14.dp)))
                     controlsBlock()
                 }
             }

@@ -1178,7 +1178,7 @@ private enum class LikesSort(val labelRes: Int) {
                             stringResource(R.string.smart_mix_len_long)
                         )
                         Label(stringResource(R.string.smart_mix_length_label), 12, Quiet, FontWeight.Medium, modifier = Modifier.padding(bottom = 6.dp))
-                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(1)) { i ->
+                        SegmentedControl(lenLabels, lengths.indexOf(prefs.smartMixLength).coerceAtLeast(0)) { i ->
                             model.edit { smartMixLength(lengths[i]) }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -1212,7 +1212,7 @@ private enum class LikesSort(val labelRes: Int) {
                         Icon(Icons.Rounded.HighQuality, null, Modifier.size(20.dp), tint = Lilac)
                         Label(stringResource(R.string.audio_quality_title), 15, White, FontWeight.Medium, modifier = Modifier.weight(1f).padding(start = 12.dp))
                         Text(
-                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)],
+                            qLabels[qModes.indexOf(prefs.audioQuality).coerceAtLeast(0)],
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1220,7 +1220,7 @@ private enum class LikesSort(val labelRes: Int) {
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(2)) { i ->
+                    SegmentedControl(qLabels, qModes.indexOf(prefs.audioQuality).coerceAtLeast(0)) { i ->
                         model.edit { audioQuality(qModes[i]) }
                     }
                     if (prefs.audioQuality == app.regalia.data.AudioQuality.MAX_HQ) {
