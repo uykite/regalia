@@ -54,6 +54,7 @@ class RegaliaAudioProcessor(
     @Volatile var mixEchoWet: Float = 0f
     @Volatile var mixEchoDelayMs: Float = 375f
     @Volatile var mixReverbBoost: Float = 0f
+    @Volatile var meteringEnabled: Boolean = true
 
     private var sampleRate = 44100
     private var channelCount = 2
@@ -149,6 +150,14 @@ class RegaliaAudioProcessor(
         }
         r
     }
+    private val stageWStepR = FloatArray(9) { stage ->
+        val len = 1 shl stage
+        cos(-2.0 * PI / len).toFloat()
+    }
+    private val stageWStepI = FloatArray(9) { stage ->
+        val len = 1 shl stage
+        sin(-2.0 * PI / len).toFloat()
+    }
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         val encoding = inputAudioFormat.encoding
@@ -207,7 +216,7 @@ class RegaliaAudioProcessor(
     }
 
     private fun initFftBands(sr: Int) {
-        emitIntervalSamples = max(fftSize, sr / 30)
+        emitIntervalSamples = max(fftSize, sr / 22)
         val nyquist = sr / 2f
         val minFreq = 40f
         val maxFreq = min(16000f, nyquist)
@@ -364,7 +373,7 @@ class RegaliaAudioProcessor(
         } else 32
         val gainTarget = mixGain.takeIf { it.isFinite() }?.coerceIn(0f, 2.2f) ?: 1f
         val useMixGain = abs(gainTarget - 1f) > 0.002f || abs(smoothedMixGain - 1f) > 0.002f
-        val meterCallback = onLevels
+        val meterCallback = if (meteringEnabled) onLevels else null
 
         if (!useHp && lastHpHz > 0f) {
             lastHpHz = 0f
@@ -649,11 +658,12 @@ class RegaliaAudioProcessor(
 
         // In-place radix-2 Cooley-Tukey FFT
         var len = 2
+        var stage = 1
         while (len <= fftSize) {
             val halfLen = len ushr 1
-            val angleStep = (-2.0 * PI / len)
-            val wStepR = cos(angleStep).toFloat()
-            val wStepI = sin(angleStep).toFloat()
+            val wStepR = stageWStepR[stage]
+            val wStepI = stageWStepI[stage]
+            stage++
             var start = 0
             while (start < fftSize) {
                 var wR = 1f

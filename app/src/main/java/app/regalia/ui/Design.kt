@@ -584,7 +584,7 @@ internal fun soften(bitmap: Bitmap, amount: Int = 50): ImageBitmap {
     return small.asImageBitmap()
 }
 
-@Composable internal fun ArtBackground(song: Track?, full: Boolean) {
+@Composable internal fun ArtBackground(song: Track?, full: Boolean, playing: Boolean = false) {
     val context = LocalContext.current
     val style = look
     val accent = Lilac
@@ -603,9 +603,11 @@ internal fun soften(bitmap: Bitmap, amount: Int = 50): ImageBitmap {
     }
     val primary by animateColorAsState(art.color,tween(if(style.motion) 950 else 0),label="dominant")
     val secondary by animateColorAsState(art.second,tween(if(style.motion) 1150 else 0),label="secondary")
-    val motion = rememberInfiniteTransition(label="ambient")
-    val phase = if (style.motion && style.artColors && song != null) motion.animateFloat(0f,1f,infiniteRepeatable(tween(11000,easing=FastOutSlowInEasing),
-        RepeatMode.Reverse),label="drift") else remember { mutableFloatStateOf(.1f) }
+    val phase = if (style.motion && style.artColors && song != null && playing) {
+        val motion = rememberInfiniteTransition(label="ambient")
+        motion.animateFloat(0f,1f,infiniteRepeatable(tween(11000,easing=FastOutSlowInEasing),
+            RepeatMode.Reverse),label="drift")
+    } else remember { mutableFloatStateOf(.1f) }
     if (style.mode == "bento") {
         BentoBackdrop(if (song == null) accent else primary, secondary, { phase.value }, full)
         return

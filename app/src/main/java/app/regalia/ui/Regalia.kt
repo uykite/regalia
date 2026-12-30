@@ -84,12 +84,21 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context, model) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                model.resumePendingInstallIfPermitted(context)
+            when (event) {
+                Lifecycle.Event.ON_START -> model.player.uiActive.value = true
+                Lifecycle.Event.ON_RESUME -> {
+                    model.player.uiActive.value = true
+                    model.resumePendingInstallIfPermitted(context)
+                }
+                Lifecycle.Event.ON_STOP -> model.player.uiActive.value = false
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            model.player.uiActive.value = false
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
     val messages = remember { SnackbarHostState() }
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -190,7 +199,7 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         }
         CompositionLocalProvider(LocalVM provides model, LocalActions provides actions) {
             BoxWithConstraints(Modifier.fillMaxSize().background(Ink)) {
-                ArtBackground(now.track,false)
+                ArtBackground(now.track, false, playing = now.playing && !full)
                 val navRoute = screen?.destination?.route ?: "tabs"
                 val route = if (navRoute == "tabs") activeTab else navRoute
                 val keyboard=route=="search" && WindowInsets.ime.getBottom(LocalDensity.current)>0

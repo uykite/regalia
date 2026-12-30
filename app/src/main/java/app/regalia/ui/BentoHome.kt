@@ -419,7 +419,7 @@ private data class BentoCompactTile(
                         .pressClick(0.96f) { nav.go("wave") }
                 ) {
                     if (tactile) {
-                        val driftState = if (style.motion) {
+                        val driftState = if (style.motion && waveRunning) {
                             rememberInfiniteTransition(label = "bentoAuraCard").animateFloat(
                                 initialValue = 0f,
                                 targetValue = 1f,

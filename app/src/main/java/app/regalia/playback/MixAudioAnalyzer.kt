@@ -746,6 +746,8 @@ class MixAudioAnalyzer @Inject constructor(
             memCache[track.id] = stored
             return stored
         }
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (powerManager?.isPowerSaveMode == true) return null
 
         val deferred = CompletableDeferred<TrackMixProfile?>()
         val existing = inFlight.putIfAbsent(track.id, deferred)
@@ -782,8 +784,8 @@ class MixAudioAnalyzer @Inject constructor(
         val targetDur = hintDurationMs.takeIf { it > 14_000L } ?: track.duration
         if (targetDur in 1L..14_000L) return@withContext null
 
-        val introSec = 26
-        val outroSec = 36
+        val introSec = 15
+        val outroSec = 22
 
         if (isLocal) {
             return@withContext decodeWithExtractor(
@@ -1005,11 +1007,11 @@ class MixAudioAnalyzer @Inject constructor(
         if (segs.size < 2) return null
 
         val introBytes = mergeSegments(segs.take(2)) ?: return null
-        val outroSegCount = min(3, segs.size)
+        val outroSegCount = min(2, segs.size)
         val outroBytes = mergeSegments(segs.takeLast(outroSegCount)) ?: return null
 
-        val (introPcm, rate1) = decodeInMemoryBytes(introBytes, maxSec = 24) ?: return null
-        val (outroPcm, rate2) = decodeInMemoryBytes(outroBytes, maxSec = 30) ?: return null
+        val (introPcm, rate1) = decodeInMemoryBytes(introBytes, maxSec = 15) ?: return null
+        val (outroPcm, rate2) = decodeInMemoryBytes(outroBytes, maxSec = 22) ?: return null
         val sr = if (rate2 > 0) rate2 else rate1
         val outroDurMs = if (sr > 0) outroPcm.size * 1000L / sr else 24_000L
         val effectiveDur = durationMs.takeIf { it > outroDurMs } ?: (outroDurMs * 4L)

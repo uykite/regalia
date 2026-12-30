@@ -559,7 +559,7 @@ internal fun WaveAuraBackdrop(
         label = "auraPlayback"
     )
 
-    val activeAnim = style.motion
+    val activeAnim = style.motion && playing
     val phase = if (activeAnim) {
         rememberInfiniteTransition(label = "waveAura").animateFloat(
             initialValue = 0f,

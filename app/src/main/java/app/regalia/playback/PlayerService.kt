@@ -109,6 +109,7 @@ class Playback @Inject constructor() {
     val sleepRemaining = MutableStateFlow<Long?>(null)
     val smartMixState = MutableStateFlow(SmartMixState())
     val activeLyrics = MutableStateFlow<Pair<String, Lyrics>?>(null)
+    val uiActive = MutableStateFlow(false)
     val alerts = MutableSharedFlow<Int>(extraBufferCapacity = 8)
     val skippedWaveTracks = MutableSharedFlow<Track>(extraBufferCapacity = 8)
     internal var service: PlayerService? = null
@@ -328,6 +329,9 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     private var skipJob: Job? = null
     private var tempoGlideJob: Job? = null
     private var mixAnalyzeJob: Job? = null
+    private var standbyReleaseJob: Job? = null
+    private val tickWakeup = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+    @Volatile private var inMixApproachWindow = false
     private var widgetPushJob: Job? = null
     private var widgetStatsJob: Job? = null
     private var lastWidgetKey: String? = null
@@ -384,15 +388,60 @@ class PlayerService : MediaLibraryService(), Player.Listener {
                 .build()
         }
 
+    private fun wakeTick() {
+        tickWakeup.trySend(Unit)
+    }
+
+    private fun scheduleStandbyRelease() {
+        standbyReleaseJob?.cancel()
+        standbyReleaseJob = scope.launch {
+            delay(30_000L)
+            if (!fadeActive && fadeTargetIndex == C.INDEX_UNSET) {
+                standbyDeck?.release()
+                standbyDeck = null
+            }
+        }
+    }
+
+    private fun updateMeteringState(
+        elapsedMs: Long = if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L,
+        durationMs: Long = if (::player.isInitialized) player.duration.coerceAtLeast(0L) else 0L
+    ) {
+        if (!::primaryDsp.isInitialized) return
+        val screenOn = powerManager?.isInteractive != false
+        val powerSave = powerManager?.isPowerSaveMode == true
+        val isPlaying = ::player.isInitialized && player.isPlaying
+        val song = if (::player.isInitialized) current else null
+        val djSession = playback.djActive.value && playback.djAutoMixOverride.value
+        val mode = when {
+            djSession && (prefs.crossfadeMode == CrossfadeMode.OFF || prefs.crossfadeMode == CrossfadeMode.MANUAL) -> CrossfadeMode.SMART
+            else -> prefs.crossfadeMode
+        }
+        val remainingMs = if (durationMs > 0L) durationMs - elapsedMs else Long.MAX_VALUE
+        val visualizerVisible = screenOn && playback.uiActive.value && playback.audioLevels.subscriptionCount.value > 0
+        val needSilenceTail = isPlaying && song != null && mode != CrossfadeMode.OFF && mode != CrossfadeMode.MANUAL &&
+            remainingMs in 1_000L..17_000L
+        val needAcousticSample = isPlaying && !powerSave && song != null && activePlayMs in 20_000L..34_000L &&
+            (latestFeatures[song.id]?.acousticSamples ?: 0) < 1
+        val enable = isPlaying && (visualizerVisible || needSilenceTail || needAcousticSample)
+        primaryDsp.meteringEnabled = enable
+        if (::standbyDsp.isInitialized) standbyDsp.meteringEnabled = false
+        if (!enable && playback.audioLevels.value !== AudioLevels.ZERO) {
+            playback.audioLevels.value = AudioLevels.ZERO
+        }
+    }
+
     private fun ensureStandbyDeck(): ExoPlayer {
+        standbyReleaseJob?.cancel()
         standbyDeck?.let { return it }
+        standbyDsp.meteringEnabled = false
         val deck = ExoPlayer.Builder(this, buildDspRenderersFactory(standbyDsp), ResolvingFactory(this, audio))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
                 750, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
             ).build())
             .setAudioAttributes(AudioAttributes.DEFAULT, false)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setWakeMode(C.WAKE_MODE_LOCAL)
             .build()
         deck.trackSelectionParameters = deck.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
@@ -452,6 +501,9 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             player.volume = 1f
             applyRecordingRate(player.currentMediaItem)
         }
+        inMixApproachWindow = false
+        scheduleStandbyRelease()
+        wakeTick()
     }
 
     internal fun updateDjUpcomingTracks(tracks: List<Track>): Boolean {
@@ -739,8 +791,10 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         plan: SmartMixPlan
     ) {
         val deck = standbyDeck ?: return
+        standbyReleaseJob?.cancel()
         mixJob?.cancel()
         fadeActive = true
+        wakeTick()
         val safeFadeMs = plan.fadeMs.coerceAtLeast(180L)
         val startRt = SystemClock.elapsedRealtime()
         standbyTempoRatio = plan.tempoRatioIn.coerceIn(0.85f, 1.15f)
@@ -906,6 +960,7 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         standbyDeck = outgoing
         primaryDsp = incomingDsp
         standbyDsp = outgoingDsp
+        standbyDsp.meteringEnabled = false
         applyToneToDsp(primaryDsp, prefs.tone)
         applyToneToDsp(standbyDsp, prefs.tone)
 
@@ -942,6 +997,10 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         startTempoAndGainGlide(carriedTempo, carriedRampMs, carriedGain)
         applyFx()
         playback.smartMixState.value = SmartMixState()
+        inMixApproachWindow = false
+        scheduleStandbyRelease()
+        updateMeteringState()
+        wakeTick()
         publish()
     }
 
@@ -1413,13 +1472,15 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         })
         primaryDsp = createDspProcessor()
         standbyDsp = createDspProcessor()
+        standbyDsp.meteringEnabled = false
+        primaryDsp.meteringEnabled = false
         player = ExoPlayer.Builder(this, buildDspRenderersFactory(primaryDsp), ResolvingFactory(this, audio))
             .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(
                 DefaultLoadControl.DEFAULT_MIN_BUFFER_MS, DefaultLoadControl.DEFAULT_MAX_BUFFER_MS,
                 750, DefaultLoadControl.DEFAULT_BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS
             ).build())
             .setAudioAttributes(AudioAttributes.DEFAULT,true).setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK).build()
+            .setWakeMode(C.WAKE_MODE_LOCAL).build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build()
         player.addListener(this)
@@ -1485,14 +1546,40 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             }
         }
         scope.launch {
+            playback.uiActive.collect {
+                updateMeteringState()
+                wakeTick()
+            }
+        }
+        scope.launch {
+            playback.audioLevels.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect {
+                updateMeteringState()
+                wakeTick()
+            }
+        }
+        scope.launch {
+            playback.loop.collect {
+                wakeTick()
+            }
+        }
+        scope.launch {
             while (isActive) {
                 tick()
-                val fast = playback.loop.value.active || fadeActive
-                delay(when {
-                    fast -> 60
-                    player.playWhenReady || deadline != null -> 250
-                    else -> 650
-                })
+                val idle = !player.playWhenReady && deadline == null && !fadeActive &&
+                    player.playbackState != Player.STATE_BUFFERING
+                if (idle) {
+                    tickWakeup.receive()
+                } else {
+                    val fast = playback.loop.value.active || fadeActive
+                    val screenOn = powerManager?.isInteractive != false
+                    val delayMs = when {
+                        fast -> 60L
+                        screenOn && playback.uiActive.value -> 250L
+                        inMixApproachWindow || deadline != null -> 500L
+                        else -> 2_000L
+                    }
+                    withTimeoutOrNull(delayMs) { tickWakeup.receive() }
+                }
             }
         }
     }
@@ -1652,6 +1739,8 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (atEnd && !playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) timer(0)
+        updateMeteringState()
+        wakeTick()
     }
     override fun onPlaybackStateChanged(state: Int) {
         if (state == Player.STATE_BUFFERING) error = null
@@ -1659,6 +1748,8 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             finalizeTrackedSong(naturalEnd = true)
             if (atEnd) { player.pause(); timer(0) }
         }
+        updateMeteringState()
+        wakeTick()
         val song = current ?: return
         if (state != Player.STATE_READY) return
         consecutiveWaveSkips = 0
@@ -1729,6 +1820,8 @@ class PlayerService : MediaLibraryService(), Player.Listener {
     override fun onEvents(player: Player, events: Player.Events) {
         publish()
         tick()
+        updateMeteringState()
+        wakeTick()
     }
     private fun publish() {
         val list = (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).song }
@@ -1761,6 +1854,7 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         player.pauseAtEndOfMediaItems = atEnd
         player.volume = 1f
         tick()
+        wakeTick()
     }
     private fun tick() {
         val song = current
@@ -1782,10 +1876,11 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             playback.sleepRemaining.value = remainingSleep
         }
         playback.position.value = Position(elapsed,duration,remainingSleep,atEnd)
-        if (!player.isPlaying) {
-            playback.audioLevels.value = AudioLevels.ZERO
+        updateMeteringState(elapsed, duration)
+        if (song == null) {
+            inMixApproachWindow = false
+            return
         }
-        if (song == null) return
         val activeLoop = playback.loop.value
         if (activeLoop.active && player.isPlaying && elapsed >= activeLoop.endMs!!) {
             playback.seek(activeLoop.startMs!!)
@@ -1843,9 +1938,10 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         if (eligible) {
             val nextSong = player.getMediaItemAt(nextIdx).song
             if (nextSong != null) {
-                // Background real audio analysis for current + next track
+                val powerSave = powerManager?.isPowerSaveMode == true
+                // Background real audio analysis for current + next track (skip in Energy Saver)
                 val pairKey = "${song.id}|${nextSong.id}"
-                if (pairKey != lastAnalyzedPairKey && mode != CrossfadeMode.MANUAL) {
+                if (!powerSave && pairKey != lastAnalyzedPairKey && mode != CrossfadeMode.MANUAL) {
                     lastAnalyzedPairKey = pairKey
                     mixAnalyzeJob?.cancel()
                     val bpmHintCur = latestFeatures[song.id]?.bpm ?: 0
@@ -1888,11 +1984,13 @@ class PlayerService : MediaLibraryService(), Player.Listener {
                     )
                 }
                 if (!plan.shouldMix) {
+                    inMixApproachWindow = false
                     if (fadeTargetIndex != C.INDEX_UNSET || fadeActive) cancelCrossfade()
                 } else {
                     // Pre-buffer standby deck ~24s ahead so Smart Mix ALWAYS fires on phrase, never on the last 2s
                     val preTriggerWindow = (plan.outroTriggerRemainingMs + 24_000L)
                         .coerceAtMost((duration * 0.65).toLong().coerceAtLeast(plan.outroTriggerRemainingMs + 12_000L))
+                    inMixApproachWindow = remainingMs <= preTriggerWindow + 5_000L
                     if (remainingMs <= preTriggerWindow || (remainingMs <= 16_000L && playback.audioLevels.value.rms < 0.018f)) {
                         val needsDeckLoad = fadeTargetIndex != nextIdx || fadeTargetId != nextSong.id
                         if (needsDeckLoad) {
@@ -1969,12 +2067,15 @@ class PlayerService : MediaLibraryService(), Player.Listener {
                     }
                 }
             }
-        } else if (fadeActive || (fadeTargetIndex != C.INDEX_UNSET && !player.playWhenReady)) {
-            cancelCrossfade()
+        } else {
+            inMixApproachWindow = false
+            if (fadeActive || (fadeTargetIndex != C.INDEX_UNSET && !player.playWhenReady)) {
+                cancelCrossfade()
+            }
         }
 
-        // Battery-safe widget live progress / waveform / lyric / vinyl rotation update
-        if (player.isPlaying && (nowRt - lastWidgetProgressPushRt) >= 6_000L &&
+        // Battery-safe widget live progress update: only on home screen (not while Regalia UI is active)
+        if (player.isPlaying && !playback.uiActive.value && (nowRt - lastWidgetProgressPushRt) >= 15_000L &&
             (powerManager?.isInteractive != false) && RegaliaWidgetUpdater.hasAnyWidgets(this)
         ) {
             lastWidgetProgressPushRt = nowRt
@@ -2006,6 +2107,7 @@ class PlayerService : MediaLibraryService(), Player.Listener {
         rampJob?.cancel()
         tempoGlideJob?.cancel()
         mixAnalyzeJob?.cancel()
+        standbyReleaseJob?.cancel()
         widgetPushJob?.cancel()
         cancelCrossfade()
         standbyDeck?.release()

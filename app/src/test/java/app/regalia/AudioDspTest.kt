@@ -382,4 +382,18 @@ class AudioDspTest {
         assertEquals(0.55f, parsed.clarity, 1e-4f)
         assertTrue(parsed.hasActiveAudioFx)
     }
+
+    @Test fun disabledMeteringSkipsCallbacksAndPassesThroughBitExact() {
+        var calls = 0
+        val processor = RegaliaAudioProcessor { calls++ }
+        processor.meteringEnabled = false
+        processor.configure(AudioFormat(44100, 2, C.ENCODING_PCM_16BIT))
+        processor.flush()
+        val input = ShortArray(8192) { i -> (sin(2.0 * PI * 440.0 * (i / 2) / 44100.0) * 14000).toInt().toShort() }
+        processor.queueInput(pcmBuffer(input))
+        val output = readShorts(processor.output)
+        assertEquals("Expected zero FFT callbacks when meteringEnabled=false", 0, calls)
+        assertArrayEquals(input, output)
+        processor.reset()
+    }
 }

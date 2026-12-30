@@ -27,7 +27,7 @@ import kotlin.math.roundToInt
     val density = LocalDensity.current
     val inset = with(density) { WindowInsets.safeDrawing.getTop(this).toDp() }
     Box(Modifier.fillMaxSize().playerGlass(scroll,inset).background(Ink)) {
-        ArtBackground(song,true)
+        ArtBackground(song, true, playing = now.playing)
         Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(
             WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
             FullPlayer(song,now,scroll,inset)

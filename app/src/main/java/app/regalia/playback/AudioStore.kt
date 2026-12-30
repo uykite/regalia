@@ -345,6 +345,7 @@ class AudioStore @Inject constructor(
     private val forced = ConcurrentHashMap.newKeySet<String>()
     private val retry = mutableSetOf<String>()
     private val pending = mutableMapOf<String,Job>()
+    private var progressPollJob: Job? = null
     private val _progress = MutableStateFlow<Map<String,Int>>(emptyMap())
     val progress = _progress.asStateFlow()
     val failures = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -394,7 +395,10 @@ class AudioStore @Inject constructor(
                             enqueue(song, true)
                         } else failures.emit(id)
                     }
-                    else -> update(d)
+                    else -> {
+                        update(d)
+                        ensureProgressPolling()
+                    }
                 }
             }
             override fun onDownloadRemoved(manager: DownloadManager, d: Download) {
@@ -404,6 +408,19 @@ class AudioStore @Inject constructor(
         })
         dm.resumeDownloads()
         managerInitialized = true
+        if (dm.currentDownloads.isNotEmpty()) ensureProgressPolling()
+    }
+
+    private fun ensureProgressPolling() {
+        if (progressPollJob?.isActive == true) return
+        progressPollJob = scope.launch {
+            while (isActive && managerInitialized) {
+                val current = manager.currentDownloads
+                if (current.isEmpty()) break
+                current.forEach(::update)
+                delay(1000L)
+            }
+        }
     }
 
     init {
@@ -422,16 +439,6 @@ class AudioStore @Inject constructor(
                     runCatching { library.dao.snapshot().forEach { library.dao.forget(it.id) } }
                 }
                 lastQuality = q to prefYt
-            }
-        }
-        scope.launch {
-            while (isActive) {
-                val active = if (managerInitialized) {
-                    val current = manager.currentDownloads
-                    current.forEach(::update)
-                    current.isNotEmpty()
-                } else false
-                delay(if (active) 1000L else 2500L)
             }
         }
     }
@@ -513,6 +520,7 @@ class AudioStore @Inject constructor(
         }
         pending[track.id] = job
         job.start()
+        ensureProgressPolling()
     }
     fun remove(id: String) {
         attachDownloadManager()

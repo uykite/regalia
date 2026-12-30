@@ -2292,9 +2292,11 @@ class MusicViewModel @Inject constructor(
 
     private fun launchDjBackgroundAnalysis(block: DjSetBlock) {
         djAnalyzeJob?.cancel()
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm?.isPowerSaveMode == true) return
         val setId = block.id
-        val initialTracks = block.tracks
-        val reserveTracks = djActiveReservePool.take(6).map { it.track }
+        val initialTracks = block.tracks.take(3)
+        val reserveTracks = djActiveReservePool.take(2).map { it.track }
         djAnalyzeJob = scope.launch(Dispatchers.IO) {
             // Give ExoPlayer full network & decoder priority for instant first-track start
             delay(1_500L)
