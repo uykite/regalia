@@ -121,7 +121,7 @@ class StartupTest {
         ui.onNodeWithText("Звуковая студия").assertIsDisplayed()
         capture("settings")
         ui.onNodeWithText("Звуковая студия").performClick()
-        ui.onNodeWithText("60 Hz").assertIsDisplayed()
+        ui.onNodeWithText("40").assertIsDisplayed()
     }
 
     @Test fun offlineDailyFollowsCompletedDownloadsAndDislikes() {

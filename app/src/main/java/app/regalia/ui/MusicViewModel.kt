@@ -49,6 +49,18 @@ data class SpotifyOverviewState(
 @kotlinx.serialization.Serializable
 private data class CachedDaily(val daySeed: Long, val fingerprint: String, val tracks: List<Track>)
 
+@kotlinx.serialization.Serializable
+private data class CachedTrackList(val daySeed: Long, val fingerprint: String, val tracks: List<Track>)
+
+@kotlinx.serialization.Serializable
+private data class CachedRadar(
+    val daySeed: Long,
+    val fingerprint: String,
+    val artistMix: List<Track>,
+    val discoveryMix: List<Track>,
+    val radar: List<Track>
+)
+
 private data class Tuple5<A, B, C, D, E>(val first: A, val second: B, val third: C, val fourth: D, val fifth: E)
 
 private fun Library.playableDownloads(feedback: List<WaveFeedback>, hideLiked: Boolean = false): List<Track> {
@@ -61,7 +73,7 @@ private fun Library.playableDownloads(feedback: List<WaveFeedback>, hideLiked: B
         .distinctBy(::canonicalTrackKey)
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class MusicViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -161,7 +173,7 @@ class MusicViewModel @Inject constructor(
     val importing = MutableStateFlow(false)
     val cache = MutableStateFlow(0L)
     val words = MutableStateFlow(Words())
-    val youtubeSignedIn = MutableStateFlow(catalog.youtubeSignedIn)
+    val youtubeSignedIn = MutableStateFlow(false)
     val spotifyState = spotify.state
     val spotifySignedIn = spotify.signedIn
     val spotifyProfile = spotify.profileName
@@ -184,32 +196,49 @@ class MusicViewModel @Inject constructor(
         coListenEdges,
         trackFeatures
     ) { lib, fb, sigs, edges, feats ->
-        VibeProfiler.buildCurrentVibe(
-            likes = lib.likes,
-            recent = lib.recent,
-            frequent = lib.frequent,
-            feedback = fb,
-            signals = sigs,
-            coListen = edges,
-            features = feats,
-            trackLookup = lib.byId
-        )
-    }.conflate().flowOn(Dispatchers.Default).state(CurrentVibeVector())
+        if (lib.likes.isEmpty() && lib.recent.isEmpty() && lib.frequent.isEmpty() && fb.isEmpty() && sigs.isEmpty() && edges.isEmpty()) {
+            CurrentVibeVector()
+        } else {
+            VibeProfiler.buildCurrentVibe(
+                likes = lib.likes,
+                recent = lib.recent,
+                frequent = lib.frequent,
+                feedback = fb,
+                signals = sigs,
+                coListen = edges,
+                features = feats,
+                trackLookup = lib.byId
+            )
+        }
+    }.debounce(150L).conflate().flowOn(Dispatchers.Default).state(CurrentVibeVector())
 
     val similar = combine(
         library.map { it.likes.take(8).map(Track::id) to it.recent.take(4).map(Track::id) }.distinctUntilChanged(),
         waveFeedback.map { list -> list.filter { it.disliked } }.distinctUntilChanged(),
         audio.connected
-    ) { _, disliked, online -> disliked to online }.mapLatest { (disliked, online) ->
+    ) { _, disliked, online -> disliked to online }.debounce(180L).flowOn(Dispatchers.Default).mapLatest { (disliked, online) ->
         if (!online) return@mapLatest emptyList()
-        delay(350L)
+        val initialLib = library.value
+        val daySeed = LocalDate.now().toEpochDay() * 31L
+        val fp = "${initialLib.likes.size}|${initialLib.likes.take(5).joinToString(",") { it.id }}"
+        val exIdsInitial = disliked.mapTo(mutableSetOf()) { it.trackId }
+        val exKeysInitial = disliked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
+        val cacheFile = File(context.cacheDir, "similar-v1.json")
+        val cached = withContext(Dispatchers.IO) {
+            runCatching { json.decodeFromString<CachedTrackList>(cacheFile.readText()) }.getOrNull()
+        }
+        if (cached != null && cached.daySeed == daySeed && cached.fingerprint == fp && cached.tracks.isNotEmpty()) {
+            val filtered = cached.tracks.filterNot { it.id in exIdsInitial || canonicalTrackKey(it) in exKeysInitial }
+            if (filtered.isNotEmpty()) return@mapLatest filtered
+        }
+        withContext(Dispatchers.Default) { delay(1_800L) }
         val lib = library.value
         val fb = waveFeedback.value
         val sigs = listeningSignals.value
         val feats = trackFeatures.value
-        val (profile, seeds, excludedIds, excludedKeys, daySeed) = withContext(Dispatchers.Default) {
+        val finalFp = "${lib.likes.size}|${lib.likes.take(5).joinToString(",") { it.id }}"
+        val (profile, seeds, excludedIds, excludedKeys, seedNumVal) = withContext(Dispatchers.Default) {
             val prof = currentWaveProfile(lib, fb, feats)
-            val seedNum = LocalDate.now().toEpochDay() * 31L
             val seedLikes = lib.likes.ifEmpty { lib.recent.take(6) }
             val chosen = SmartWaveEngine.selectSeeds(
                 likes = seedLikes,
@@ -221,13 +250,13 @@ class MusicViewModel @Inject constructor(
                 count = 5,
                 signals = sigs,
                 vibe = prof.vibe,
-                rng = kotlin.random.Random(seedNum)
+                rng = kotlin.random.Random(daySeed)
             )
             val exIds = disliked.mapTo(mutableSetOf()) { it.trackId }
             val exKeys = disliked.mapNotNullTo(mutableSetOf()) { it.track?.let(::canonicalTrackKey) }
             chosen.mapTo(exIds) { it.first.id }
             chosen.mapTo(exKeys) { canonicalTrackKey(it.first) }
-            Tuple5(prof, chosen, exIds, exKeys, seedNum)
+            Tuple5(prof, chosen, exIds, exKeys, daySeed)
         }
         if (seeds.isEmpty()) return@mapLatest emptyList()
         val raw = coroutineScope {
@@ -241,7 +270,7 @@ class MusicViewModel @Inject constructor(
                 }
             }.awaitAll().flatten()
         }
-        withContext(Dispatchers.Default) {
+        val built = withContext(Dispatchers.Default) {
             SmartWaveEngine.rankAndSample(
                 candidates = raw,
                 profile = profile,
@@ -249,9 +278,15 @@ class MusicViewModel @Inject constructor(
                 features = feats,
                 alreadyPlayedKeys = excludedKeys,
                 count = 24,
-                rng = kotlin.random.Random(daySeed xor 0x41B2L)
+                rng = kotlin.random.Random(seedNumVal xor 0x41B2L)
             ).map { it.track }.filterNot { it.id in excludedIds }
         }
+        if (built.isNotEmpty() && (lib.likes.isNotEmpty() || built.size >= 8)) {
+            withContext(Dispatchers.IO) {
+                runCatching { cacheFile.writeText(json.encodeToString(CachedTrackList(seedNumVal, finalFp, built))) }
+            }
+        }
+        built
     }.state(emptyList())
     val personalMixes: StateFlow<List<PersonalMix>> = combine(
         daily,
@@ -272,6 +307,16 @@ class MusicViewModel @Inject constructor(
         val lib = values[4] as Library
         @Suppress("UNCHECKED_CAST")
         val fb = values[5] as List<WaveFeedback>
+        if (dailyList.isEmpty() && discExtra.isEmpty() && artistExtra.isEmpty() && simList.isEmpty() &&
+            lib.likes.isEmpty() && lib.recent.isEmpty()
+        ) {
+            return@combine listOf(
+                PersonalMix("mix_daily", R.string.daily, R.string.mix_daily_sub, R.string.badge_personal),
+                PersonalMix("mix_discovery", R.string.mix_discovery, R.string.mix_discovery_sub, R.string.badge_fresh),
+                PersonalMix("mix_artists", R.string.mix_artists, R.string.mix_artists_sub, R.string.badge_artists),
+                PersonalMix("mix_replay", R.string.mix_replay, R.string.mix_replay_sub, R.string.badge_replay)
+            )
+        }
         val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
         val knownIds = lib.likes.mapTo(mutableSetOf()) { it.id } + lib.recent.map { it.id } + dislikedIds
         val profile = currentWaveProfile(lib, fb, trackFeatures.value)
@@ -334,7 +379,37 @@ class MusicViewModel @Inject constructor(
         if (radarJob?.isActive == true && !force) return
         radarJob?.cancel()
         radarJob = scope.launch {
-            if (!force) delay(700L)
+            val initialLib = library.value
+            val initialFb = waveFeedback.value
+            val initialDislikedIds = initialFb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
+            val initialDislikedKeys = initialFb.filter { it.disliked }.mapNotNull { it.track?.let(::canonicalTrackKey) }.toSet()
+            if (!audio.online()) {
+                val offlinePool = (initialLib.playableDownloads(initialFb) + localTracks.value).distinctBy(Track::id)
+                discoveryRadar.value = offlinePool.take(20)
+                radarLoading.value = false
+                return@launch
+            }
+            val daySeed = LocalDate.now().toEpochDay() * 31L
+            val fp = "${initialLib.likes.size}|${initialLib.likes.take(5).joinToString(",") { it.id }}"
+            val radarFile = File(context.cacheDir, "radar-v1.json")
+            if (!force) {
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching { json.decodeFromString<CachedRadar>(radarFile.readText()) }.getOrNull()
+                }
+                if (cached != null && cached.daySeed == daySeed && cached.fingerprint == fp && cached.radar.isNotEmpty()) {
+                    val cArtist = cached.artistMix.filterNot { it.id in initialDislikedIds || canonicalTrackKey(it) in initialDislikedKeys }
+                    val cDisc = cached.discoveryMix.filterNot { it.id in initialDislikedIds || canonicalTrackKey(it) in initialDislikedKeys }
+                    val cRadar = cached.radar.filterNot { it.id in initialDislikedIds || canonicalTrackKey(it) in initialDislikedKeys }
+                    if (cRadar.isNotEmpty()) {
+                        artistMixTracks.value = cArtist
+                        discoveryMixTracks.value = cDisc
+                        discoveryRadar.value = cRadar
+                        radarLoading.value = false
+                        return@launch
+                    }
+                }
+                withContext(Dispatchers.Default) { delay(2_600L) }
+            }
             val lib = library.value
             val fb = waveFeedback.value
             val dislikedIds = fb.filter { it.disliked }.mapTo(mutableSetOf()) { it.trackId }
@@ -345,6 +420,7 @@ class MusicViewModel @Inject constructor(
                 radarLoading.value = false
                 return@launch
             }
+            val finalFp = "${lib.likes.size}|${lib.likes.take(5).joinToString(",") { it.id }}"
             val feats = trackFeatures.value
             val (profile, topArtists) = withContext(Dispatchers.Default) {
                 val p = currentWaveProfile(lib, fb, feats)
@@ -406,10 +482,20 @@ class MusicViewModel @Inject constructor(
                         .take(24)
                     Triple(cArtist, cExplore, combined)
                 }
+                val finalRadar = combinedRadar.ifEmpty {
+                    (cleanArtist + similar.value.filterNot { it.id in dislikedIds }).distinctBy(::canonicalTrackKey).take(20)
+                }
                 artistMixTracks.value = cleanArtist
                 discoveryMixTracks.value = cleanExplore
-                discoveryRadar.value = combinedRadar.ifEmpty {
-                    (cleanArtist + similar.value.filterNot { it.id in dislikedIds }).distinctBy(::canonicalTrackKey).take(20)
+                discoveryRadar.value = finalRadar
+                if (finalRadar.isNotEmpty() && (lib.likes.isNotEmpty() || finalRadar.size >= 8)) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            radarFile.writeText(
+                                json.encodeToString(CachedRadar(daySeed, finalFp, cleanArtist, cleanExplore, finalRadar))
+                            )
+                        }
+                    }
                 }
             } finally {
                 radarLoading.value = false
@@ -430,13 +516,40 @@ class MusicViewModel @Inject constructor(
     private var trackedWaveTrack: Track? = null
     private var trackedMaxElapsed = 0L
     private var trackedDuration = 0L
-    private val controller = MediaController.Builder(context,SessionToken(context,
-        ComponentName(context,PlayerService::class.java))).buildAsync()
+    private var controller: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+
+    private fun connectController() {
+        if (controller != null) return
+        val future = MediaController.Builder(
+            context,
+            SessionToken(context, ComponentName(context, PlayerService::class.java))
+        ).buildAsync()
+        controller = future
+        future.addListener(
+            { runCatching { future.get() }.onFailure { notify(R.string.service_error) } },
+            ContextCompat.getMainExecutor(context)
+        )
+    }
 
     init {
-        controller.addListener({ runCatching { controller.get() }.onFailure { notify(R.string.service_error) } },
-            ContextCompat.getMainExecutor(context))
-        if (localAudio.hasPermission) refreshLocalAudio()
+        scope.launch(Dispatchers.Default) {
+            delay(120L)
+            withContext(Dispatchers.Main.immediate) { connectController() }
+        }
+        if (localAudio.hasPermission) {
+            scope.launch(Dispatchers.Default) {
+                delay(1_200L)
+                localAudio.scan()
+            }
+        }
+        scope.launch(Dispatchers.IO) {
+            val signedIn = catalog.youtubeSignedIn
+            youtubeSignedIn.value = signedIn
+            if (signedIn) {
+                delay(7_000L)
+                warmYoutube(includeSolver = false)
+            }
+        }
         scope.launch {
             settings.waveConfig.first().let { savedCfg ->
                 waveState.update { it.copy(config = savedCfg) }
@@ -446,7 +559,7 @@ class MusicViewModel @Inject constructor(
             combine(
                 library.map { it.likes.take(5).map(Track::id) }.distinctUntilChanged(),
                 audio.connected
-            ) { _, online -> online }.collect {
+            ) { _, online -> online }.debounce(250L).flowOn(Dispatchers.Default).collect {
                 refreshRadar(force = false)
             }
         }
@@ -499,6 +612,11 @@ class MusicViewModel @Inject constructor(
                         daily.value = filtered
                         return@collectLatest
                     }
+                }
+                if (trigger.fingerprint == "0|" && lib.recent.isEmpty()) {
+                    withContext(Dispatchers.Default) { delay(300L) }
+                } else {
+                    withContext(Dispatchers.Default) { delay(1_200L) }
                 }
 
                 val feats = trackFeatures.value
@@ -602,7 +720,6 @@ class MusicViewModel @Inject constructor(
                 }
             }
         }
-        if (catalog.youtubeSignedIn) warmYoutube()
         scope.launch {
             combine(
                 audio.connected,
@@ -610,14 +727,14 @@ class MusicViewModel @Inject constructor(
             ) { online, autoUpdate -> online to autoUpdate }.collect { (online, autoUpdate) ->
                 if (online && autoUpdate && !autoUpdateChecked) {
                     autoUpdateChecked = true
-                    delay(2500L)
+                    delay(5_500L)
                     checkForUpdates(manual = false)
                 }
             }
         }
         // Background mood/genre analysis for liked, recent & frequent songs
         scope.launch {
-            delay(2500L)
+            delay(6_500L)
             audio.connected.collectLatest { online ->
                 if (online) library.map { (it.likes + it.recent.take(25) + it.frequent.take(15)).distinctBy(Track::id) }
                     .distinctUntilChanged().conflate().collect { pool ->
@@ -725,7 +842,7 @@ class MusicViewModel @Inject constructor(
             }
         }
     }
-    override fun onCleared() { MediaController.releaseFuture(controller) }
+    override fun onCleared() { controller?.let(MediaController::releaseFuture) }
     fun notify(res: Int) { messages.tryEmit(res) }
     private fun problem() = if (audio.online()) R.string.network_error else R.string.offline
 
@@ -734,8 +851,9 @@ class MusicViewModel @Inject constructor(
         feed.value = Feed(genre)
         feedJob = scope.launch {
             val file = File(context.cacheDir,"chart-$genre.json")
-            val local = withContext(Dispatchers.IO) {
-                runCatching { json.decodeFromString<List<Track>>(file.readText()) }.getOrDefault(emptyList())
+            val (local, fresh) = withContext(Dispatchers.IO) {
+                val songs = runCatching { json.decodeFromString<List<Track>>(file.readText()) }.getOrDefault(emptyList())
+                songs to (System.currentTimeMillis() - file.lastModified() in 0..(20 * 60_000L))
             }
             if (local.isNotEmpty()) {
                 feed.value = Feed(genre,local,false)
@@ -746,6 +864,7 @@ class MusicViewModel @Inject constructor(
                     feed.value = Feed(genre,local,false,if(local.isEmpty()) R.string.offline else null)
                     return@launch
                 }
+                if (local.isNotEmpty() && fresh) delay(2_200L)
                 val songs = catalog.charts(genre)
                 ensureActive()
                 if (songs.isEmpty()) throw java.io.IOException()
@@ -839,9 +958,9 @@ class MusicViewModel @Inject constructor(
         }
     }
 
-    private fun warmYoutube() {
+    private fun warmYoutube(includeSolver: Boolean = true) {
         if (!audio.online() || youtubeWarmupJob?.isActive == true) return
-        youtubeWarmupJob = scope.launch(Dispatchers.IO) { catalog.warmYoutube() }
+        youtubeWarmupJob = scope.launch(Dispatchers.IO) { catalog.warmYoutube(includeSolver) }
     }
 
     fun find(text: String = search.value.query, source: Source = search.value.source,

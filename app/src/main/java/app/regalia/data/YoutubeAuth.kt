@@ -46,7 +46,7 @@ internal fun sapisidHash(
 }
 
 class PrefsYoutubeAuth(context: Context) : YoutubeAuth {
-    private val prefs = context.getSharedPreferences("youtube_auth", Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences("youtube_auth", Context.MODE_PRIVATE) }
 
     override val cookies: String
         get() = prefs.getString("cookie", "").orEmpty()

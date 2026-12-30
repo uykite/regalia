@@ -89,7 +89,7 @@ object AppModule {
         .callTimeout(35,TimeUnit.SECONDS).build()
 
     @Provides @Singleton fun keys(@ApplicationContext context: Context): KeyStore = object : KeyStore {
-        private val prefs = context.getSharedPreferences("source",Context.MODE_PRIVATE)
+        private val prefs by lazy { context.getSharedPreferences("source",Context.MODE_PRIVATE) }
         override var client: String
             get() = prefs.getString("client","").orEmpty()
             set(value) { prefs.edit().putString("client",value).apply() }

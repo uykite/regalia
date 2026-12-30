@@ -332,10 +332,11 @@ class AudioStore @Inject constructor(
         CacheDataSource.Factory().setCache(transient).setUpstreamDataSourceFactory(chunkedUpstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
-    val data: CacheDataSource.Factory by lazy {
+    private val backingData: CacheDataSource.Factory by lazy {
         CacheDataSource.Factory().setCache(pinned).setCacheWriteDataSinkFactory(null)
             .setUpstreamDataSourceFactory(streaming).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
     }
+    val data: DataSource.Factory = DataSource.Factory { backingData.createDataSource() }
     val manager: DownloadManager by lazy {
         DownloadManager(context, database, pinned, chunkedUpstream, Executors.newFixedThreadPool(3))
     }

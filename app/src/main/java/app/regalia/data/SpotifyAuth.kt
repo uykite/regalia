@@ -107,7 +107,7 @@ internal fun clearDomainCookies(domains: List<String>) {
 }
 
 class PrefsSpotifyAuth(context: Context) : SpotifyAuth {
-    private val prefs = context.getSharedPreferences("spotify_auth", Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences("spotify_auth", Context.MODE_PRIVATE) }
 
     override val accessToken: String
         get() = prefs.getString("access_token", "").orEmpty()

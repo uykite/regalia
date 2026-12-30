@@ -175,9 +175,16 @@ private val artAccentCache = LruCache<String, Int>(64)
     val style = look
     val context = LocalContext.current
     val art = song?.art.orEmpty()
-    val extracted by produceState(fallback, art, style.artColors) {
+    val cachedColor = remember(art, style.artColors) {
+        if (style.artColors && art.isNotBlank()) artAccentCache.get(art)?.let(::Color) else null
+    }
+    val extracted by produceState(cachedColor ?: fallback, art, style.artColors) {
         if (!style.artColors || art.isBlank()) {
             value = fallback
+            return@produceState
+        }
+        if (cachedColor != null) {
+            value = cachedColor
             return@produceState
         }
         val cached = artAccentCache.get(art)
@@ -185,20 +192,21 @@ private val artAccentCache = LruCache<String, Int>(64)
             value = Color(cached)
             return@produceState
         }
-        val bmp = runCatching {
+        val drawable = runCatching {
             context.imageLoader.execute(
                 ImageRequest.Builder(context)
                     .data(art)
-                    .size(64)
+                    .size(32)
                     .allowHardware(false)
                     .build()
-            ).drawable?.toBitmap()
+            ).drawable
         }.getOrNull()
-        if (bmp == null) {
+        if (drawable == null) {
             value = fallback
             return@produceState
         }
         val picked = withContext(Dispatchers.Default) {
+            val bmp = drawable.toBitmap()
             val palette = Palette.from(bmp).maximumColorCount(8).generate()
             palette.getVibrantColor(palette.getDominantColor(fallback.toArgb()))
         }

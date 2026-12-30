@@ -28,8 +28,9 @@ import app.regalia.domain.Track
 import app.regalia.domain.highResArtworkUrl
 import coil.imageLoader
 import coil.request.ImageRequest
-import coil.size.Size
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable internal fun mixFeed(id: String): Feed {
     val model=vm
@@ -59,14 +60,16 @@ import kotlinx.coroutines.delay
                 for (candidate in urls) {
                     val request = ImageRequest.Builder(context)
                         .data(candidate)
-                        .size(Size.ORIGINAL)
+                        .size(512)
                         .allowHardware(false)
                         .build()
                     repeat(2) { attempt ->
                         if (attempt > 0) delay(700)
                         val result = context.imageLoader.execute(request).drawable
                         if (result != null) {
-                            value = result.toBitmap().asImageBitmap()
+                            value = withContext(Dispatchers.Default) {
+                                result.toBitmap().asImageBitmap()
+                            }
                             return@produceState
                         }
                     }

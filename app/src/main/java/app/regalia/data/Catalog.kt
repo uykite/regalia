@@ -1014,11 +1014,11 @@ class Catalog @Inject constructor(
         } finally { downloader.playlistData.remove() }
     }
 
-    suspend fun warmYoutube() = withContext(Dispatchers.IO) {
+    suspend fun warmYoutube(includeSolver: Boolean = true) = withContext(Dispatchers.IO) {
         try {
             lookupIo { fetchVisitorData() }
             val player = lookupIo { fetchYoutubePlayer() }
-            if (player != null) {
+            if (includeSolver && player != null) {
                 jsSolver.warmup(player.first, player.second)
             }
         } catch (e: CancellationException) {

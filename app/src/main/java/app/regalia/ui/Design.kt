@@ -591,9 +591,10 @@ internal fun soften(bitmap: Bitmap, amount: Int = 50): ImageBitmap {
     val art by produceState(DefaultArt,song?.art,style.artColors) {
         if (!style.artColors) { value=DefaultArt; return@produceState }
         val link = song?.art?.takeIf { it.isNotBlank() } ?: run { value = DefaultArt; return@produceState }
-        val bitmap = context.imageLoader.execute(ImageRequest.Builder(context).data(link)
-            .size(144).allowHardware(false).build()).drawable?.toBitmap() ?: run { value=DefaultArt; return@produceState }
+        val drawable = context.imageLoader.execute(ImageRequest.Builder(context).data(link)
+            .size(144).allowHardware(false).build()).drawable ?: run { value=DefaultArt; return@produceState }
         value = withContext(Dispatchers.Default) {
+            val bitmap = drawable.toBitmap()
             val p = Palette.from(bitmap).maximumColorCount(12).generate()
             val primary = Color(p.getDominantColor(DefaultArt.color.toArgb()))
             Artwork(primary,Color(p.getVibrantColor(p.getMutedColor(DefaultArt.second.toArgb()))),

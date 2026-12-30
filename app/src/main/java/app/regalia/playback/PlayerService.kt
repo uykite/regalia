@@ -1449,6 +1449,7 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             }
         }
         scope.launch {
+            delay(600L)
             library.playEvents.collect {
                 latestEvents = it
                 pushLibraryAndStatsWidgets()
@@ -1460,11 +1461,13 @@ class PlayerService : MediaLibraryService(), Player.Listener {
             }
         }
         scope.launch {
-            settings.look.collect { look ->
+            settings.look.map { look ->
                 val isLight = look.scheme == "light" || (look.scheme == "system" &&
                     (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) !=
                     android.content.res.Configuration.UI_MODE_NIGHT_YES)
-                RegaliaWidgetUpdater.updateAppTheme(this@PlayerService, look.background, look.accent, isLight)
+                Triple(look.background, look.accent, isLight)
+            }.distinctUntilChanged().collect { (bg, accent, isLight) ->
+                RegaliaWidgetUpdater.updateAppTheme(this@PlayerService, bg, accent, isLight)
             }
         }
         scope.launch {
