@@ -138,7 +138,7 @@ RegaliaSolver.onReady();
 class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
     private val lock = ReentrantLock()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val idleDestroyMs = 120_000L
+    private val idleDestroyMs = 240_000L
     private val idleDestroyRunnable = Runnable { destroyWebViewIfIdle() }
 
     private fun destroyWebViewIfIdle() {
@@ -146,7 +146,6 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
         try {
             webView?.let { v ->
                 runCatching {
-                    v.onPause()
                     v.stopLoading()
                     v.destroy()
                 }
@@ -297,7 +296,6 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
             val script = "(function(){ if (typeof window.__solve === 'function') { window.__solve(); } " +
                 "else { RegaliaSolver.postResult(JSON.stringify({type:'error',error:'missing_solve'})); } })()"
             mainHandler.post {
-                runCatching { view.onResume() }
                 runCatching { view.evaluateJavascript(script, null) }.onFailure {
                     solveOutput = """{"type":"error","error":"${it.message.orEmpty()}"}"""
                     latch.countDown()
@@ -305,6 +303,11 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
             }
             if (!latch.await(timeoutSeconds, TimeUnit.SECONDS)) {
                 runCatching { android.util.Log.w("RegaliaYT", "EJS solve timeout hash=$playerHash") }
+                readyOk = false
+                lastPreprocessedHash = ""
+                val stale = webView
+                webView = null
+                mainHandler.post { runCatching { stale?.stopLoading(); stale?.destroy() } }
                 return null to JsSolveResult()
             }
             val raw = solveOutput ?: return null to JsSolveResult()
@@ -316,7 +319,6 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
             return raw to parseEjsSolverOutput(raw, types)
         } finally {
             pendingPlayer = ""
-            mainHandler.post { runCatching { webView?.onPause() } }
             mainHandler.removeCallbacks(idleDestroyRunnable)
             mainHandler.postDelayed(idleDestroyRunnable, idleDestroyMs)
         }
@@ -371,7 +373,7 @@ class AndroidYoutubeJsSolver(private val context: Context) : YoutubeJsSolver {
             }.toString()
 
             val (raw, parsed) = runSolveLocked(playerHash, playerJs, requestsJson, types, 12)
-            if (raw != null && raw.contains("missing_solve")) {
+            if (raw == null || raw.contains("missing_solve")) {
                 readyOk = false
                 lastPreprocessedHash = ""
                 return@withLock runSolveLocked(playerHash, playerJs, requestsJson, types, 12).second

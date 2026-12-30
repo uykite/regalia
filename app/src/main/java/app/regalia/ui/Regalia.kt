@@ -128,8 +128,14 @@ internal val LocalBottom = compositionLocalOf { 0.dp }
         })
     }
     val latestNow by rememberUpdatedState(now)
+    val latestFull by rememberUpdatedState(full)
     LaunchedEffect(model) {
         model.messages.collect { res ->
+            if (latestFull && (res == R.string.alternate_error || res == R.string.play_error ||
+                    res == R.string.yt_bot_error || res == R.string.yt_age_error)
+            ) {
+                return@collect
+            }
             messages.currentSnackbarData?.dismiss()
             val song=latestNow.track
             val ytLogin=res==R.string.yt_bot_error || res==R.string.yt_age_error

@@ -101,11 +101,11 @@ private val lookup = ThreadLocal<Lookup>()
 private fun checkLookupActive() {
     if (lookup.get()?.active?.invoke() == false) throw CancellationException("Lookup cancelled")
 }
-internal fun Call.executeScoped(): okhttp3.Response {
+internal fun Call.executeScoped(timeoutSeconds: Long = 8): okhttp3.Response {
     lookup.get()?.let { owner ->
         owner.call.set(this)
         checkLookupActive()
-        timeout().timeout(8,TimeUnit.SECONDS)
+        timeout().timeout(timeoutSeconds, TimeUnit.SECONDS)
     }
     return execute()
 }
@@ -1059,7 +1059,7 @@ class Catalog @Inject constructor(
                     .url("https://www.youtube.com/s/player/$hash/player_ias.vflset/en_US/base.js")
                     .header("User-Agent", BROWSER)
                     .build()
-                val baseJs = http.newCall(baseReq).executeScoped().use { r ->
+                val baseJs = http.newCall(baseReq).executeScoped(timeoutSeconds = 16).use { r ->
                     if (!r.isSuccessful) {
                         logYt("base.js HTTP ${r.code} hash=$hash")
                         return@use ""
@@ -2197,7 +2197,7 @@ class Catalog @Inject constructor(
         val query=recordingQuery(song)
         val missing=NoRecordingException()
         suspend fun attempt(task: suspend () -> Address?): Address? = try {
-            withTimeoutOrNull(18_000) { task() }
+            withTimeoutOrNull(22_000) { task() }
         } catch (e: Exception) { currentCoroutineContext().ensureActive(); missing.addSuppressed(e); null }
         val music=async { attempt { youtubeAlternative(song, query, failedUrls, failedClients) } }
         val duplicate=async {
